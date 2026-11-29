@@ -899,20 +899,30 @@ func Test_Model_Push_SettingsWithEnvironment(t *testing.T) {
 	}, dep["promotion_settings_override"])
 }
 
-// Without --environment the settings still reach the server, which applies
-// the deployment ones and rejects the environment-only ones.
-func Test_Model_Push_SettingsWithoutEnvironment(t *testing.T) {
-	h := newModelPushHarness(t)
-	dir := h.WriteModelDir(modelPushMinimalConfig)
-	h.Require.NoError(h.Execute("model", "push", "--dir", dir,
-		"--min-replica", "1", "--max-replica", "2", "--request-backpressure-policy", "null"))
-
-	prep := h.API.FindCall("POST", "/v1/prepare_model_upload")
-	h.Require.NotNil(prep)
-	dep := prep.BodyJSON(h.T)["deployment"].(map[string]any)
-	h.Require.NotContains(dep, "environment_name")
-	h.Require.Equal(map[string]any{"min_replica": float64(1), "max_replica": float64(2)}, dep["autoscaling_settings"])
-	h.Require.Equal(map[string]any{"policy": nil}, dep["request_backpressure_settings"])
+// The API rejects every push-time setting without environment_name ("Setting
+// `autoscaling_settings` requires `environment_name`."), so the push fails as a
+// usage error naming the flags before anything is sent.
+func Test_Model_Push_SettingsWithoutEnvironmentIsUsageError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"help_example":         {[]string{"--min-replica", "1", "--max-replica", "2"}, "--min-replica, --max-replica can only be used with --environment"},
+		"min_replica_zero":     {[]string{"--min-replica", "0"}, "--min-replica can only be used with --environment"},
+		"instance_type":        {[]string{"--instance-type", "A10Gx4x16"}, "--instance-type can only be used with --environment"},
+		"request_backpressure": {[]string{"--request-backpressure-policy", "null"}, "--request-backpressure-policy can only be used with --environment"},
+		"autoscaling_schedule": {[]string{"--autoscaling-schedule-update-json", `{"delete_schedules":["s-1"]}`}, "--autoscaling-schedule-update-json can only be used with --environment"},
+		"promotion_override":   {[]string{"--override-rolling-deploy", "true"}, "--override-rolling-deploy can only be used with --environment"},
+		"develop":              {[]string{"--develop", "--max-replica", "2"}, "--max-replica can only be used with --environment"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newModelPushHarness(t)
+			dir := h.WriteModelDir(modelPushMinimalConfig)
+			err := h.Execute(append([]string{"model", "push", "--dir", dir}, tc.args...)...)
+			h.Require.ErrorContains(err, tc.want)
+			h.Require.Nil(h.API.FindCall("POST", "/v1/prepare_model_upload"))
+		})
+	}
 }
 
 func Test_Model_Push_InstanceTypeWithPreserveIsUsageError(t *testing.T) {

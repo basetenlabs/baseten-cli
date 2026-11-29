@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,25 @@ func commandModelPush(ctx *CommandContext, flags *cmd.ModelPushFlags) error {
 	}
 	if flags.InstanceType != "" && flags.PreserveEnvInstanceType {
 		return cmd.NewErrUsagef("--instance-type cannot be combined with --preserve-env-instance-type")
+	}
+	// The API rejects every push-time setting without an environment, so say so
+	// before the archive is built and upload credentials are requested.
+	if flags.Environment == "" {
+		var set []string
+		if flags.InstanceType != "" {
+			set = append(set, "--instance-type")
+		}
+		if flags.RequestBackpressurePolicy.IsSet() {
+			set = append(set, "--request-backpressure-policy")
+		}
+		if flags.AutoscalingScheduleUpdateJSON.IsSet() {
+			set = append(set, "--autoscaling-schedule-update-json")
+		}
+		set = append(set, setOptionalFlagNames(flags.AutoscalingSettingsFlags)...)
+		set = append(set, setOptionalFlagNames(flags.PromotionSettingsOverrideFlags)...)
+		if len(set) > 0 {
+			return cmd.NewErrUsagef("%s can only be used with --environment", strings.Join(set, ", "))
+		}
 	}
 	// --file pushes the config alone, so there is no directory to combine it
 	// with or for --watch to patch from. Without either, the current directory
@@ -467,6 +487,19 @@ func applyModelPushSettings(opts *client.PushModelOptions, flags *cmd.ModelPushF
 	}
 	opts.BasePayload.PromotionSettingsOverride = deploymentSettingsGroupOrNil(promotionSettingsOverrideFromFlags(flags.PromotionSettingsOverrideFlags))
 	return nil
+}
+
+// setOptionalFlagNames lists, as "--name", the OptionalFlag fields of a flag
+// group that were passed on the command line.
+func setOptionalFlagNames(group any) []string {
+	val := reflect.ValueOf(group)
+	var names []string
+	for i := range val.NumField() {
+		if f, ok := val.Field(i).Interface().(interface{ IsSet() bool }); ok && f.IsSet() {
+			names = append(names, "--"+val.Type().Field(i).Tag.Get("flag"))
+		}
+	}
+	return names
 }
 
 // announceModelPush prints the pre-push narrative to stderr.
