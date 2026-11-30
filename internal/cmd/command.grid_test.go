@@ -121,6 +121,7 @@ func gridAPI(t *testing.T, invokeURL string) (*CommandHarness, *MockManagementAP
 	// A profile session, so setup installs the token helper. Tests of an
 	// ephemeral session set BASETEN_API_KEY themselves.
 	t.Setenv("BASETEN_API_KEY", "")
+	t.Setenv("BASETEN_CLI_WRAPPER", "")
 	// Claude Desktop's config has no environment override, so it follows HOME.
 	t.Setenv("HOME", t.TempDir())
 	h.Require.NoError(configDirStore(t).SetAPIKeyProfile(t.Context(), "alice", api.URL, "test-key", true, nil))
@@ -434,6 +435,38 @@ func Test_Grid_Setup_TextSummary(t *testing.T) {
 	}
 	h.Require.NotContains(h.Stdout.String(), "Available routes")
 	h.Require.NotContains(h.Stderr.String(), "Created Grid API key")
+}
+
+func Test_Grid_Setup_Sync_CLIWrapper(t *testing.T) {
+	skipUnlessSupported(t)
+	for _, tc := range []struct{ name, helper string }{
+		{"fully qualified path", "/tools/baseten-internal"},
+		{"path with space", "/tools/my baseten-internal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := fakeGridAPI(t)
+			// Without a wrapper, this different baseten on PATH causes a warning.
+			bin := t.TempDir()
+			h.Require.NoError(os.WriteFile(filepath.Join(bin, "baseten"), []byte("#!/bin/sh\n"), 0o755))
+			t.Setenv("PATH", bin)
+			t.Setenv("BASETEN_CLI_WRAPPER", tc.helper)
+			dir := t.TempDir()
+			path := harnessSettingsFile("claude", dir)
+			want := "'" + tc.helper + "' grid token --harness claude-code --profile 'alice'"
+
+			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes"))
+			settings := readHarnessSettings(t, "claude", path)
+			h.Require.Equal(want, settings["apiKeyHelper"])
+			h.Require.NotContains(h.Stderr.String(), "not the baseten on your PATH")
+
+			settings["apiKeyHelper"] = "stale"
+			raw, err := json.Marshal(settings)
+			h.Require.NoError(err)
+			h.Require.NoError(os.WriteFile(path, raw, 0o600))
+			h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+			h.Require.Equal(want, readHarnessSettings(t, "claude", path)["apiKeyHelper"])
+		})
+	}
 }
 
 func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
