@@ -223,6 +223,7 @@ func TestStore_ProfileNames(t *testing.T) {
 }
 
 func TestNewErrProfileNotFound_ListsExistingProfiles(t *testing.T) {
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 	err := auth.NewErrProfileNotFound([]string{"a", "b"}, "the-name")
 	require.ErrorContains(t, err, "profile \"the-name\" not found; add it with")
 	require.ErrorContains(t, err, "baseten auth login --profile the-name --no-switch")
@@ -230,6 +231,7 @@ func TestNewErrProfileNotFound_ListsExistingProfiles(t *testing.T) {
 }
 
 func TestNewErrProfileNotFound_NoExistingProfilesOmitsList(t *testing.T) {
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 	err := auth.NewErrProfileNotFound(nil, "the-name")
 	require.ErrorContains(t, err, "no profiles stored")
 	require.ErrorContains(t, err, "baseten auth login --profile the-name --no-switch")
@@ -238,6 +240,7 @@ func TestNewErrProfileNotFound_NoExistingProfilesOmitsList(t *testing.T) {
 }
 
 func TestNewErrProfileNotFound_ShellQuotesCommand(t *testing.T) {
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 	for name, want := range map[string]string{
 		"prod-internal-coding": "`baseten auth login --profile prod-internal-coding --no-switch`",
 		"team-$HOME":           "`baseten auth login --profile 'team-$HOME' --no-switch`",
@@ -250,7 +253,14 @@ func TestNewErrProfileNotFound_ShellQuotesCommand(t *testing.T) {
 	}
 }
 
+func TestNewErrProfileNotFound_LoginCommandOverride(t *testing.T) {
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+	err := auth.NewErrProfileNotFound(nil, "the-name")
+	require.EqualError(t, err, "no profiles stored; create one with `baseten-internal grid login`")
+}
+
 func TestStore_SwitchProfile_UnknownSuggestsAddingProfile(t *testing.T) {
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 	s := newKeyringStore(t)
 	require.NoError(t, s.SetAPIKeyProfile(t.Context(), profileB, remoteURL, "key-bob", true, nil))
 	require.NoError(t, s.SetAPIKeyProfile(t.Context(), profileA, remoteURL, apiKeyA, true, nil))
@@ -334,6 +344,7 @@ func TestStore_RequireExplicitProfile(t *testing.T) {
 }
 
 func TestErrExplicitProfileRequired_Error(t *testing.T) {
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 	err := &auth.ErrExplicitProfileRequired{Profiles: []string{"a", "b", "c", "d", "e", "f", "g"}}
 	require.Equal(t, "no profile selected and explicit profile selection is required (7 profiles exist)\n"+
 		"  Pass one of:\n"+
@@ -355,6 +366,9 @@ func TestErrExplicitProfileRequired_Error(t *testing.T) {
 	err = &auth.ErrExplicitProfileRequired{}
 	require.Contains(t, err.Error(), "no profiles are stored")
 	require.Contains(t, err.Error(), "baseten auth login --profile <profile>")
+
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+	require.Contains(t, err.Error(), "Create one with `baseten-internal grid login`")
 }
 
 func TestStore_InsecureStorageEnvVar(t *testing.T) {

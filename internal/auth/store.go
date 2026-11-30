@@ -416,8 +416,9 @@ const maxListedProfiles = 5
 
 func (e *ErrExplicitProfileRequired) Error() string {
 	if len(e.Profiles) == 0 {
+		loginCommand, _ := errorLoginCommand("baseten auth login --profile <profile>")
 		return "no profile selected and explicit profile selection is required, but no profiles are stored\n" +
-			"  Create one with `baseten auth login --profile <profile>`, or disable with " +
+			"  Create one with `" + loginCommand + "`, or disable with " +
 			"`baseten auth config update --require-explicit-profile=false`"
 	}
 	var b strings.Builder
@@ -459,10 +460,11 @@ func profileNames(af *AuthFile) []string {
 
 // NewErrProfileNotFound returns the error for a named profile that is not in the store, suggesting how to add it.
 func NewErrProfileNotFound(names []string, profileName string) error {
+	loginCommand, _ := errorLoginCommand(fmt.Sprintf("baseten auth login --profile %s --no-switch", shellQuote(profileName)))
 	if len(names) == 0 {
-		return fmt.Errorf("no profiles stored; create one with `baseten auth login --profile %s --no-switch`", shellQuote(profileName))
+		return fmt.Errorf("no profiles stored; create one with `%s`", loginCommand)
 	}
-	return fmt.Errorf("profile %q not found; add it with `baseten auth login --profile %s --no-switch` (existing profiles: %s)", profileName, shellQuote(profileName), strings.Join(names, ", "))
+	return fmt.Errorf("profile %q not found; add it with `%s` (existing profiles: %s)", profileName, loginCommand, strings.Join(names, ", "))
 }
 
 const shellSafeChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%+=:,./_-"

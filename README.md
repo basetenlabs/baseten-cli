@@ -37,19 +37,19 @@ Download the [latest release](https://github.com/basetenlabs/baseten-cli/release
 PowerShell:
 
     Invoke-WebRequest `
-      https://github.com/basetenlabs/baseten-cli/releases/download/v1.8.0/baseten_1.8.0_windows_amd64.zip `
+      https://github.com/basetenlabs/baseten-cli/releases/download/v1.9.0/baseten_1.9.0_windows_amd64.zip `
       -OutFile baseten.zip; Expand-Archive -Force baseten.zip .
 
 Then move `baseten.exe` to a directory on your `PATH`.
 
 #### macOS (arm64)
 
-    curl -sL https://github.com/basetenlabs/baseten-cli/releases/download/v1.8.0/baseten_1.8.0_darwin_arm64.tar.gz \
+    curl -sL https://github.com/basetenlabs/baseten-cli/releases/download/v1.9.0/baseten_1.9.0_darwin_arm64.tar.gz \
       | sudo tar xz -C /usr/local/bin baseten
 
 #### Linux (x64)
 
-    curl -sL https://github.com/basetenlabs/baseten-cli/releases/download/v1.8.0/baseten_1.8.0_linux_amd64.tar.gz \
+    curl -sL https://github.com/basetenlabs/baseten-cli/releases/download/v1.9.0/baseten_1.9.0_linux_amd64.tar.gz \
       | sudo tar xz -C /usr/local/bin baseten
 
 </details>
@@ -57,6 +57,12 @@ Then move `baseten.exe` to a directory on your `PATH`.
 ## Usage
 
 Authenticate via `baseten auth login`, or set `BASETEN_API_KEY` in the environment.
+
+Workloads with an OIDC identity token (CI jobs, Kubernetes pods) can instead set
+`BASETEN_WORKLOAD_IDENTITY_TRUST_RULE_ID` and either `BASETEN_WORKLOAD_IDENTITY_TOKEN_FILE` (a file kept fresh, so long
+jobs keep working) or `BASETEN_WORKLOAD_IDENTITY_TOKEN` (the token itself, usable until it expires) to exchange it for
+short-lived access tokens. `baseten auth status` shows which credential is in use, and
+`baseten auth workload-identity-token` prints an access token for scripts.
 
 Run `baseten --help` (or `baseten <command> --help`) for the full command tree.
 
