@@ -587,6 +587,13 @@ func (c *CommandContext) NewManagementClient() (*client.ManagementClient, error)
 		BaseURL:    remote.ManagementURL(),
 		DeferAuth:  true,
 		HTTPClient: transport,
+		VolumeTokenProvider: &volumeTokenProvider{
+			scope: auth.VolumeTokenScope{
+				ManagementURL: remote.ManagementURL(),
+				Identity:      transport.Session.CacheIdentity(),
+			},
+			persist: transport.Session.CachesCapabilityTokens(),
+		},
 	})
 }
 

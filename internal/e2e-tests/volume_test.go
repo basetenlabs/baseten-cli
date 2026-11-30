@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/basetenlabs/baseten-cli/internal/auth"
+	"github.com/basetenlabs/baseten-cli/internal/cmd"
 	"github.com/stretchr/testify/require"
 )
 
@@ -504,6 +507,7 @@ type volumeLifecycle struct {
 	digest     string
 	files      int64
 	bytes      int64
+	pushToken  string
 }
 
 // volumeUpdateResult mirrors the JSON `baseten volume update` writes.
@@ -619,6 +623,26 @@ func writeVolumeTree(t *testing.T) string {
 	return dir
 }
 
+// volumeCachedTokens returns the volume tokens the CLI has cached for the
+// named volume in the e2e namespace.
+func volumeCachedTokens(t *testing.T, volume string) []auth.VolumeToken {
+	t.Helper()
+	remote, err := cmd.NewRemote(os.Getenv("BASETEN_REMOTE_URL"))
+	require.NoError(t, err)
+	session, err := auth.ResolveSession("", "")
+	require.NoError(t, err)
+	dir, err := auth.DefaultConfigDir()
+	require.NoError(t, err)
+	tokens, err := auth.NewStore(auth.StoreOptions{Dir: dir}).GetVolumeTokens(t.Context(), auth.VolumeTokenScope{
+		ManagementURL: remote.ManagementURL(),
+		Identity:      session.CacheIdentity(),
+	})
+	require.NoError(t, err)
+	return slices.DeleteFunc(tokens, func(token auth.VolumeToken) bool {
+		return token.Namespace != e2eVolumeNamespace || token.Volume != volume
+	})
+}
+
 func (v *volumeLifecycle) Push(t *testing.T) {
 	out := mustCLI(t, "volume", "push", v.sourceDir, v.ref, "--tag", v.tag, "--output", "json")
 	var result volumePushResult
@@ -648,6 +672,11 @@ func (v *volumeLifecycle) Push(t *testing.T) {
 
 	v.versionRef, v.digest = result.VersionRef, digest
 	v.files, v.bytes = result.Files, result.Bytes
+
+	// The push cached its token, for reads of this volume to reuse.
+	tokens := volumeCachedTokens(t, v.name)
+	require.Len(t, tokens, 1)
+	v.pushToken = tokens[0].Token
 }
 
 func (v *volumeLifecycle) Inventory(t *testing.T) {
@@ -793,6 +822,16 @@ func (v *volumeLifecycle) Entries(t *testing.T) {
 			"/tokenizer.json": "file",
 			"/weights.bin":    "file",
 		}, volumeEntryKinds(list))
+	})
+
+	t.Run("ReusesThePushToken", func(t *testing.T) {
+		// The listing above reused the push's token, whose scopes cover a
+		// read, rather than exchanging its own. Another e2e run on this
+		// machine with the same key shares the keyring entry and could, in a
+		// rare race, overwrite ours and fail this.
+		tokens := volumeCachedTokens(t, v.name)
+		require.Len(t, tokens, 1)
+		require.Equal(t, v.pushToken, tokens[0].Token)
 	})
 
 	// Every way of naming the same version lists the same tree, which is the

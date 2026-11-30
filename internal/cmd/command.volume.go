@@ -3,10 +3,13 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/basetenlabs/baseten-cli/cmd"
+	"github.com/basetenlabs/baseten-cli/internal/auth"
 	"github.com/basetenlabs/baseten-go/client"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
@@ -1010,4 +1013,115 @@ func volumeJoin(values []string) string {
 		return "-"
 	}
 	return strings.Join(values, ", ")
+}
+
+// volumeTokenRefreshMargin is how long a cached volume token must have left to
+// be reused. A minute beyond baseten-go's two minute refresh margin, so a
+// reused token is not replaced as soon as an operation starts with it.
+const volumeTokenRefreshMargin = 3 * time.Minute
+
+// volumeTokenProvider reuses volume tokens across operations. Tokens are
+// cached in memory for this process and, unless the session rules it out, in
+// the auth store across invocations, so each volume command does not wait on
+// an exchange. Temporary, until the volume APIs accept other credentials.
+type volumeTokenProvider struct {
+	mu sync.Mutex
+
+	scope   auth.VolumeTokenScope
+	persist bool
+
+	// loaded is set once tokens has been read from the store, which happens on
+	// the first call so commands without volume operations never touch it.
+	loaded bool
+	// store is nil when not persisting.
+	store  *auth.Store
+	tokens []auth.VolumeToken
+}
+
+func (p *volumeTokenProvider) VolumeToken(
+	ctx context.Context, opts client.VolumeTokenOptions,
+) (client.VolumeToken, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if !p.loaded {
+		if p.persist {
+			store, err := NewAuthStore(false)
+			if err != nil {
+				return client.VolumeToken{}, err
+			}
+			tokens, err := store.GetVolumeTokens(ctx, p.scope)
+			if err != nil {
+				return client.VolumeToken{}, err
+			}
+			p.store, p.tokens = store, tokens
+		}
+		p.loaded = true
+	}
+
+	scopes := make([]string, 0, len(opts.Scopes))
+	for _, scope := range opts.Scopes {
+		scopes = append(scopes, string(scope))
+	}
+	// Sorted so stored entries are too, and an exact match can compare them
+	// directly.
+	slices.Sort(scopes)
+	sameTarget := func(t auth.VolumeToken) bool {
+		return t.Namespace == opts.Namespace && t.Volume == opts.Volume && t.Hosting == string(opts.Hosting)
+	}
+
+	// A refused token is forgotten, in the store too, so later invocations
+	// do not try it again.
+	changed := false
+	if opts.RefusedToken != "" {
+		before := len(p.tokens)
+		p.tokens = slices.DeleteFunc(p.tokens, func(t auth.VolumeToken) bool { return t.Token == opts.RefusedToken })
+		changed = len(p.tokens) != before
+	}
+
+	// Any token for the same volume carrying at least the requested scopes
+	// will do, so reads after a push reuse the push's token. The one with the
+	// most time left wins.
+	var found *auth.VolumeToken
+	for i, t := range p.tokens {
+		if !sameTarget(t) || time.Until(t.ExpiresAt) <= volumeTokenRefreshMargin {
+			continue
+		}
+		if !slices.ContainsFunc(scopes, func(s string) bool { return !slices.Contains(t.Scopes, s) }) &&
+			(found == nil || t.ExpiresAt.After(found.ExpiresAt)) {
+			found = &p.tokens[i]
+		}
+	}
+
+	var token client.VolumeToken
+	if found != nil {
+		token = client.VolumeToken{Token: found.Token, Endpoint: found.Endpoint, ExpiresAt: found.ExpiresAt}
+	} else {
+		minted, err := client.DefaultVolumeTokenProvider().VolumeToken(ctx, opts)
+		if err != nil {
+			return client.VolumeToken{}, err
+		}
+		token = minted
+		// Replaces a token asked for the same way, which can only be one
+		// this one supersedes.
+		p.tokens = slices.DeleteFunc(p.tokens, func(t auth.VolumeToken) bool {
+			return sameTarget(t) && slices.Equal(t.Scopes, scopes)
+		})
+		p.tokens = append(p.tokens, auth.VolumeToken{
+			Namespace: opts.Namespace,
+			Volume:    opts.Volume,
+			Hosting:   string(opts.Hosting),
+			Scopes:    scopes,
+			Token:     minted.Token,
+			Endpoint:  minted.Endpoint,
+			ExpiresAt: minted.ExpiresAt,
+		})
+		changed = true
+	}
+	if changed && p.store != nil {
+		if err := p.store.SetVolumeTokens(ctx, p.scope, p.tokens); err != nil {
+			return client.VolumeToken{}, err
+		}
+	}
+	return token, nil
 }
