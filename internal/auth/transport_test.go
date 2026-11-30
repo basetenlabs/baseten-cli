@@ -183,10 +183,6 @@ func TestTransport_OAuthRefreshRotatesStoredToken(t *testing.T) {
 }
 
 func TestTransport_OAuthRefreshFailureInvalidGrantSuggestsRelogin(t *testing.T) {
-	s := storeWithConfigDir(t)
-	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
-		auth.OAuthCredential{AccessToken: "", RefreshToken: "bad-refresh"}, true, nil))
-
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -194,19 +190,36 @@ func TestTransport_OAuthRefreshFailureInvalidGrantSuggestsRelogin(t *testing.T) 
 	}))
 	defer tokenSrv.Close()
 
-	tr := &auth.Transport{
-		Session:     mustResolve(t, profileA),
-		OAuthConfig: newOAuthConfig(tokenSrv.URL),
-	}
-	_, err := tr.Do(mustRequest(t, "http://127.0.0.1:1"))
-	require.ErrorContains(t, err, fmt.Sprintf("login session for profile %q has expired", profileA))
-	require.ErrorContains(t, err, fmt.Sprintf("baseten auth login --web --profile %s --no-switch", profileA))
-	require.NotContains(t, err.Error(), "try again")
+	for _, tc := range []struct {
+		name       string
+		remoteURL  string
+		wantRemote string
+	}{
+		{name: "empty remote", remoteURL: ""},
+		{name: "default remote", remoteURL: "https://app.baseten.co"},
+		{name: "non-default remote", remoteURL: "https://app.example.com", wantRemote: " --remote-url https://app.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := storeWithConfigDir(t)
+			require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, tc.remoteURL,
+				auth.OAuthCredential{AccessToken: "", RefreshToken: "bad-refresh"}, true, nil))
 
-	var refreshErr *auth.ErrOAuthRefreshFailed
-	require.ErrorAs(t, err, &refreshErr)
-	require.True(t, refreshErr.Terminal)
-	require.ErrorContains(t, refreshErr.Err, "invalid_grant")
+			tr := &auth.Transport{
+				Session:     mustResolve(t, profileA),
+				OAuthConfig: newOAuthConfig(tokenSrv.URL),
+			}
+			_, err := tr.Do(mustRequest(t, "http://127.0.0.1:1"))
+			require.ErrorContains(t, err, fmt.Sprintf("login session for profile %q has expired", profileA))
+			require.ErrorContains(t, err, fmt.Sprintf("baseten auth login --web%s --profile %s --no-switch", tc.wantRemote, profileA))
+			require.NotContains(t, err.Error(), "try again")
+
+			var refreshErr *auth.ErrOAuthRefreshFailed
+			require.ErrorAs(t, err, &refreshErr)
+			require.True(t, refreshErr.Terminal)
+			require.Equal(t, tc.remoteURL, refreshErr.RemoteURL)
+			require.ErrorContains(t, refreshErr.Err, "invalid_grant")
+		})
+	}
 }
 
 func TestTransport_OAuthRefreshFailureTransientKeepsRetryAdvice(t *testing.T) {

@@ -434,7 +434,7 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		src := t.OAuthConfig.TokenSource(OAuthContext(ctx, t.base()), token)
 		newToken, err := src.Token()
 		if err != nil {
-			return client.AccessToken{}, &ErrOAuthRefreshFailed{Profile: profileName, Err: err, Terminal: terminalRefreshError(err)}
+			return client.AccessToken{}, &ErrOAuthRefreshFailed{Profile: profileName, RemoteURL: profile.RemoteURL, Err: err, Terminal: terminalRefreshError(err)}
 		}
 		if newToken.AccessToken != cred.AccessToken {
 			updated := OAuthCredential{
@@ -467,15 +467,22 @@ func IsTokenExchangeRefused(err error) bool {
 	return json.Unmarshal([]byte(re.Body), &body) == nil && body.Error == "invalid_grant"
 }
 
+const defaultRemoteURL = "https://app.baseten.co"
+
 type ErrOAuthRefreshFailed struct {
-	Profile  string
-	Err      error
-	Terminal bool
+	Profile   string
+	RemoteURL string
+	Err       error
+	Terminal  bool
 }
 
 func (e *ErrOAuthRefreshFailed) Error() string {
 	if e.Terminal {
-		return fmt.Sprintf("login session for profile %q has expired; run `baseten auth login --web --profile %s --no-switch` to re-authenticate (%v)", e.Profile, shellQuote(e.Profile), e.Err)
+		remote := ""
+		if e.RemoteURL != "" && e.RemoteURL != defaultRemoteURL {
+			remote = " --remote-url " + shellQuote(e.RemoteURL)
+		}
+		return fmt.Sprintf("login session for profile %q has expired; run `baseten auth login --web%s --profile %s --no-switch` to re-authenticate (%v)", e.Profile, remote, shellQuote(e.Profile), e.Err)
 	}
 	return fmt.Sprintf("token expired and refresh failed for profile %q; try again (%v)", e.Profile, e.Err)
 }
