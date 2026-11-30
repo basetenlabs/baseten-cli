@@ -121,7 +121,7 @@ func gridAPI(t *testing.T, invokeURL string) (*CommandHarness, *MockManagementAP
 	// A profile session, so setup installs the token helper. Tests of an
 	// ephemeral session set BASETEN_API_KEY themselves.
 	t.Setenv("BASETEN_API_KEY", "")
-	t.Setenv("BASETEN_CLI_WRAPPER", "")
+	t.Setenv("BASETEN_GRID_CLI_WRAPPER", "")
 	// Claude Desktop's config has no environment override, so it follows HOME.
 	t.Setenv("HOME", t.TempDir())
 	h.Require.NoError(configDirStore(t).SetAPIKeyProfile(t.Context(), "alice", api.URL, "test-key", true, nil))
@@ -449,7 +449,7 @@ func Test_Grid_Setup_Sync_CLIWrapper(t *testing.T) {
 			bin := t.TempDir()
 			h.Require.NoError(os.WriteFile(filepath.Join(bin, "baseten"), []byte("#!/bin/sh\n"), 0o755))
 			t.Setenv("PATH", bin)
-			t.Setenv("BASETEN_CLI_WRAPPER", tc.helper)
+			t.Setenv("BASETEN_GRID_CLI_WRAPPER", tc.helper)
 			dir := t.TempDir()
 			path := harnessSettingsFile("claude", dir)
 			want := "'" + tc.helper + "' grid token --harness claude-code --profile 'alice'"
@@ -5499,6 +5499,11 @@ func Test_Grid_Token(t *testing.T) {
 	_, stderr, err = run()
 	h.Require.Error(err)
 	h.Require.Contains(stderr, "run `baseten auth login`")
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+	_, stderr, err = run()
+	h.Require.Error(err)
+	h.Require.Equal("creating a Grid token: not logged in; run `baseten-internal grid login`\n", stderr)
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 
 	// A cached token with time left is printed without an API call.
 	store := configDirStore(t)
