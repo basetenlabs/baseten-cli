@@ -36,6 +36,7 @@ func storeWithConfigDir(t *testing.T) *auth.Store {
 	t.Setenv(auth.WorkloadIdentityTokenFileEnv, "")
 	t.Setenv(auth.WorkloadIdentityTokenEnv, "")
 	t.Setenv(auth.WorkloadIdentityTrustRuleIDEnv, "")
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 	return auth.NewStore(auth.StoreOptions{Dir: dir})
 }
 
@@ -118,7 +119,11 @@ func TestTransport_NotLoggedInErrors(t *testing.T) {
 	storeWithConfigDir(t)
 	tr := &auth.Transport{Session: mustResolve(t, "")}
 	_, err := tr.Do(mustRequest(t, "http://127.0.0.1:1"))
-	require.ErrorContains(t, err, "not logged in")
+	require.ErrorContains(t, err, "not logged in; run `baseten auth login` or set BASETEN_API_KEY")
+
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+	_, err = tr.Do(mustRequest(t, "http://127.0.0.1:1"))
+	require.EqualError(t, err, "not logged in; run `baseten-internal grid login`")
 }
 
 func TestTransport_MissingProfileSuggestsAddingProfile(t *testing.T) {
@@ -131,6 +136,10 @@ func TestTransport_MissingProfileSuggestsAddingProfile(t *testing.T) {
 	require.ErrorContains(t, err, "profile \"ghost\" not found; add it with")
 	require.ErrorContains(t, err, "baseten auth login --profile ghost --no-switch")
 	require.ErrorContains(t, err, "(existing profiles: alice@example.com, bob@example.com)")
+
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+	_, err = tr.Credential(t.Context())
+	require.EqualError(t, err, "profile \"ghost\" not found; add it with `baseten-internal grid login` (existing profiles: alice@example.com, bob@example.com)")
 }
 
 func TestTransport_CorruptAuthFileSurfacesLoadError(t *testing.T) {
@@ -199,6 +208,11 @@ func TestTransport_OAuthRefreshFailureSurfacesError(t *testing.T) {
 	}
 	_, err := tr.Do(mustRequest(t, "http://127.0.0.1:1"))
 	require.ErrorContains(t, err, "refresh failed")
+	require.ErrorContains(t, err, "run `baseten auth login` to re-authenticate")
+
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+	_, err = tr.Do(mustRequest(t, "http://127.0.0.1:1"))
+	require.ErrorContains(t, err, "run `baseten-internal grid login` to re-authenticate")
 }
 
 func TestTransport_CustomBaseUsed(t *testing.T) {

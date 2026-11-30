@@ -400,7 +400,11 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 	}
 
 	if t.Session.profileName == "" {
-		return client.AccessToken{}, fmt.Errorf("not logged in; run `baseten auth login` or set BASETEN_API_KEY")
+		loginCommand, overridden := errorLoginCommand("baseten auth login")
+		if overridden {
+			return client.AccessToken{}, fmt.Errorf("not logged in; run `%s`", loginCommand)
+		}
+		return client.AccessToken{}, fmt.Errorf("not logged in; run `%s` or set BASETEN_API_KEY", loginCommand)
 	}
 
 	profileName := t.Session.profileName
@@ -434,7 +438,8 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		src := t.OAuthConfig.TokenSource(OAuthContext(ctx, t.base()), token)
 		newToken, err := src.Token()
 		if err != nil {
-			return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `baseten auth login` to re-authenticate)", err)
+			loginCommand, _ := errorLoginCommand("baseten auth login")
+			return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `%s` to re-authenticate)", err, loginCommand)
 		}
 		if newToken.AccessToken != cred.AccessToken {
 			updated := OAuthCredential{
@@ -465,4 +470,11 @@ func IsTokenExchangeRefused(err error) bool {
 		Error string `json:"error"`
 	}
 	return json.Unmarshal([]byte(re.Body), &body) == nil && body.Error == "invalid_grant"
+}
+
+func errorLoginCommand(fallback string) (command string, overridden bool) {
+	if command := os.Getenv("BASETEN_CLI_ERROR_LOGIN_COMMAND"); command != "" {
+		return command, true
+	}
+	return fallback, false
 }

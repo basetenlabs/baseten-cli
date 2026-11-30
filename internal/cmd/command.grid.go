@@ -230,11 +230,14 @@ func gridLoadHarnessSetupRoutes(ctx *CommandContext, api *managementapi.Client, 
 	return team, listed, nil
 }
 
-// gridHelperPath returns the CLI the harnesses run for a credential: the baseten on PATH
-// when it is this binary, else this binary with a warning. The PATH entry is
-// kept unresolved so a Homebrew upgrade, which moves the symlink target, does
-// not break the helper.
+// gridHelperPath returns the fully qualified path in BASETEN_GRID_CLI_WRAPPER unchanged
+// when set. Otherwise, it returns the baseten on PATH when it is this binary,
+// else this binary with a warning. The PATH entry is kept unresolved so a
+// Homebrew upgrade, which moves the symlink target, does not break the helper.
 func gridHelperPath() (helper, warning string, err error) {
+	if wrapper := os.Getenv("BASETEN_GRID_CLI_WRAPPER"); wrapper != "" {
+		return wrapper, "", nil
+	}
 	if helper, err = os.Executable(); err != nil {
 		return "", "", err
 	}
