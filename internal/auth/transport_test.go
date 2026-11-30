@@ -213,6 +213,9 @@ func TestTransport_OAuthRefreshFailureInvalidGrantSuggestsRelogin(t *testing.T) 
 			require.ErrorContains(t, err, fmt.Sprintf("baseten auth login --web%s --profile %s --no-switch", tc.wantRemote, profileA))
 			require.NotContains(t, err.Error(), "try again")
 
+			_, atErr := tr.AccessToken(t.Context())
+			require.ErrorContains(t, atErr, fmt.Sprintf("baseten auth login --web%s --profile %s --no-switch", tc.wantRemote, profileA))
+
 			var refreshErr *auth.ErrOAuthRefreshFailed
 			require.ErrorAs(t, err, &refreshErr)
 			require.True(t, refreshErr.Terminal)
