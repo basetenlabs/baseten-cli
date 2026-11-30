@@ -404,12 +404,13 @@ func (h *harnessTest) loadOpenCodeConfig(t *testing.T) {
 	}
 	provider, _ := providers[harnessProviderID].(map[string]any)
 	require.NotNil(t, provider, "opencode %s has no %s provider", harnessOpenCodeSettings, harnessProviderID)
-	optionsKey := "options"
+	var baseURL string
 	if v2 {
-		optionsKey = "settings"
+		options, _ := provider["settings"].(map[string]any)
+		baseURL, _ = options["baseURL"].(string)
+	} else {
+		baseURL, _ = provider["api"].(string)
 	}
-	options, _ := provider[optionsKey].(map[string]any)
-	baseURL, _ := options["baseURL"].(string)
 	h.endpoint = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 	models, _ := provider["models"].(map[string]any)
 	for _, key := range slices.Sorted(maps.Keys(models)) {
