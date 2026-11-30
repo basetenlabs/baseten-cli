@@ -434,7 +434,7 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		src := t.OAuthConfig.TokenSource(OAuthContext(ctx, t.base()), token)
 		newToken, err := src.Token()
 		if err != nil {
-			return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `baseten auth login` to re-authenticate)", err)
+			return client.AccessToken{}, &ErrOAuthRefreshFailed{Profile: profileName, Err: err, Terminal: terminalRefreshError(err)}
 		}
 		if newToken.AccessToken != cred.AccessToken {
 			updated := OAuthCredential{
@@ -465,4 +465,24 @@ func IsTokenExchangeRefused(err error) bool {
 		Error string `json:"error"`
 	}
 	return json.Unmarshal([]byte(re.Body), &body) == nil && body.Error == "invalid_grant"
+}
+
+type ErrOAuthRefreshFailed struct {
+	Profile  string
+	Err      error
+	Terminal bool
+}
+
+func (e *ErrOAuthRefreshFailed) Error() string {
+	if e.Terminal {
+		return fmt.Sprintf("login session for profile %q has expired; run `baseten auth login --web --profile %s --no-switch` to re-authenticate (%v)", e.Profile, shellQuote(e.Profile), e.Err)
+	}
+	return fmt.Sprintf("token expired and refresh failed for profile %q; try again (%v)", e.Profile, e.Err)
+}
+
+func (e *ErrOAuthRefreshFailed) Unwrap() error { return e.Err }
+
+func terminalRefreshError(err error) bool {
+	var retrieveErr *oauth2.RetrieveError
+	return errors.As(err, &retrieveErr) && retrieveErr.ErrorCode == "invalid_grant"
 }

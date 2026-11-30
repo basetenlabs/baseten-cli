@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -181,7 +182,7 @@ func TestTransport_OAuthRefreshRotatesStoredToken(t *testing.T) {
 	require.Equal(t, "new-refresh", stored.RefreshToken)
 }
 
-func TestTransport_OAuthRefreshFailureSurfacesError(t *testing.T) {
+func TestTransport_OAuthRefreshFailureInvalidGrantSuggestsRelogin(t *testing.T) {
 	s := storeWithConfigDir(t)
 	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
 		auth.OAuthCredential{AccessToken: "", RefreshToken: "bad-refresh"}, true, nil))
@@ -189,7 +190,7 @@ func TestTransport_OAuthRefreshFailureSurfacesError(t *testing.T) {
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+		_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"refresh token expired"}`)
 	}))
 	defer tokenSrv.Close()
 
@@ -198,7 +199,44 @@ func TestTransport_OAuthRefreshFailureSurfacesError(t *testing.T) {
 		OAuthConfig: newOAuthConfig(tokenSrv.URL),
 	}
 	_, err := tr.Do(mustRequest(t, "http://127.0.0.1:1"))
-	require.ErrorContains(t, err, "refresh failed")
+	require.ErrorContains(t, err, fmt.Sprintf("login session for profile %q has expired", profileA))
+	require.ErrorContains(t, err, fmt.Sprintf("baseten auth login --web --profile %s --no-switch", profileA))
+	require.NotContains(t, err.Error(), "try again")
+
+	var refreshErr *auth.ErrOAuthRefreshFailed
+	require.ErrorAs(t, err, &refreshErr)
+	require.True(t, refreshErr.Terminal)
+	require.ErrorContains(t, refreshErr.Err, "invalid_grant")
+}
+
+func TestTransport_OAuthRefreshFailureTransientKeepsRetryAdvice(t *testing.T) {
+	for _, tokenURL := range []string{newFailingTokenServer(t).URL, "http://127.0.0.1:1/token"} {
+		s := storeWithConfigDir(t)
+		require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
+			auth.OAuthCredential{AccessToken: "", RefreshToken: "bad-refresh"}, true, nil))
+
+		tr := &auth.Transport{
+			Session:     mustResolve(t, profileA),
+			OAuthConfig: newOAuthConfig(tokenURL),
+		}
+		_, err := tr.Do(mustRequest(t, "http://127.0.0.1:1"))
+		require.ErrorContains(t, err, fmt.Sprintf("token expired and refresh failed for profile %q", profileA))
+		require.ErrorContains(t, err, "try again")
+		require.NotContains(t, err.Error(), "auth login")
+
+		var refreshErr *auth.ErrOAuthRefreshFailed
+		require.ErrorAs(t, err, &refreshErr)
+		require.False(t, refreshErr.Terminal)
+	}
+}
+
+func newFailingTokenServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 func TestTransport_CustomBaseUsed(t *testing.T) {
