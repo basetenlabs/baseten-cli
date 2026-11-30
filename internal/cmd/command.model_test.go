@@ -452,3 +452,20 @@ func Test_Model_InstanceTypes_JSON(t *testing.T) {
 	h.Require.Equal("1x2", out.InstanceTypes[0].InstanceType.ID)
 	h.Require.Equal("H100", out.InstanceTypes[1].InstanceType.ID)
 }
+
+// Every API command authenticates through the same transport, so one
+// management command stands in for all of them.
+func Test_Model_List_AuthenticatesWithWorkloadIdentity(t *testing.T) {
+	h := newAuthHarness(t)
+	setWorkloadIdentityEnv(t)
+	serveTokenExchange(h, false)
+	var authHeaders []string
+	h.MockManagementAPI().SetRouteFunc("GET", "/v1/models", func(w http.ResponseWriter, r *http.Request) {
+		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	})
+
+	h.Require.NoError(h.Execute("model", "list"))
+	h.Require.Equal([]string{"Bearer wif-access"}, authHeaders)
+}
