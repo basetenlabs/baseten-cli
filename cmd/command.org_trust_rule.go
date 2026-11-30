@@ -117,6 +117,37 @@ var commandOrgTrustRule = Command{
 			},
 		},
 		{
+			Name:    "verify",
+			Summary: "Check a trust rule's condition and audience (PRE-RELEASE)",
+			Description: "Check a trust rule's condition and audience for an identity provider as " +
+				"'baseten org trust-rule create' would, without creating it. Exits non-zero when " +
+				"they aren't valid.",
+			Flags: OrgTrustRuleVerifyFlags{},
+			Output: &CommandOutput[managementapi.Verification]{
+				TextDescription: "Prints \"Trust rule is valid\" to stderr, or fails with the reason " +
+					"it isn't; no stdout output.",
+				Examples: []CommandExample{
+					{
+						Description: "Check a GitHub Actions condition before creating the rule.",
+						CommandLines: []string{
+							"baseten org trust-rule verify --identity-provider-name github-actions",
+							"--condition \"claims.repository_owner_id == '12345' &&",
+							"claims.sub == 'repo:acme/models:ref:refs/heads/main'\"",
+							"--audience https://api.baseten.co",
+						},
+					},
+				},
+				JQExample: CommandExample{
+					Description: "Print why the condition is rejected, or null.",
+					CommandLines: []string{
+						"baseten org trust-rule verify --identity-provider-name gcp",
+						"--condition \"claims.sub == '1234567890'\" --audience https://api.baseten.co",
+						"--jq '.error'",
+					},
+				},
+			},
+		},
+		{
 			Name:        "delete",
 			Summary:     "Delete a trust rule (PRE-RELEASE)",
 			Description: "Delete a trust rule by name or ID.",
@@ -192,6 +223,15 @@ type OrgTrustRuleUpdateFlags struct {
 	Audience           string               `flag:"audience" desc:"New value the token's aud claim must equal, or contain when aud is a list."`
 
 	MaxAccessTokenLifetime time.Duration `flag:"max-access-token-lifetime" desc:"New longest lifetime of an access token the rule issues, from 1m to 1h (e.g. '15m')."`
+}
+
+type OrgTrustRuleVerifyFlags struct {
+	CommandFlags
+
+	IdentityProviderID   string `flag:"identity-provider-id" desc:"ID of the identity provider whose tokens the rule would accept." oneof:"identity-provider"`
+	IdentityProviderName string `flag:"identity-provider-name" desc:"Name of the identity provider whose tokens the rule would accept, or a predefined provider's value such as github-actions." oneof:"identity-provider"`
+	Condition            string `flag:"condition" desc:"A CEL expression over the token's claims, available as claims, that must evaluate to true. It must pin a specific claims.sub in a top-level && clause." required:"true"`
+	Audience             string `flag:"audience" desc:"Value the token's aud claim must equal, or contain when aud is a list." required:"true"`
 }
 
 type OrgTrustRuleDeleteFlags struct {
