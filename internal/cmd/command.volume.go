@@ -1099,6 +1099,11 @@ func (p *volumeTokenProvider) VolumeToken(
 	} else {
 		minted, err := client.DefaultVolumeTokenProvider().VolumeToken(ctx, opts)
 		if err != nil {
+			// The refused token is still forgotten, so later invocations do
+			// not send it again.
+			if changed && p.store != nil {
+				_ = p.store.SetVolumeTokens(ctx, p.scope, p.tokens)
+			}
 			return client.VolumeToken{}, err
 		}
 		token = minted

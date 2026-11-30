@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/basetenlabs/baseten-cli/internal/auth"
-	"github.com/basetenlabs/baseten-cli/internal/cmd"
 	"github.com/stretchr/testify/require"
 )
 
@@ -621,26 +618,6 @@ func writeVolumeTree(t *testing.T) string {
 		require.NoError(t, os.WriteFile(full, []byte(contents), 0o644))
 	}
 	return dir
-}
-
-// volumeCachedTokens returns the volume tokens the CLI has cached for the
-// named volume in the e2e namespace.
-func volumeCachedTokens(t *testing.T, volume string) []auth.VolumeToken {
-	t.Helper()
-	remote, err := cmd.NewRemote(os.Getenv("BASETEN_REMOTE_URL"))
-	require.NoError(t, err)
-	session, err := auth.ResolveSession("", "")
-	require.NoError(t, err)
-	dir, err := auth.DefaultConfigDir()
-	require.NoError(t, err)
-	tokens, err := auth.NewStore(auth.StoreOptions{Dir: dir}).GetVolumeTokens(t.Context(), auth.VolumeTokenScope{
-		ManagementURL: remote.ManagementURL(),
-		Identity:      session.CacheIdentity(),
-	})
-	require.NoError(t, err)
-	return slices.DeleteFunc(tokens, func(token auth.VolumeToken) bool {
-		return token.Namespace != e2eVolumeNamespace || token.Volume != volume
-	})
 }
 
 func (v *volumeLifecycle) Push(t *testing.T) {

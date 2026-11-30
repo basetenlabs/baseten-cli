@@ -127,6 +127,24 @@ func (s *Store) SetVolumeTokens(ctx context.Context, scope VolumeTokenScope, tok
 	return nil
 }
 
+// ClearVolumeTokens forgets the tokens cached for scope, in the keyring and in
+// the plaintext file.
+func (s *Store) ClearVolumeTokens(ctx context.Context, scope VolumeTokenScope) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_ = keyringDo(ctx, func() error { return keyring.Delete(volumeTokenService, scope.account()) })
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	tokens := s.loadVolumeTokens()
+	if _, ok := tokens[scope.account()]; !ok {
+		return nil
+	}
+	delete(tokens, scope.account())
+	return s.saveVolumeTokens(tokens)
+}
+
 // loadVolumeTokens reads the plaintext file. One that is missing or cannot be
 // read is empty.
 func (s *Store) loadVolumeTokens() map[string][]VolumeToken {

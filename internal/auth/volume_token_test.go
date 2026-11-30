@@ -76,6 +76,27 @@ func TestVolumeToken_KeyringUnavailableFallsBackToPlaintext(t *testing.T) {
 	require.Equal(t, saved, tokens)
 }
 
+func TestVolumeToken_ClearRemovesKeyringAndFileEntries(t *testing.T) {
+	scope := auth.VolumeTokenScope{ManagementURL: "https://api.example.com", Identity: "profile-a"}
+	saved := []auth.VolumeToken{{Volume: "llama", Token: "tok", ExpiresAt: time.Now().Add(time.Hour)}}
+	for name, keyringErr := range map[string]error{"keyring": nil, "file": errors.New("no keyring")} {
+		t.Run(name, func(t *testing.T) {
+			if keyringErr == nil {
+				keyring.MockInit()
+			} else {
+				keyring.MockInitWithError(keyringErr)
+				t.Cleanup(keyring.MockInit)
+			}
+			store := auth.NewStore(auth.StoreOptions{Dir: t.TempDir()})
+			require.NoError(t, store.SetVolumeTokens(t.Context(), scope, saved))
+			require.NoError(t, store.ClearVolumeTokens(t.Context(), scope))
+			tokens, err := store.GetVolumeTokens(t.Context(), scope)
+			require.NoError(t, err)
+			require.Empty(t, tokens)
+		})
+	}
+}
+
 func TestVolumeToken_TooBigForKeyringCachesNothing(t *testing.T) {
 	// Every write is refused as too big, so trimming runs down to nothing.
 	keyring.MockInitWithError(keyring.ErrSetDataTooBig)
