@@ -230,13 +230,6 @@ type AuthSwitchResult struct {
 	Profile string `json:"profile"`
 }
 
-// Credential sources reported by `baseten auth status`.
-const (
-	AuthSourceProfile          = "profile"
-	AuthSourceAPIKeyEnv        = "api_key_env"
-	AuthSourceWorkloadIdentity = "workload_identity"
-)
-
 // AuthStatusResult is the JSON output of `baseten auth status`.
 type AuthStatusResult struct {
 	Profile                string `json:"profile"`

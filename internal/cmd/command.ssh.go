@@ -24,7 +24,7 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 	var required *auth.ErrExplicitProfileRequired
 	if err == nil {
 		if session.WorkloadIdentity() != nil {
-			return errSSHWorkloadIdentity()
+			return cmd.NewErrUsagef("SSH needs a stored profile or an API key; workload identity credentials are not supported")
 		}
 		profile = session.ProfileName()
 	} else if errors.As(err, &required) {
@@ -119,14 +119,10 @@ func (c *CommandContext) sshCacheIdentity() (string, error) {
 	} else if err != nil {
 		return "", err
 	}
+	// The JWT cache outlives the process, and a workload identity session's cache
+	// identity names the token file rather than the identity it authenticates as.
 	if session.WorkloadIdentity() != nil {
-		return "", errSSHWorkloadIdentity()
+		return "", cmd.NewErrUsagef("SSH needs a stored profile or an API key; workload identity credentials are not supported")
 	}
 	return session.CacheIdentity(), nil
-}
-
-// The JWT cache outlives the process, and a workload identity session's cache
-// identity names the token file rather than the identity it authenticates as.
-func errSSHWorkloadIdentity() error {
-	return cmd.NewErrUsagef("SSH needs a stored profile or an API key; workload identity credentials are not supported")
 }

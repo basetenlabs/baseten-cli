@@ -119,8 +119,8 @@ func trussCommand(ctx *CommandContext, inv trussInvocation) (*exec.Cmd, error) {
 		// resolved to something else (--profile) drops them,
 		// leaving the forwarded credential the only one truss sees.
 		env = slices.DeleteFunc(env, func(kv string) bool {
-			return strings.HasPrefix(kv, auth.IdentityTokenFileEnv+"=") || strings.HasPrefix(kv, auth.IdentityTokenEnv+"=") ||
-				strings.HasPrefix(kv, auth.TrustRuleIDEnv+"=")
+			return strings.HasPrefix(kv, auth.WorkloadIdentityTokenFileEnv+"=") || strings.HasPrefix(kv, auth.WorkloadIdentityTokenEnv+"=") ||
+				strings.HasPrefix(kv, auth.WorkloadIdentityTrustRuleIDEnv+"=")
 		})
 		env = append(env, forwarded...)
 	}
@@ -152,17 +152,17 @@ func trussAuthEnv(ctx *CommandContext) ([]string, error) {
 		}
 		env := []string{
 			trussAuthRemoteURLEnv + "=" + remote.RemoteURL(),
-			auth.TrustRuleIDEnv + "=" + wi.TrustRuleID,
+			auth.WorkloadIdentityTrustRuleIDEnv + "=" + wi.TrustRuleID,
 		}
 		if wi.IdentityToken != "" {
-			return append(env, auth.IdentityTokenEnv+"="+wi.IdentityToken), nil
+			return append(env, auth.WorkloadIdentityTokenEnv+"="+wi.IdentityToken), nil
 		}
 		// Absolute because some commands run truss in another directory.
 		tokenFile, err := filepath.Abs(wi.IdentityTokenFile)
 		if err != nil {
 			return nil, err
 		}
-		return append(env, auth.IdentityTokenFileEnv+"="+tokenFile), nil
+		return append(env, auth.WorkloadIdentityTokenFileEnv+"="+tokenFile), nil
 	}
 	transport, remote, err := ctx.AuthTransport()
 	if err != nil {

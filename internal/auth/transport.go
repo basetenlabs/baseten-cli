@@ -18,13 +18,13 @@ import (
 )
 
 // Environment variables that select workload identity federation: the CLI
-// exchanges an identity token, read from IdentityTokenFileEnv or given inline in
-// IdentityTokenEnv, for a short-lived Baseten access token under the trust rule
-// in TrustRuleIDEnv.
+// exchanges an identity token, read from WorkloadIdentityTokenFileEnv or given
+// inline in WorkloadIdentityTokenEnv, for a short-lived Baseten access token
+// under the trust rule in WorkloadIdentityTrustRuleIDEnv.
 const (
-	IdentityTokenFileEnv = "BASETEN_WORKLOAD_IDENTITY_TOKEN_FILE"
-	IdentityTokenEnv     = "BASETEN_WORKLOAD_IDENTITY_TOKEN"
-	TrustRuleIDEnv       = "BASETEN_WORKLOAD_IDENTITY_TRUST_RULE_ID"
+	WorkloadIdentityTokenFileEnv   = "BASETEN_WORKLOAD_IDENTITY_TOKEN_FILE"
+	WorkloadIdentityTokenEnv       = "BASETEN_WORKLOAD_IDENTITY_TOKEN"
+	WorkloadIdentityTrustRuleIDEnv = "BASETEN_WORKLOAD_IDENTITY_TRUST_RULE_ID"
 )
 
 // WorkloadIdentity is the workload identity federation configuration read
@@ -36,14 +36,6 @@ type WorkloadIdentity struct {
 	// replaced while the CLI runs, so exchanges fail once it expires.
 	IdentityToken string
 	TrustRuleID   string
-}
-
-// IdentityTokenSource names where the identity token comes from, for messages.
-func (w *WorkloadIdentity) IdentityTokenSource() string {
-	if w.IdentityToken != "" {
-		return IdentityTokenEnv
-	}
-	return IdentityTokenFileEnv + "=" + w.IdentityTokenFile
 }
 
 // Session is the auth context resolved once per invocation. Exactly one of the
@@ -103,7 +95,7 @@ func ResolveSession(profileFlag, defaultProfile string) (*Session, error) {
 		// Two environment variables naming different identities are ambiguous,
 		// so neither silently wins.
 		if wi != nil {
-			return nil, fmt.Errorf("both BASETEN_API_KEY and workload identity (%s) are set; unset one", TrustRuleIDEnv)
+			return nil, fmt.Errorf("both BASETEN_API_KEY and workload identity (%s) are set; unset one", WorkloadIdentityTrustRuleIDEnv)
 		}
 		s.ephemeralAPIKey = key
 		s.remoteURL = os.Getenv("BASETEN_REMOTE_URL")
@@ -142,32 +134,32 @@ func ResolveSession(profileFlag, defaultProfile string) (*Session, error) {
 	return s, nil
 }
 
+// WorkloadIdentityEnvSet reports whether any workload identity variable is
+// set, including in a combination that does not resolve.
+func WorkloadIdentityEnvSet() bool {
+	return os.Getenv(WorkloadIdentityTokenFileEnv) != "" || os.Getenv(WorkloadIdentityTokenEnv) != "" || os.Getenv(WorkloadIdentityTrustRuleIDEnv) != ""
+}
+
 // workloadIdentityFromEnv returns the workload identity configuration, nil
 // when none of its variables is set, and an error when it is incomplete or
 // gives the identity token twice: falling through to another credential would
 // silently run as a different identity.
-// WorkloadIdentityEnvSet reports whether any workload identity variable is
-// set, including in a combination that does not resolve.
-func WorkloadIdentityEnvSet() bool {
-	return os.Getenv(IdentityTokenFileEnv) != "" || os.Getenv(IdentityTokenEnv) != "" || os.Getenv(TrustRuleIDEnv) != ""
-}
-
 func workloadIdentityFromEnv() (*WorkloadIdentity, error) {
-	file, token, rule := os.Getenv(IdentityTokenFileEnv), os.Getenv(IdentityTokenEnv), os.Getenv(TrustRuleIDEnv)
+	file, token, rule := os.Getenv(WorkloadIdentityTokenFileEnv), os.Getenv(WorkloadIdentityTokenEnv), os.Getenv(WorkloadIdentityTrustRuleIDEnv)
 	switch {
 	case file == "" && token == "" && rule == "":
 		return nil, nil
 	case file != "" && token != "":
-		return nil, fmt.Errorf("both %s and %s are set; set only one", IdentityTokenFileEnv, IdentityTokenEnv)
+		return nil, fmt.Errorf("both %s and %s are set; set only one", WorkloadIdentityTokenFileEnv, WorkloadIdentityTokenEnv)
 	case rule == "":
-		set := IdentityTokenFileEnv
+		set := WorkloadIdentityTokenFileEnv
 		if token != "" {
-			set = IdentityTokenEnv
+			set = WorkloadIdentityTokenEnv
 		}
-		return nil, fmt.Errorf("%s is set but %s is not; workload identity needs both", set, TrustRuleIDEnv)
+		return nil, fmt.Errorf("%s is set but %s is not; workload identity needs both", set, WorkloadIdentityTrustRuleIDEnv)
 	case file == "" && token == "":
 		return nil, fmt.Errorf("%s is set but neither %s nor %s is; workload identity needs an identity token",
-			TrustRuleIDEnv, IdentityTokenFileEnv, IdentityTokenEnv)
+			WorkloadIdentityTrustRuleIDEnv, WorkloadIdentityTokenFileEnv, WorkloadIdentityTokenEnv)
 	default:
 		return &WorkloadIdentity{IdentityTokenFile: file, IdentityToken: token, TrustRuleID: rule}, nil
 	}
@@ -397,8 +389,12 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		token, err := t.WorkloadIdentity.AccessToken(ctx, opts)
 		if IsTokenExchangeRefused(err) {
 			// The SDK's hint names the trust rule; this adds where it came from.
+			source := WorkloadIdentityTokenFileEnv + "=" + wi.IdentityTokenFile
+			if wi.IdentityToken != "" {
+				source = WorkloadIdentityTokenEnv
+			}
 			return client.AccessToken{}, fmt.Errorf("workload identity (%s=%s, %s): %w",
-				TrustRuleIDEnv, wi.TrustRuleID, wi.IdentityTokenSource(), err)
+				WorkloadIdentityTrustRuleIDEnv, wi.TrustRuleID, source, err)
 		}
 		return token, err
 	}

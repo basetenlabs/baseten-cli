@@ -33,9 +33,9 @@ func storeWithConfigDir(t *testing.T) *auth.Store {
 	t.Setenv("BASETEN_API_KEY", "")
 	t.Setenv("BASETEN_PROFILE", "")
 	t.Setenv("BASETEN_REMOTE_URL", "")
-	t.Setenv(auth.IdentityTokenFileEnv, "")
-	t.Setenv(auth.IdentityTokenEnv, "")
-	t.Setenv(auth.TrustRuleIDEnv, "")
+	t.Setenv(auth.WorkloadIdentityTokenFileEnv, "")
+	t.Setenv(auth.WorkloadIdentityTokenEnv, "")
+	t.Setenv(auth.WorkloadIdentityTrustRuleIDEnv, "")
 	return auth.NewStore(auth.StoreOptions{Dir: dir})
 }
 
@@ -282,8 +282,8 @@ func setWorkloadIdentityEnv(t *testing.T, trustRuleID string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(file, []byte("identity-jwt\n"), 0o600))
-	t.Setenv(auth.IdentityTokenFileEnv, file)
-	t.Setenv(auth.TrustRuleIDEnv, trustRuleID)
+	t.Setenv(auth.WorkloadIdentityTokenFileEnv, file)
+	t.Setenv(auth.WorkloadIdentityTrustRuleIDEnv, trustRuleID)
 	return file
 }
 
@@ -351,15 +351,15 @@ func TestResolveSession_WorkloadIdentityPrecedence(t *testing.T) {
 
 func TestResolveSession_WorkloadIdentityInlineToken(t *testing.T) {
 	storeWithConfigDir(t)
-	t.Setenv(auth.IdentityTokenEnv, "identity-jwt")
-	t.Setenv(auth.TrustRuleIDEnv, "rule-1")
+	t.Setenv(auth.WorkloadIdentityTokenEnv, "identity-jwt")
+	t.Setenv(auth.WorkloadIdentityTrustRuleIDEnv, "rule-1")
 	session := mustResolve(t, "")
 	require.Equal(t, &auth.WorkloadIdentity{IdentityToken: "identity-jwt", TrustRuleID: "rule-1"}, session.WorkloadIdentity())
 
 	// The file and the inline token together are ambiguous.
-	t.Setenv(auth.IdentityTokenFileEnv, "/token")
+	t.Setenv(auth.WorkloadIdentityTokenFileEnv, "/token")
 	_, err := auth.ResolveSession("", "")
-	require.ErrorContains(t, err, "both "+auth.IdentityTokenFileEnv+" and "+auth.IdentityTokenEnv+" are set")
+	require.ErrorContains(t, err, "both "+auth.WorkloadIdentityTokenFileEnv+" and "+auth.WorkloadIdentityTokenEnv+" are set")
 }
 
 func TestResolveSession_WorkloadIdentityUnsetKeepsProfileOrder(t *testing.T) {
@@ -377,9 +377,9 @@ func TestResolveSession_WorkloadIdentityHalfConfigured(t *testing.T) {
 	for _, tc := range []struct {
 		set, missing string
 	}{
-		{auth.IdentityTokenFileEnv, auth.TrustRuleIDEnv},
-		{auth.IdentityTokenEnv, auth.TrustRuleIDEnv},
-		{auth.TrustRuleIDEnv, auth.IdentityTokenFileEnv},
+		{auth.WorkloadIdentityTokenFileEnv, auth.WorkloadIdentityTrustRuleIDEnv},
+		{auth.WorkloadIdentityTokenEnv, auth.WorkloadIdentityTrustRuleIDEnv},
+		{auth.WorkloadIdentityTrustRuleIDEnv, auth.WorkloadIdentityTokenFileEnv},
 	} {
 		t.Run(tc.set, func(t *testing.T) {
 			s := storeWithConfigDir(t)
@@ -410,8 +410,8 @@ func TestTransport_WorkloadIdentityBearerInjected(t *testing.T) {
 
 func TestTransport_WorkloadIdentityInlineTokenBearerInjected(t *testing.T) {
 	storeWithConfigDir(t)
-	t.Setenv(auth.IdentityTokenEnv, "identity-jwt")
-	t.Setenv(auth.TrustRuleIDEnv, "rule-1")
+	t.Setenv(auth.WorkloadIdentityTokenEnv, "identity-jwt")
+	t.Setenv(auth.WorkloadIdentityTrustRuleIDEnv, "rule-1")
 	exchange := newTokenExchangeServer(t, false)
 	session := mustResolve(t, "")
 	creds, err := session.NewWorkloadIdentityCredentials(exchange.URL, nil)
@@ -506,6 +506,6 @@ func TestSession_CacheIdentityWorkloadIdentity(t *testing.T) {
 	first := mustResolve(t, "").CacheIdentity()
 	require.Regexp(t, `^wif-[0-9a-f]{16}$`, first)
 
-	t.Setenv(auth.TrustRuleIDEnv, "rule-2")
+	t.Setenv(auth.WorkloadIdentityTrustRuleIDEnv, "rule-2")
 	require.NotEqual(t, first, mustResolve(t, "").CacheIdentity())
 }

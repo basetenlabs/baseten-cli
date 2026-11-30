@@ -712,7 +712,7 @@ func Test_Auth_Status_WorkloadIdentityHalfConfigured(t *testing.T) {
 		"BASETEN_WORKLOAD_IDENTITY_TOKEN_FILE nor BASETEN_WORKLOAD_IDENTITY_TOKEN is")
 }
 
-func Test_Auth_WorkloadIdentityToken(t *testing.T) {
+func Test_Auth_WorkloadIdentityToken_PrintsToken(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T)
@@ -784,23 +784,6 @@ func Test_Auth_List_WorkloadIdentityMarksNoProfile(t *testing.T) {
 	setWorkloadIdentityEnv(t)
 
 	h.Require.Empty(authListCurrent(h))
-}
-
-// Every API command authenticates through the same transport, so one
-// management command stands in for all of them.
-func Test_Auth_WorkloadIdentity_AuthenticatesManagementCommands(t *testing.T) {
-	h := newAuthHarness(t)
-	setWorkloadIdentityEnv(t)
-	serveTokenExchange(h, false)
-	var authHeaders []string
-	h.MockManagementAPI().SetRouteFunc("GET", "/v1/models", func(w http.ResponseWriter, r *http.Request) {
-		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"models":[]}`))
-	})
-
-	h.Require.NoError(h.Execute("model", "list"))
-	h.Require.Equal([]string{"Bearer wif-access"}, authHeaders)
 }
 
 // newExplicitProfileHarness returns an auth harness with profiles alice

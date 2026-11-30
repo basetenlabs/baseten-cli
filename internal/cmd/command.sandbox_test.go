@@ -138,7 +138,7 @@ func Test_Sandbox_TokenRevokedRemintsAndReplacesCache(t *testing.T) {
 	h.Require.Equal([]string{"tok-1", "tok-2", "tok-2"}, listTokens)
 }
 
-func Test_Sandbox_WorkloadIdentityTokenNotCachedAcrossInvocations(t *testing.T) {
+func Test_Sandbox_List_WorkloadIdentityTokenNotCachedAcrossInvocations(t *testing.T) {
 	h := NewCommandHarness(t)
 	setWorkloadIdentityEnv(t)
 	var listTokens []string
