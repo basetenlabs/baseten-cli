@@ -90,13 +90,11 @@ func commandOrgRoleList(ctx *CommandContext, flags *cmd.OrgRoleListFlags) error 
 	for _, r := range roles {
 		rows = append(rows, []string{
 			r.Id, r.Name, strings.ToLower(string(r.Kind)), orgRoleOrDash(r.TeamName), strconv.FormatBool(r.BuiltIn),
-			strconv.Itoa(len(r.Permissions)), strconv.Itoa(len(r.IncludeRoleIds)),
 		})
 	}
 	ctx.OutputTable(TableOutput{
-		Headers:             []string{"ID", "NAME", "KIND", "TEAM", "BUILT-IN", "PERMISSIONS", "INCLUDES"},
-		Rows:                rows,
-		RightAlignedColumns: []int{5, 6},
+		Headers: []string{"ID", "NAME", "KIND", "TEAM", "BUILT-IN"},
+		Rows:    rows,
 	})
 	return nil
 }
@@ -130,8 +128,12 @@ func commandOrgRoleDescribe(ctx *CommandContext, flags *cmd.OrgRoleDescribeFlags
 	if len(role.Permissions) > 0 {
 		permissions = strings.Join(role.Permissions, ", ")
 	}
-	if len(role.IncludeRoleIds) > 0 {
-		includes = strings.Join(role.IncludeRoleIds, ", ")
+	if len(role.IncludeRoles) > 0 {
+		ids := make([]string, 0, len(role.IncludeRoles))
+		for _, included := range role.IncludeRoles {
+			ids = append(ids, included.Id)
+		}
+		includes = strings.Join(ids, ", ")
 	}
 	ctx.Outputf("ID:          %s\n", role.Id)
 	ctx.Outputf("Name:        %s\n", role.Name)
@@ -155,6 +157,9 @@ func commandOrgRoleCreate(ctx *CommandContext, flags *cmd.OrgRoleCreateFlags) er
 		Kind:           managementapi.AccessRoleKind(strings.ToUpper(flags.Kind)),
 		Permissions:    &permissions,
 		IncludeRoleIds: &includes,
+	}
+	if flags.Template != "" {
+		req.TemplateRoleId = &flags.Template
 	}
 	if flags.Description != "" {
 		req.Description = &flags.Description
