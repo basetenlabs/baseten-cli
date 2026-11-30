@@ -9,18 +9,25 @@ import (
 	"github.com/basetenlabs/baseten-cli/cmd"
 )
 
+// orgRoleFixture is a role as the role list returns it.
 func orgRoleFixture(id, name string) map[string]any {
 	return map[string]any{
-		"id":               id,
-		"name":             name,
-		"description":      "",
-		"built_in":         false,
-		"kind":             "TEAM",
-		"team_id":          nil,
-		"team_name":        nil,
-		"permissions":      []any{"model.deployment.write"},
-		"include_role_ids": []any{},
+		"id":          id,
+		"name":        name,
+		"description": "",
+		"built_in":    false,
+		"kind":        "TEAM",
+		"team_id":     nil,
+		"team_name":   nil,
 	}
+}
+
+// orgRoleDetailFixture is a role as get, create and update return it.
+func orgRoleDetailFixture(id, name string) map[string]any {
+	role := orgRoleFixture(id, name)
+	role["permissions"] = []any{"model.deployment.write"}
+	role["include_roles"] = []any{}
+	return role
 }
 
 // orgRoleRoutes serves the Engineering team, the ci-deployer service account,
@@ -52,7 +59,7 @@ func Test_Org_Role_Create_SendsTeamRole(t *testing.T) {
 	h := NewCommandHarness(t)
 	orgRoleRoutes(h)
 	m := h.MockManagementAPI()
-	m.SetRoute("POST", "/v1/access/roles", 200, orgRoleFixture("role_1", "deployer"))
+	m.SetRoute("POST", "/v1/access/roles", 200, orgRoleDetailFixture("role_1", "deployer"))
 
 	h.Require.NoError(h.Execute("org", "role", "create", "--name", "deployer", "--kind", "team",
 		"--team", "Engineering", "--permission", "model.deployment.write", "--permission", "model.read",
@@ -76,24 +83,38 @@ func Test_Org_Role_List_FollowsPages(t *testing.T) {
 	h.Require.Equal("\"reader\"\n\"deployer\"\n", h.Stdout.String())
 }
 
-func Test_Org_Role_List_CountsPermissionsAndIncludes(t *testing.T) {
-	role := orgRoleFixture("role_1", "deployer")
-	role["include_role_ids"] = []any{"baseten:reader"}
+func Test_Org_Role_Create_SendsTemplate(t *testing.T) {
 	h := NewCommandHarness(t)
-	h.MockManagementAPI().SetRoute("GET", "/v1/access/roles", 200, map[string]any{
-		"items": []any{role}, "pagination": map[string]any{"has_more": false},
-	})
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/access/roles", 200, orgRoleDetailFixture("role_1", "contractor"))
 
-	h.Require.NoError(h.Execute("org", "role", "list"))
-	h.Require.Contains(h.Stdout.String(), "INCLUDES")
-	h.Require.Regexp(`deployer\s+team\s+-\s+false\s+1\s+1\s`, h.Stdout.String())
-	h.Require.NotContains(h.Stdout.String(), "model.deployment.write")
+	h.Require.NoError(h.Execute("org", "role", "create", "--name", "contractor", "--kind", "team",
+		"--template", "baseten:team_member"))
+	h.Require.Equal(map[string]any{
+		"name":             "contractor",
+		"kind":             "TEAM",
+		"permissions":      []any{},
+		"include_role_ids": []any{},
+		"template_role_id": "baseten:team_member",
+	}, m.FindCall("POST", "/v1/access/roles").BodyJSON(t))
+}
+
+func Test_Org_Role_Describe_ListsIncludedRoles(t *testing.T) {
+	h := NewCommandHarness(t)
+	reader := orgRoleDetailFixture("baseten:reader", "Reader")
+	reader["built_in"] = true
+	role := orgRoleDetailFixture("role_1", "deployer")
+	role["include_roles"] = []any{reader}
+	h.MockManagementAPI().SetRoute("GET", "/v1/access/roles/role_1", 200, role)
+
+	h.Require.NoError(h.Execute("org", "role", "describe", "--id", "role_1"))
+	h.Require.Contains(h.Stdout.String(), "Includes:    baseten:reader\n")
 }
 
 func Test_Org_Role_Describe_ListsPermissions(t *testing.T) {
 	h := NewCommandHarness(t)
 	orgRoleRoutes(h)
-	role := orgRoleFixture("role_1", "deployer")
+	role := orgRoleDetailFixture("role_1", "deployer")
 	role["permissions"] = []any{"model.deployment.write", "model.read"}
 	h.MockManagementAPI().SetRoute("GET", "/v1/access/roles/role_1", 200, role)
 
@@ -105,7 +126,7 @@ func Test_Org_Role_Update_AddsAndRemoves(t *testing.T) {
 	h := NewCommandHarness(t)
 	orgRoleRoutes(h)
 	m := h.MockManagementAPI()
-	m.SetRoute("PATCH", "/v1/access/roles/role_1", 200, orgRoleFixture("role_1", "deployer"))
+	m.SetRoute("PATCH", "/v1/access/roles/role_1", 200, orgRoleDetailFixture("role_1", "deployer"))
 
 	h.Require.NoError(h.Execute("org", "role", "update", "--name", "deployer",
 		"--description", "", "--add-permission", "model.deployment.delete",
@@ -136,7 +157,7 @@ func Test_Org_Role_UpdateAndDelete_LookUpTheNameInTheTeam(t *testing.T) {
 			h := NewCommandHarness(t)
 			orgRoleRoutes(h)
 			m := h.MockManagementAPI()
-			m.SetRoute(tc.method, "/v1/access/roles/role_1", 200, orgRoleFixture("role_1", "deployer"))
+			m.SetRoute(tc.method, "/v1/access/roles/role_1", 200, orgRoleDetailFixture("role_1", "deployer"))
 
 			args := append([]string{"org", "role"}, tc.args...)
 			h.Require.NoError(h.Execute(append(args, "--name", "deployer", "--team", "Engineering")...))

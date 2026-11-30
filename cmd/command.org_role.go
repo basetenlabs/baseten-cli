@@ -18,7 +18,7 @@ var commandOrgRole = Command{
 				"only one it can be assigned in. Run 'baseten org permissions' for the " +
 				"permissions it can grant.",
 			Flags: OrgRoleCreateFlags{},
-			Output: &CommandOutput[managementapi.AccessRole]{
+			Output: &CommandOutput[managementapi.AccessRoleDetail]{
 				TextDescription: "Prints the new role's ID on stdout, and \"Created role <name>\" on stderr.",
 				Examples: []CommandExample{
 					{
@@ -27,6 +27,10 @@ var commandOrgRole = Command{
 							"baseten org role create --name deployer --kind team",
 							"--permission model.deployment.write --permission model.read",
 						},
+					},
+					{
+						Description: "Create a team role that starts with Team Member's current permissions.",
+						Command:     "baseten org role create --name contractor --kind team --template baseten:team_member",
 					},
 				},
 				JQExample: CommandExample{
@@ -64,7 +68,7 @@ var commandOrgRole = Command{
 			Summary:     "Describe a role (PRE-RELEASE)",
 			Description: orgRolePrereleaseNotice + "Describe a built-in or custom role by ID or name.",
 			Flags:       OrgRoleDescribeFlags{},
-			Output: &CommandOutput[managementapi.AccessRole]{
+			Output: &CommandOutput[managementapi.AccessRoleDetail]{
 				TextDescription: "Field-per-line summary of the role, including every permission it grants itself.",
 				Examples: []CommandExample{
 					{
@@ -86,9 +90,8 @@ var commandOrgRole = Command{
 				"only the roles that can be assigned in that team.",
 			Flags: OrgRoleListFlags{},
 			Output: &CommandOutput[OrgRoleList]{
-				TextDescription: "Table with columns: ID, NAME, KIND, TEAM, BUILT-IN, PERMISSIONS (how many " +
-					"the role grants itself), INCLUDES (how many roles it includes, whose permissions it " +
-					"also grants); 'baseten org role describe' lists both. When none match, prints " +
+				TextDescription: "Table with columns: ID, NAME, KIND, TEAM, BUILT-IN. 'baseten org role " +
+					"describe' lists a role's permissions and the roles it includes. When none match, prints " +
 					"\"No roles found.\" to stderr.",
 				Examples: []CommandExample{
 					{
@@ -113,7 +116,7 @@ var commandOrgRole = Command{
 				"Change a custom role's name or description, add or remove permissions, " +
 				"and include or stop including built-in roles. Changes apply to every holder of the role.",
 			Flags: OrgRoleUpdateFlags{},
-			Output: &CommandOutput[managementapi.AccessRole]{
+			Output: &CommandOutput[managementapi.AccessRoleDetail]{
 				TextDescription: "Prints \"Updated role <name>\" to stderr; no stdout output.",
 				Examples: []CommandExample{
 					{
@@ -154,6 +157,7 @@ type OrgRoleCreateFlags struct {
 	Description string   `flag:"description" desc:"Optional description."`
 	Permissions []string `flag:"permission" desc:"Permission the role grants, such as model.read. May be repeated."`
 	Includes    []string `flag:"include" desc:"ID of a built-in role whose permissions the role also grants, as they change, such as baseten:reader. May be repeated."`
+	Template    string   `flag:"template" desc:"ID of a built-in role whose current permissions to copy into the role once, such as baseten:team_member. Unlike --include, later changes to that role don't apply."`
 }
 
 type OrgRoleDeleteFlags struct {

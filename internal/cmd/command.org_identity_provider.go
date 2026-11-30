@@ -45,7 +45,7 @@ func commandOrgIdentityProviderListPredefined(ctx *CommandContext, flags *cmd.Or
 
 func commandOrgIdentityProviderCreate(ctx *CommandContext, flags *cmd.OrgIdentityProviderCreateFlags) error {
 	req := managementapi.CreateIdentityProviderRequest{
-		Predefined: managementapi.CreatePredefinedIdentityProviderConfig{
+		Predefined: &managementapi.CreatePredefinedIdentityProviderConfig{
 			Kind: managementapi.PredefinedIdentityProviderKind(enumToAPIValue(flags.Kind)),
 		},
 	}
