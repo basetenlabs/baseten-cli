@@ -443,11 +443,15 @@ func TestSetupRefreshAndTeardownKeepUnrelatedSettings(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, StateConfigured, status.State)
 			require.Equal(t, testRoutes()[1].Name, status.DefaultRoute)
-			require.Len(t, status.Routes, 4)
+			if h.Name() == Conductor {
+				require.Len(t, status.Routes, 2, "Conductor lists the routes its model slots name")
+			} else {
+				require.Len(t, status.Routes, 4)
+			}
 
 			teardown(t, h, path)
 			want := map[string]any{"theme": "light", "user-added": "keep"}
-			if h.Name() == Pi {
+			if h.Name() == Pi || h.Name() == Conductor {
 				// Pi's default model is in settings.json, so setup leaves this file's model alone.
 				want["model"] = "original-model"
 			}
@@ -510,6 +514,9 @@ func TestHelperCredential(t *testing.T) {
 func TestRefreshWithFewerRoutes(t *testing.T) {
 	for _, h := range All() {
 		t.Run(h.Name(), func(t *testing.T) {
+			if h.Name() == Conductor {
+				t.Skip("Conductor lists the routes its model slots name, not every route")
+			}
 			path := settingsPath(t, h)
 			setup(t, h, path, testRoutes(), Selection{})
 			setup(t, h, path, testRoutes()[:2], Selection{})
@@ -1392,17 +1399,18 @@ func TestPiIncomplete(t *testing.T) {
 
 func TestClientHeaderNamesHarness(t *testing.T) {
 	paths := map[string][]string{
-		Claude:   {"env", "ANTHROPIC_CUSTOM_HEADERS"},
-		Codex:    {"model_providers", providerID, "http_headers", clientHeader},
-		OpenCode: {"provider", providerID, "options", "headers", clientHeader},
-		Pi:       {"providers", providerID, "headers", clientHeader},
+		Claude:    {"env", "ANTHROPIC_CUSTOM_HEADERS"},
+		Codex:     {"model_providers", providerID, "http_headers", clientHeader},
+		OpenCode:  {"provider", providerID, "options", "headers", clientHeader},
+		Pi:        {"providers", providerID, "headers", clientHeader},
+		Conductor: conductorEnv("ANTHROPIC_CUSTOM_HEADERS"),
 	}
 	for _, h := range All() {
 		t.Run(h.Name(), func(t *testing.T) {
 			path := settingsPath(t, h)
 			setup(t, h, path, testRoutes(), Selection{})
 			want := h.Name()
-			if h.Name() == Claude {
+			if h.Name() == Claude || h.Name() == Conductor {
 				// Claude Code and Claude Desktop identify as claude-code on the wire.
 				want = clientHeader + ": " + ClaudeCode
 			}

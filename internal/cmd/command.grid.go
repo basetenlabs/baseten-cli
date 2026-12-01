@@ -118,8 +118,10 @@ func gridSelectHarnesses(ctx *CommandContext, flags cmd.GridHarnessFlags, setup 
 		switch {
 		case setup && !d.Installed && explicit:
 			searched := "not on PATH"
-			locations := map[string]string{harness.Codex: harness.CodexDesktopLocations(), harness.OpenCode: harness.OpenCodeDesktopLocations(), harness.Claude: harness.ClaudeDesktopLocations()}
-			if l := locations[h.Name()]; l != "" {
+			locations := map[string]string{harness.Codex: harness.CodexDesktopLocations(), harness.OpenCode: harness.OpenCodeDesktopLocations(), harness.Claude: harness.ClaudeDesktopLocations(), harness.Conductor: harness.ConductorLocations()}
+			if h.Name() == harness.Conductor {
+				searched = "not in " + cmp.Or(locations[h.Name()], "a supported location; Conductor is macOS only")
+			} else if l := locations[h.Name()]; l != "" {
 				searched += " or in " + l
 			}
 			return nil, fmt.Errorf("%s is not installed or %s", h.Name(), searched)
@@ -642,6 +644,8 @@ func gridHarnessLabel(name string) string {
 		return "OpenCode"
 	case harness.Pi:
 		return "Pi"
+	case harness.Conductor:
+		return "Conductor"
 	default:
 		panic("unknown harness " + name)
 	}
@@ -1123,7 +1127,7 @@ func gridHarnessDefaultModels(defaults *managementapi.GridHarnessDefaults, harne
 		return nil
 	}
 	switch harnessName {
-	case harness.Claude:
+	case harness.Claude, harness.Conductor:
 		// The API still names the harness claude_code.
 		return map[string]*managementapi.GridHarnessModel{
 			gridHarnessRolePrimary:    defaults.ClaudeCode.Primary,
@@ -1801,6 +1805,9 @@ func outputGridTeamSettings(ctx *CommandContext, settings *managementapi.GridTea
 	ctx.Outputf("Team-wide monthly limit USD:   %s\n", gridSettingText(settings.SpendLimit.TeamWideMonthlyLimitUsd))
 	var rows [][]string
 	for _, h := range harness.All() {
+		if h.Name() == harness.Conductor {
+			continue
+		}
 		models := gridHarnessDefaultModels(&settings.HarnessDefaults, h.Name())
 		rows = append(rows, []string{
 			h.Name(),

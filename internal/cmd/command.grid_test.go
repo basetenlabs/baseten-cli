@@ -3955,6 +3955,9 @@ func Test_Grid_Setup_Defaults(t *testing.T) {
 	// Every harness, so one setup can't read defaults for has to be added here.
 	args := []string{"grid", "setup"}
 	for _, choice := range harness.All() {
+		if choice.Name() == harness.Conductor {
+			continue
+		}
 		args = append(args, "--harness", choice.Name())
 	}
 

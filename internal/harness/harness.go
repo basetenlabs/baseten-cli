@@ -38,10 +38,11 @@ import (
 // Harness names, as accepted by --harness.
 const (
 	// Claude configures Claude Code and, when the app is installed, Claude Desktop.
-	Claude   = "claude"
-	Codex    = "codex"
-	OpenCode = "opencode"
-	Pi       = "pi"
+	Claude    = "claude"
+	Codex     = "codex"
+	OpenCode  = "opencode"
+	Pi        = "pi"
+	Conductor = "conductor"
 )
 
 // ClaudeCode is the client name Claude Code and Claude Desktop send on the
@@ -152,7 +153,7 @@ func Supported() bool {
 
 // All returns every supported harness.
 func All() []Harness {
-	return []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}}
+	return []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}, conductorHarness{}}
 }
 
 // TargetAPI is the wire protocol a harness calls a route with.
