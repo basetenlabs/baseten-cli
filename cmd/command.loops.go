@@ -275,6 +275,8 @@ var commandLoopsCheckpoint = Command{
 			Description: "List presigned download URLs for the files under a Loops checkpoint.\n\n" +
 				"The URLs are short-lived. Use 'baseten loops checkpoint list' to find " +
 				"checkpoint IDs.\n\n" +
+				"A checkpoint stored on a volume has no presigned URLs; fetch its files with " +
+				"'baseten loops checkpoint download' instead.\n\n" +
 				"For machine-readable streaming, prefer --output jsonl over --output json.",
 			Flags: LoopsCheckpointFilesFlags{},
 			Output: &CommandOutput[managementapi.CheckpointFile]{
@@ -289,6 +291,32 @@ var commandLoopsCheckpoint = Command{
 				JQExample: CommandExample{
 					Description: "Print just the download URLs.",
 					Command:     "baseten loops checkpoint files --checkpoint-id <checkpoint-id> --output jsonl --jq '.url'",
+				},
+			},
+		},
+		{
+			Name:    "download",
+			Summary: "Download a Loops checkpoint's files",
+			Description: "Download the files of a Loops checkpoint into a directory, wherever the " +
+				"checkpoint is stored: from its volume, or from presigned URLs.\n\n" +
+				"The files land directly in --out-dir. Use 'baseten loops checkpoint list' to find " +
+				"checkpoint IDs.",
+			Flags: LoopsCheckpointDownloadFlags{},
+			Output: &CommandOutput[LoopsCheckpointDownloadResult]{
+				TextDescription: "One line naming the directory and the file and byte counts written. " +
+					"Transfer progress goes to stderr.",
+				Examples: []CommandExample{
+					{
+						Description: "Download a checkpoint's files.",
+						Command:     "baseten loops checkpoint download --checkpoint-id <checkpoint-id> --out-dir ./out",
+					},
+				},
+				JQExample: CommandExample{
+					Description: "Print how many files were written.",
+					CommandLines: []string{
+						"baseten loops checkpoint download --checkpoint-id <checkpoint-id>",
+						"--out-dir ./out --jq '.files'",
+					},
 				},
 			},
 		},
@@ -497,6 +525,25 @@ type LoopsCheckpointFilesFlags struct {
 	CommandFlags
 
 	CheckpointID string `flag:"checkpoint-id" desc:"ID of the Loops checkpoint. Run 'baseten loops checkpoint list' to see checkpoints." required:"true"`
+}
+
+// LoopsCheckpointDownloadFlags configures `baseten loops checkpoint download`.
+type LoopsCheckpointDownloadFlags struct {
+	CommandFlags
+	VolumeHostingFlags
+
+	CheckpointID string `flag:"checkpoint-id" desc:"ID of the Loops checkpoint. Run 'baseten loops checkpoint list' to see checkpoints." required:"true"`
+	OutDir       string `flag:"out-dir" desc:"Write the checkpoint's files into this directory." required:"true"`
+	Overwrite    bool   `flag:"overwrite" desc:"Allow writing into a non-empty directory."`
+}
+
+// LoopsCheckpointDownloadResult is the JSON output of `baseten loops
+// checkpoint download`: what landed on disk, which has no generated equivalent.
+type LoopsCheckpointDownloadResult struct {
+	CheckpointID string `json:"checkpoint_id"`
+	OutDir       string `json:"out_dir"`
+	Files        int64  `json:"files"`
+	Bytes        int64  `json:"bytes"`
 }
 
 // LoopsCheckpointDeployFlags configures `baseten loops checkpoint deploy`.
