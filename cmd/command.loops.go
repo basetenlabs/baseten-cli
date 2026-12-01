@@ -543,6 +543,9 @@ type LoopsCheckpointDownloadResult struct {
 	OutDir       string `json:"out_dir"`
 	Files        int64  `json:"files"`
 	Bytes        int64  `json:"bytes"`
+	// Warnings are containment findings that did not stop a volume download,
+	// which describe what was written. Empty for a clean download.
+	Warnings []string `json:"warnings"`
 }
 
 // LoopsCheckpointDeployFlags configures `baseten loops checkpoint deploy`.

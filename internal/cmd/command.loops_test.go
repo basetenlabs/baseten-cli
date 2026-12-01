@@ -1659,7 +1659,9 @@ func Test_Loops_Checkpoint_Download_VolumeBacked(t *testing.T) {
 		"kind": "volume", "volume_ref": "bdn:loops/sampler-r1:step-79", "path": "step%2079",
 	})
 	fake := withVolumeTransfer(t, h)
-	fake.PullResult = &client.PullVolumeResult{Files: 2, Bytes: 2048}
+	fake.PullResult = &client.PullVolumeResult{Files: 2, Bytes: 2048, Warnings: []client.VolumeWarning{{
+		Path: "/step%2079/current", Kind: client.VolumeWarningKindDanglingLink, Detail: "points outside",
+	}}}
 	dir := t.TempDir()
 
 	h.Require.NoError(h.Execute("loops", "checkpoint", "download",
@@ -1673,6 +1675,15 @@ func Test_Loops_Checkpoint_Download_VolumeBacked(t *testing.T) {
 	h.Require.True(opts.StripRefPath)
 	h.Require.Equal(dir, opts.DestDir)
 	h.Require.Contains(h.Stdout.String(), `"files": 2`)
+	h.Require.Contains(h.Stdout.String(), "/step%2079/current")
+}
+
+func Test_Loops_Checkpoint_Download_UnknownSourceKind(t *testing.T) {
+	h := NewCommandHarness(t)
+	serveCheckpointSource(h.MockManagementAPI(), map[string]any{"kind": "tape"})
+
+	err := h.Execute("loops", "checkpoint", "download", "--checkpoint-id", "cp-1", "--out-dir", t.TempDir())
+	h.Require.ErrorContains(err, `stored in "tape"`)
 }
 
 func Test_Loops_Checkpoint_Download_WholeVersionKeepsNoPath(t *testing.T) {

@@ -826,7 +826,7 @@ func commandLoopsCheckpointDownload(ctx *CommandContext, flags *cmd.LoopsCheckpo
 		return fmt.Errorf("get source of Loops checkpoint %s: %w", flags.CheckpointID, err)
 	}
 
-	result := cmd.LoopsCheckpointDownloadResult{CheckpointID: flags.CheckpointID, OutDir: flags.OutDir}
+	result := cmd.LoopsCheckpointDownloadResult{CheckpointID: flags.CheckpointID, OutDir: flags.OutDir, Warnings: []string{}}
 	if ref, ok, err := loopsCheckpointVolumeRef(source); ok {
 		if err != nil {
 			return err
@@ -843,10 +843,14 @@ func commandLoopsCheckpointDownload(ctx *CommandContext, flags *cmd.LoopsCheckpo
 			return err
 		}
 		for _, warning := range pulled.Warnings {
-			ctx.Warn(warning.String())
+			result.Warnings = append(result.Warnings, warning.String())
 		}
 		result.Files, result.Bytes = pulled.Files, pulled.Bytes
 	} else {
+		// A kind this CLI predates is not assumed to be presigned URLs.
+		if kind, _ := source.Source.Discriminator(); kind != "s3" {
+			return fmt.Errorf("Loops checkpoint %s is stored in %q, which this CLI version cannot download; upgrade the CLI", flags.CheckpointID, kind)
+		}
 		if err := checkDownloadOutTarget("", flags.OutDir, flags.Overwrite); err != nil {
 			return err
 		}
@@ -880,6 +884,9 @@ func commandLoopsCheckpointDownload(ctx *CommandContext, flags *cmd.LoopsCheckpo
 	if ctx.JSON {
 		ctx.OutputJSON(result)
 		return nil
+	}
+	for _, warning := range result.Warnings {
+		ctx.Warn(warning)
 	}
 	ctx.Outputf("Downloaded Loops checkpoint %s into %s: %d files, %s\n",
 		result.CheckpointID, result.OutDir, result.Files, formatBytes(result.Bytes))
