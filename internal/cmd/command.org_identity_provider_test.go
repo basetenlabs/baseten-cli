@@ -103,6 +103,8 @@ func Test_Org_IdentityProvider_Create_FlagValidation(t *testing.T) {
 		{"keys for predefined", []string{"--kind", "gcp", "--jwks-url", "https://example.com/keys"}, "only for --kind custom"},
 		{"two key sources", []string{"--kind", "custom", "--name", "sso", "--issuer-url", "https://sso.example.com",
 			"--jwks-discovery", "--jwks-url", "https://example.com/keys"}, "pass only one of"},
+		{"unreadable key file", []string{"--kind", "custom", "--name", "sso", "--issuer-url", "https://sso.example.com",
+			"--jwks-file", filepath.Join(t.TempDir(), "missing.json")}, "reading --jwks-file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewCommandHarness(t)
@@ -111,6 +113,7 @@ func Test_Org_IdentityProvider_Create_FlagValidation(t *testing.T) {
 			})
 			err := h.Execute(append([]string{"org", "identity-provider", "create"}, tc.args...)...)
 			h.Require.ErrorContains(err, tc.want)
+			h.Require.Equal(2, h.ExitCode)
 		})
 	}
 }

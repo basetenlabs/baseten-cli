@@ -77,7 +77,7 @@ func orgIdentityProviderJWKS(ctx *CommandContext, flags cmd.OrgIdentityProviderJ
 			raw, err = os.ReadFile(flags.JWKSFile)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("reading --jwks-file: %w", err)
+			return nil, cmd.NewErrUsagef("reading --jwks-file: %v", err)
 		}
 		var set struct {
 			Keys *[]map[string]any `json:"keys"`
