@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -738,7 +737,7 @@ func commandLoopsCheckpointFiles(ctx *CommandContext, flags *cmd.LoopsCheckpoint
 		return nil
 	})
 	if err != nil {
-		return err
+		return loopsCheckpointVolumeHint(ctx, cl.API(), flags.CheckpointID, err)
 	}
 
 	if ctx.JSON {
@@ -761,7 +760,7 @@ func loopsCheckpointEachFile(ctx *CommandContext, api *managementapi.Client, che
 	for {
 		resp, err := api.GetLoopsCheckpointsFiles(ctx, checkpointID, params)
 		if err != nil {
-			return loopsCheckpointFilesError(ctx, api, checkpointID, err)
+			return fmt.Errorf("list files for Loops checkpoint %s: %w", checkpointID, err)
 		}
 		for _, file := range resp.PresignedUrls {
 			if err := fn(file); err != nil {
@@ -775,19 +774,18 @@ func loopsCheckpointEachFile(ctx *CommandContext, api *managementapi.Client, che
 	}
 }
 
-// loopsCheckpointFilesError explains a failed file listing. The API refuses a
-// volume-backed checkpoint by pointing at its source endpoint, which leaves
-// the caller with a ref and no command, so name the commands that fetch it.
-func loopsCheckpointFilesError(ctx *CommandContext, api *managementapi.Client, checkpointID string, err error) error {
-	var re *managementapi.ResponseError
-	if !errors.As(err, &re) || !strings.Contains(re.Body, "NOT_PRESIGNABLE") {
-		return fmt.Errorf("list files for Loops checkpoint %s: %w", checkpointID, err)
+// loopsCheckpointVolumeHint rewrites the API's refusal to list a volume-backed
+// checkpoint. The API points at its source endpoint, which leaves the caller
+// with a ref and no command, so name the commands that fetch the files.
+func loopsCheckpointVolumeHint(ctx *CommandContext, api *managementapi.Client, checkpointID string, err error) error {
+	if apiErrorFields(err).APIDetails["reason"] != "NOT_PRESIGNABLE" {
+		return err
 	}
 	hint := fmt.Sprintf("Loops checkpoint %s is stored on a volume and has no presigned URLs; download it with "+
 		"'baseten loops checkpoint download --checkpoint-id %s --out-dir <dir>'", checkpointID, checkpointID)
 	// Best effort: the download command works without the ref.
 	if source, sourceErr := api.GetLoopsCheckpointsSource(ctx, checkpointID); sourceErr == nil {
-		if ref, ok := loopsCheckpointVolumeRef(source); ok {
+		if ref, ok, refErr := loopsCheckpointVolumeRef(source); ok && refErr == nil {
 			hint += fmt.Sprintf(" or 'baseten volume pull %s <dir>'", ref)
 		}
 	}
@@ -798,19 +796,24 @@ func loopsCheckpointFilesError(ctx *CommandContext, api *managementapi.Client, c
 
 // loopsCheckpointVolumeRef returns the volume ref holding a checkpoint's
 // files, path included, or false for a checkpoint served by presigned URLs.
-func loopsCheckpointVolumeRef(source *managementapi.LoopsCheckpointSourceResponse) (string, bool) {
+func loopsCheckpointVolumeRef(source *managementapi.LoopsCheckpointSourceResponse) (client.VolumeRef, bool, error) {
 	if kind, err := source.Source.Discriminator(); err != nil || kind != "volume" {
-		return "", false
+		return client.VolumeRef{}, false, nil
 	}
 	volume, err := source.Source.AsLoopsCheckpointVolumeSource()
 	if err != nil {
-		return "", false
+		return client.VolumeRef{}, true, fmt.Errorf("read checkpoint source: %w", err)
 	}
-	// An empty path (or ".") means the checkpoint is the whole version.
+	ref, err := client.ParseVolumeRef(volume.VolumeRef)
+	if err != nil {
+		return client.VolumeRef{}, true, fmt.Errorf("read checkpoint source: %w", err)
+	}
+	// An empty path (or ".") means the checkpoint is the whole version. Set as
+	// a value: the path is literal, not ref syntax to be decoded.
 	if dir := strings.Trim(volume.Path, "/"); dir != "" && dir != "." {
-		return volume.VolumeRef + "/" + dir, true
+		ref.Path = "/" + dir
 	}
-	return volume.VolumeRef, true
+	return ref, true, nil
 }
 
 func commandLoopsCheckpointDownload(ctx *CommandContext, flags *cmd.LoopsCheckpointDownloadFlags) error {
@@ -824,8 +827,7 @@ func commandLoopsCheckpointDownload(ctx *CommandContext, flags *cmd.LoopsCheckpo
 	}
 
 	result := cmd.LoopsCheckpointDownloadResult{CheckpointID: flags.CheckpointID, OutDir: flags.OutDir}
-	if refText, ok := loopsCheckpointVolumeRef(source); ok {
-		ref, err := volumeParseRef(refText)
+	if ref, ok, err := loopsCheckpointVolumeRef(source); ok {
 		if err != nil {
 			return err
 		}
@@ -835,7 +837,7 @@ func commandLoopsCheckpointDownload(ctx *CommandContext, flags *cmd.LoopsCheckpo
 			DestDir:   flags.OutDir,
 			Overwrite: flags.Overwrite,
 			// The files land in --out-dir itself, as they do from presigned URLs.
-			StripRefPath: ref.Path != "" && ref.Path != "/",
+			StripRefPath: ref.Path != "",
 		})
 		if err != nil {
 			return err

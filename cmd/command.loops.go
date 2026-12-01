@@ -303,8 +303,7 @@ var commandLoopsCheckpoint = Command{
 				"checkpoint IDs.",
 			Flags: LoopsCheckpointDownloadFlags{},
 			Output: &CommandOutput[LoopsCheckpointDownloadResult]{
-				TextDescription: "One line naming the directory and the file and byte counts written. " +
-					"Transfer progress goes to stderr.",
+				TextDescription: "One line naming the directory and the file and byte counts written.",
 				Examples: []CommandExample{
 					{
 						Description: "Download a checkpoint's files.",

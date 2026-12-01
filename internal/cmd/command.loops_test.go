@@ -1656,7 +1656,7 @@ func Test_Loops_Checkpoint_Files_VolumeBackedNamesTheCommands(t *testing.T) {
 func Test_Loops_Checkpoint_Download_VolumeBacked(t *testing.T) {
 	h := NewCommandHarness(t)
 	serveCheckpointSource(h.MockManagementAPI(), map[string]any{
-		"kind": "volume", "volume_ref": "bdn:loops/sampler-r1:step-79", "path": "step-79",
+		"kind": "volume", "volume_ref": "bdn:loops/sampler-r1:step-79", "path": "step%2079",
 	})
 	fake := withVolumeTransfer(t, h)
 	fake.PullResult = &client.PullVolumeResult{Files: 2, Bytes: 2048}
@@ -1668,7 +1668,8 @@ func Test_Loops_Checkpoint_Download_VolumeBacked(t *testing.T) {
 	opts := fake.PullOptions
 	h.Require.Equal("sampler-r1", opts.Ref.Volume)
 	h.Require.Equal("step-79", opts.Ref.Tag)
-	h.Require.Equal("/step-79", opts.Ref.Path)
+	// The source path is literal: nothing percent-decodes it.
+	h.Require.Equal("/step%2079", opts.Ref.Path)
 	h.Require.True(opts.StripRefPath)
 	h.Require.Equal(dir, opts.DestDir)
 	h.Require.Contains(h.Stdout.String(), `"files": 2`)
