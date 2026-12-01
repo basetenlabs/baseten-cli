@@ -85,6 +85,14 @@ func orgIdentityProviderJWKS(ctx *CommandContext, flags cmd.OrgIdentityProviderJ
 		if err := json.Unmarshal(raw, &set); err != nil || set.Keys == nil {
 			return nil, cmd.NewErrUsagef("--jwks-file must hold a JWK Set, a JSON object with a keys array")
 		}
+		// The server refuses private keys too, but checking here keeps them from leaving the machine.
+		for i, key := range *set.Keys {
+			for _, param := range []string{"d", "p", "q", "dp", "dq", "qi", "oth"} {
+				if _, ok := key[param]; ok {
+					return nil, cmd.NewErrUsagef("key %d in --jwks-file is a private key; pass only the public keys", i)
+				}
+			}
+		}
 		return &managementapi.RequestIdentityProviderJwks{Type: managementapi.IdentityProviderJwksType_INLINE, Keys: set.Keys}, nil
 	default:
 		return nil, nil

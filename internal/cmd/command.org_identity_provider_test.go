@@ -269,6 +269,22 @@ func Test_Org_IdentityProvider_Create_Custom_RejectsNonJWKSetFile(t *testing.T) 
 	h.Require.ErrorContains(err, "must hold a JWK Set")
 }
 
+func Test_Org_IdentityProvider_Create_Custom_RejectsPrivateKey(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetHandlerFallback(func(_ http.ResponseWriter, _ *http.Request) {
+		t.Fatalf("a private key should never be sent")
+	})
+	path := filepath.Join(t.TempDir(), "jwks.json")
+	h.Require.NoError(os.WriteFile(path, []byte(`{"keys":[`+
+		`{"kty":"EC","kid":"k1","crv":"P-256","x":"x","y":"y"},`+
+		`{"kty":"EC","kid":"k2","crv":"P-256","x":"x","y":"y","d":"secret"}]}`), 0o600))
+
+	err := h.Execute("org", "identity-provider", "create", "--kind", "custom", "--name", "keycloak",
+		"--issuer-url", "https://sso.example.com/realms/ci", "--jwks-file", path)
+	h.Require.ErrorContains(err, "key 1 in --jwks-file is a private key")
+	h.Require.Equal(2, h.ExitCode)
+}
+
 func Test_Org_IdentityProvider_List_KindCustom(t *testing.T) {
 	h := NewCommandHarness(t)
 	orgSetFilteredListRoute(h.MockManagementAPI(), "/v1/access/identity_providers", orgCustomProviderFixture())
