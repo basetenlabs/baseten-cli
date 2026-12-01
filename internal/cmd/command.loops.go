@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/basetenlabs/baseten-cli/cmd"
+	"github.com/basetenlabs/baseten-go/client"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
@@ -24,6 +27,7 @@ func init() {
 	Register("loops usage", commandLoopsUsage)
 	Register("loops checkpoint list", commandLoopsCheckpointList)
 	Register("loops checkpoint files", commandLoopsCheckpointFiles)
+	Register("loops checkpoint download", commandLoopsCheckpointDownload)
 	Register("loops checkpoint deploy", commandLoopsCheckpointDeploy)
 }
 
@@ -718,31 +722,22 @@ func commandLoopsCheckpointFiles(ctx *CommandContext, flags *cmd.LoopsCheckpoint
 	}
 	var rows [][]string
 
-	// The server pages this at 1000 files by default, so walk every page. The
-	// URLs are short-lived, so emit each record as its page arrives rather than
-	// buffering the whole listing. An empty page also ends the walk, so a server
-	// that keeps handing back a token cannot spin here forever.
-	params := managementapi.GetV1LoopsCheckpointsCheckpointIdFilesParams{}
-	for {
-		resp, err := cl.API().GetLoopsCheckpointsFiles(ctx, flags.CheckpointID, params)
-		if err != nil {
-			return fmt.Errorf("list files for Loops checkpoint %s: %w", flags.CheckpointID, err)
+	// The URLs are short-lived, so emit each record as its page arrives rather
+	// than buffering the whole listing.
+	err = loopsCheckpointEachFile(ctx, cl.API(), flags.CheckpointID, func(file managementapi.CheckpointFile) error {
+		if ctx.JSON {
+			jw.Write(file)
+		} else {
+			rows = append(rows, []string{
+				file.RelativeFileName,
+				formatBytes(int64(file.SizeBytes)),
+				file.Url,
+			})
 		}
-		for _, file := range resp.PresignedUrls {
-			if ctx.JSON {
-				jw.Write(file)
-			} else {
-				rows = append(rows, []string{
-					file.RelativeFileName,
-					formatBytes(int64(file.SizeBytes)),
-					file.Url,
-				})
-			}
-		}
-		if resp.NextPageToken == nil || len(resp.PresignedUrls) == 0 {
-			break
-		}
-		params.PageToken = resp.NextPageToken
+		return nil
+	})
+	if err != nil {
+		return loopsCheckpointVolumeHint(ctx, cl.API(), flags.CheckpointID, err)
 	}
 
 	if ctx.JSON {
@@ -754,6 +749,182 @@ func commandLoopsCheckpointFiles(ctx *CommandContext, flags *cmd.LoopsCheckpoint
 	}
 	ctx.OutputTable(TableOutput{Headers: []string{"NAME", "SIZE", "URL"}, Rows: rows})
 	return nil
+}
+
+// loopsCheckpointEachFile calls fn for every presigned file of a checkpoint.
+// The server pages the listing at 1000 files by default, so it walks every
+// page. An empty page also ends the walk, so a server that keeps handing back
+// a token cannot spin here forever.
+func loopsCheckpointEachFile(ctx *CommandContext, api *managementapi.Client, checkpointID string, fn func(managementapi.CheckpointFile) error) error {
+	params := managementapi.GetV1LoopsCheckpointsCheckpointIdFilesParams{}
+	for {
+		resp, err := api.GetLoopsCheckpointsFiles(ctx, checkpointID, params)
+		if err != nil {
+			return fmt.Errorf("list files for Loops checkpoint %s: %w", checkpointID, err)
+		}
+		for _, file := range resp.PresignedUrls {
+			if err := fn(file); err != nil {
+				return err
+			}
+		}
+		if resp.NextPageToken == nil || len(resp.PresignedUrls) == 0 {
+			return nil
+		}
+		params.PageToken = resp.NextPageToken
+	}
+}
+
+// loopsCheckpointVolumeHint rewrites the API's refusal to list a volume-backed
+// checkpoint. The API points at its source endpoint, which leaves the caller
+// with a ref and no command, so name the commands that fetch the files.
+func loopsCheckpointVolumeHint(ctx *CommandContext, api *managementapi.Client, checkpointID string, err error) error {
+	if apiErrorFields(err).APIDetails["reason"] != "NOT_PRESIGNABLE" {
+		return err
+	}
+	hint := fmt.Sprintf("Loops checkpoint %s is stored on a volume and has no presigned URLs; download it with "+
+		"'baseten loops checkpoint download --checkpoint-id %s --out-dir <dir>'", checkpointID, checkpointID)
+	// Best effort: the download command works without the ref.
+	if source, sourceErr := api.GetLoopsCheckpointsSource(ctx, checkpointID); sourceErr == nil {
+		if ref, ok, refErr := loopsCheckpointVolumeRef(source); ok && refErr == nil {
+			hint += fmt.Sprintf(" or 'baseten volume pull %s <dir>'", ref)
+		}
+	}
+	// The API error stays in the chain for --output json, but its raw body
+	// stays out of the message.
+	return &cmd.ErrValidation{CommandErrorMeta: cmd.NewCommandErrorMeta(hint, err)}
+}
+
+// loopsCheckpointVolumeRef returns the volume ref holding a checkpoint's
+// files, path included, or false for a checkpoint served by presigned URLs.
+func loopsCheckpointVolumeRef(source *managementapi.LoopsCheckpointSourceResponse) (client.VolumeRef, bool, error) {
+	if kind, err := source.Source.Discriminator(); err != nil || kind != "volume" {
+		return client.VolumeRef{}, false, nil
+	}
+	volume, err := source.Source.AsLoopsCheckpointVolumeSource()
+	if err != nil {
+		return client.VolumeRef{}, true, fmt.Errorf("read checkpoint source: %w", err)
+	}
+	ref, err := client.ParseVolumeRef(volume.VolumeRef)
+	if err != nil {
+		return client.VolumeRef{}, true, fmt.Errorf("read checkpoint source: %w", err)
+	}
+	// An empty path (or ".") means the checkpoint is the whole version. Set as
+	// a value: the path is literal, not ref syntax to be decoded.
+	if dir := strings.Trim(volume.Path, "/"); dir != "" && dir != "." {
+		ref.Path = "/" + dir
+	}
+	return ref, true, nil
+}
+
+func commandLoopsCheckpointDownload(ctx *CommandContext, flags *cmd.LoopsCheckpointDownloadFlags) error {
+	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	source, err := cl.API().GetLoopsCheckpointsSource(ctx, flags.CheckpointID)
+	if err != nil {
+		return fmt.Errorf("get source of Loops checkpoint %s: %w", flags.CheckpointID, err)
+	}
+
+	result := cmd.LoopsCheckpointDownloadResult{CheckpointID: flags.CheckpointID, OutDir: flags.OutDir, Warnings: []string{}}
+	if ref, ok, err := loopsCheckpointVolumeRef(source); ok {
+		if err != nil {
+			return err
+		}
+		pulled, _, _, err := volumePull(ctx, client.PullVolumeOptions{
+			Ref:       ref,
+			Hosting:   volumeHosting(flags.VolumeHostingFlags),
+			DestDir:   flags.OutDir,
+			Overwrite: flags.Overwrite,
+			// The files land in --out-dir itself, as they do from presigned URLs.
+			StripRefPath: ref.Path != "",
+		})
+		if err != nil {
+			return err
+		}
+		for _, warning := range pulled.Warnings {
+			result.Warnings = append(result.Warnings, warning.String())
+		}
+		result.Files, result.Bytes = pulled.Files, pulled.Bytes
+	} else {
+		// A kind this CLI predates is not assumed to be presigned URLs.
+		if kind, _ := source.Source.Discriminator(); kind != "s3" {
+			return fmt.Errorf("Loops checkpoint %s is stored in %q, which this CLI version cannot download; upgrade the CLI", flags.CheckpointID, kind)
+		}
+		if err := checkDownloadOutTarget("", flags.OutDir, flags.Overwrite); err != nil {
+			return err
+		}
+		ctx.Logf("Downloading Loops checkpoint %s into %s...\n", flags.CheckpointID, flags.OutDir)
+		if err := os.MkdirAll(flags.OutDir, 0o755); err != nil {
+			return fmt.Errorf("create %s: %w", flags.OutDir, err)
+		}
+		// A root refuses a file name that would land outside --out-dir.
+		root, err := os.OpenRoot(flags.OutDir)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", flags.OutDir, err)
+		}
+		defer root.Close()
+		err = loopsCheckpointEachFile(ctx, cl.API(), flags.CheckpointID, func(file managementapi.CheckpointFile) error {
+			written, err := downloadLoopsCheckpointFile(ctx, root, file)
+			if err != nil {
+				return err
+			}
+			result.Files++
+			result.Bytes += written
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if result.Files == 0 {
+			return fmt.Errorf("Loops checkpoint %s has no files to download", flags.CheckpointID)
+		}
+	}
+
+	if ctx.JSON {
+		ctx.OutputJSON(result)
+		return nil
+	}
+	for _, warning := range result.Warnings {
+		ctx.Warn(warning)
+	}
+	ctx.Outputf("Downloaded Loops checkpoint %s into %s: %d files, %s\n",
+		result.CheckpointID, result.OutDir, result.Files, formatBytes(result.Bytes))
+	return nil
+}
+
+// downloadLoopsCheckpointFile saves one presigned file at its relative name
+// under root. The URL carries its own credentials, so it goes out on the plain
+// client rather than the authenticated management one.
+func downloadLoopsCheckpointFile(ctx *CommandContext, root *os.Root, file managementapi.CheckpointFile) (int64, error) {
+	name := filepath.FromSlash(file.RelativeFileName)
+	req, err := http.NewRequestWithContext(ctx, "GET", file.Url, nil)
+	if err != nil {
+		return 0, fmt.Errorf("build download request: %w", err)
+	}
+	resp, err := ctx.httpClient().Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("download %s: %w", name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("download %s: HTTP %d", name, resp.StatusCode)
+	}
+	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return 0, fmt.Errorf("create directory for %s: %w", name, err)
+	}
+	f, err := root.Create(name)
+	if err != nil {
+		return 0, fmt.Errorf("create %s: %w", name, err)
+	}
+	written, err := io.Copy(f, resp.Body)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return 0, fmt.Errorf("write %s: %w", name, err)
+	}
+	return written, nil
 }
 
 // commandLoopsCheckpointDeploy delegates to the truss CLI: it is the only
