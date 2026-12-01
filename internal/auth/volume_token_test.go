@@ -97,19 +97,22 @@ func TestVolumeToken_ClearRemovesKeyringAndFileEntries(t *testing.T) {
 	}
 }
 
-func TestVolumeToken_TooBigForKeyringCachesNothing(t *testing.T) {
-	// Every write is refused as too big, so trimming runs down to nothing.
+func TestVolumeToken_TooBigForKeyringFallsBackToPlaintext(t *testing.T) {
+	// Every write is refused as too big, so trimming runs down to nothing and
+	// the full list goes to the file instead.
 	keyring.MockInitWithError(keyring.ErrSetDataTooBig)
 	t.Cleanup(keyring.MockInit)
 	dir := t.TempDir()
 	store := auth.NewStore(auth.StoreOptions{Dir: dir})
 	scope := auth.VolumeTokenScope{ManagementURL: "https://api.example.com", Identity: "profile-a"}
-	expiresAt := time.Now().Add(time.Hour)
-	require.NoError(t, store.SetVolumeTokens(t.Context(), scope, []auth.VolumeToken{
+	expiresAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	saved := []auth.VolumeToken{
 		{Volume: "a", Token: "tok-a", ExpiresAt: expiresAt},
 		{Volume: "b", Token: "tok-b", ExpiresAt: expiresAt},
-	}))
-	// The file is read only when the keyring is unavailable, so nothing is
-	// written there.
-	require.NoFileExists(t, filepath.Join(dir, "auth.volume.json"))
+	}
+	require.NoError(t, store.SetVolumeTokens(t.Context(), scope, saved))
+	require.FileExists(t, filepath.Join(dir, "auth.volume.json"))
+	tokens, err := store.GetVolumeTokens(t.Context(), scope)
+	require.NoError(t, err)
+	require.Equal(t, saved, tokens)
 }

@@ -97,8 +97,10 @@ func (s *Store) SetVolumeTokens(ctx context.Context, scope VolumeTokenScope, tok
 	// volume commands, so a warning would repeat on a machine without a
 	// keyring.
 	if !s.insecureStorage {
+		// Trimmed only for the keyring; the file gets them all.
+		fit := tokens
 		for {
-			secret, _ := json.Marshal(tokens)
+			secret, _ := json.Marshal(fit)
 			keyringErr := keyringDo(ctx, func() error {
 				return keyring.Set(volumeTokenService, scope.account(), string(secret))
 			})
@@ -111,14 +113,16 @@ func (s *Store) SetVolumeTokens(ctx context.Context, scope VolumeTokenScope, tok
 			if !errors.Is(keyringErr, keyring.ErrSetDataTooBig) {
 				break
 			}
-			if len(tokens) <= 1 {
-				// Not even one fits. The file is no fallback here, since it is
-				// read only when the keyring is unavailable, so forget the
-				// stale entry rather than leave it to be read.
+			if len(fit) <= 1 {
+				// Not even one fits. Forget the stale entry so reads miss the
+				// keyring and fall back to the file, then write the file.
 				_ = keyringDo(ctx, func() error { return keyring.Delete(volumeTokenService, scope.account()) })
-				return ctx.Err()
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				break
 			}
-			tokens = tokens[:len(tokens)-1]
+			fit = fit[:len(fit)-1]
 		}
 	}
 	all := s.loadVolumeTokens()

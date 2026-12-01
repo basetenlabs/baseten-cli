@@ -1044,17 +1044,16 @@ func (p *volumeTokenProvider) VolumeToken(
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	// A cache that cannot be opened or read is not persisted to for the rest
+	// of the invocation, and never fails the command: an exchange still gets
+	// a token.
 	if !p.loaded {
 		if p.persist {
-			store, err := NewAuthStore(false)
-			if err != nil {
-				return client.VolumeToken{}, err
+			if store, err := NewAuthStore(false); err == nil {
+				if tokens, err := store.GetVolumeTokens(ctx, p.scope); err == nil {
+					p.store, p.tokens = store, tokens
+				}
 			}
-			tokens, err := store.GetVolumeTokens(ctx, p.scope)
-			if err != nil {
-				return client.VolumeToken{}, err
-			}
-			p.store, p.tokens = store, tokens
 		}
 		p.loaded = true
 	}
@@ -1123,10 +1122,10 @@ func (p *volumeTokenProvider) VolumeToken(
 		})
 		changed = true
 	}
+	// Failing to save leaves the token usable for this invocation, so it is
+	// still returned.
 	if changed && p.store != nil {
-		if err := p.store.SetVolumeTokens(ctx, p.scope, p.tokens); err != nil {
-			return client.VolumeToken{}, err
-		}
+		_ = p.store.SetVolumeTokens(ctx, p.scope, p.tokens)
 	}
 	return token, nil
 }

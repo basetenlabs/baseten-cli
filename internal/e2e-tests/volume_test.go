@@ -652,7 +652,7 @@ func (v *volumeLifecycle) Push(t *testing.T) {
 
 	// The push cached its token, for reads of this volume to reuse.
 	tokens := volumeCachedTokens(t, v.name)
-	require.Len(t, tokens, 1)
+	require.Equal(t, 1, len(tokens))
 	v.pushToken = tokens[0].Token
 }
 
@@ -807,8 +807,8 @@ func (v *volumeLifecycle) Entries(t *testing.T) {
 		// machine with the same key shares the keyring entry and could, in a
 		// rare race, overwrite ours and fail this.
 		tokens := volumeCachedTokens(t, v.name)
-		require.Len(t, tokens, 1)
-		require.Equal(t, v.pushToken, tokens[0].Token)
+		require.Equal(t, 1, len(tokens))
+		require.True(t, v.pushToken == tokens[0].Token, "reads did not reuse the push token")
 	})
 
 	// Every way of naming the same version lists the same tree, which is the
