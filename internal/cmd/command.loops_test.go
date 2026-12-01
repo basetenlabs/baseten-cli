@@ -1645,6 +1645,12 @@ func Test_Loops_Checkpoint_Files_VolumeBackedNamesTheCommands(t *testing.T) {
 	h.Require.ErrorContains(err, "baseten loops checkpoint download --checkpoint-id cp-1 --out-dir <dir>")
 	h.Require.ErrorContains(err, "baseten volume pull bdn:loops/sampler-r1:step-79/step-79 <dir>")
 	h.Require.NotContains(err.Error(), "GET /v1/loops")
+
+	// Machine-readable output keeps the API's own error fields.
+	h.Stdout.Reset()
+	h.Require.Error(h.Execute("loops", "checkpoint", "files", "--checkpoint-id", "cp-1", "--output", "jsonl"))
+	h.Require.Contains(h.Stdout.String(), "NOT_PRESIGNABLE")
+	h.Require.Contains(h.Stdout.String(), `"api_status_code":400`)
 }
 
 func Test_Loops_Checkpoint_Download_VolumeBacked(t *testing.T) {

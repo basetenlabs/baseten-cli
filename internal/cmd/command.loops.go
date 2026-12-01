@@ -791,8 +791,9 @@ func loopsCheckpointFilesError(ctx *CommandContext, api *managementapi.Client, c
 			hint += fmt.Sprintf(" or 'baseten volume pull %s <dir>'", ref)
 		}
 	}
-	// Keeps the exit code of the API's validation error.
-	return cmd.NewErrValidation(errors.New(hint))
+	// The API error stays in the chain for --output json, but its raw body
+	// stays out of the message.
+	return &cmd.ErrValidation{CommandErrorMeta: cmd.NewCommandErrorMeta(hint, err)}
 }
 
 // loopsCheckpointVolumeRef returns the volume ref holding a checkpoint's
