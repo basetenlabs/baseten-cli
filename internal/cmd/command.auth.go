@@ -168,7 +168,8 @@ func revokeOAuthSession(ctx *CommandContext, profileName string) error {
 }
 
 // clearCachedTokens forgets the Grid tokens `grid token` cached for a profile,
-// and the sandbox token sandbox commands cached.
+// the sandbox token sandbox commands cached, and the volume tokens volume
+// commands cached.
 func clearCachedTokens(ctx *CommandContext, store *auth.Store, profileName string) error {
 	session, err := auth.ResolveSession(profileName, "")
 	if err != nil {
@@ -181,7 +182,10 @@ func clearCachedTokens(ctx *CommandContext, store *auth.Store, profileName strin
 	if err := store.ClearGridTokens(ctx, auth.GridTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()}); err != nil {
 		return err
 	}
-	return store.ClearSandboxToken(ctx, auth.SandboxTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()})
+	if err := store.ClearSandboxToken(ctx, auth.SandboxTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()}); err != nil {
+		return err
+	}
+	return store.ClearVolumeTokens(ctx, auth.VolumeTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()})
 }
 
 func commandAuthSwitch(ctx *CommandContext, flags *cmd.AuthSwitchFlags) error {

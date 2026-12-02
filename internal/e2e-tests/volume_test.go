@@ -504,6 +504,7 @@ type volumeLifecycle struct {
 	digest     string
 	files      int64
 	bytes      int64
+	pushToken  string
 }
 
 // volumeUpdateResult mirrors the JSON `baseten volume update` writes.
@@ -648,6 +649,11 @@ func (v *volumeLifecycle) Push(t *testing.T) {
 
 	v.versionRef, v.digest = result.VersionRef, digest
 	v.files, v.bytes = result.Files, result.Bytes
+
+	// The push cached its token, for reads of this volume to reuse.
+	tokens := volumeCachedTokens(t, v.name)
+	require.Equal(t, 1, len(tokens))
+	v.pushToken = tokens[0].Token
 }
 
 func (v *volumeLifecycle) Inventory(t *testing.T) {
@@ -793,6 +799,16 @@ func (v *volumeLifecycle) Entries(t *testing.T) {
 			"/tokenizer.json": "file",
 			"/weights.bin":    "file",
 		}, volumeEntryKinds(list))
+	})
+
+	t.Run("ReusesThePushToken", func(t *testing.T) {
+		// The listing above reused the push's token, whose scopes cover a
+		// read, rather than exchanging its own. Another e2e run on this
+		// machine with the same key shares the keyring entry and could, in a
+		// rare race, overwrite ours and fail this.
+		tokens := volumeCachedTokens(t, v.name)
+		require.Equal(t, 1, len(tokens))
+		require.True(t, v.pushToken == tokens[0].Token, "reads did not reuse the push token")
 	})
 
 	// Every way of naming the same version lists the same tree, which is the
