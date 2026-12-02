@@ -386,13 +386,6 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 	if f.UseSessionCredential && f.KeyName != "" {
 		return cmd.NewErrUsagef("--key-name is not used with --use-session-credential; the session's API key already exists")
 	}
-	if err := gridRequireGit(ctx, f.GitContext); err != nil {
-		return err
-	}
-	selected, err := gridSelectHarnesses(ctx, f.GridHarnessFlags, true)
-	if err != nil {
-		return err
-	}
 	session, err := ctx.authInfo.Session()
 	if err != nil {
 		return err
@@ -402,6 +395,13 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 	if session.WorkloadIdentity() != nil {
 		return cmd.NewErrUsagef("harness setup needs a stored profile or an API key; workload identity " +
 			"credentials are short-lived and cannot be installed in a harness")
+	}
+	if err := gridRequireGit(ctx, f.GitContext); err != nil {
+		return err
+	}
+	selected, err := gridSelectHarnesses(ctx, f.GridHarnessFlags, true)
+	if err != nil {
+		return err
 	}
 	// With no current profile, sign in here instead of sending the user to
 	// auth login. The new profile becomes the current one, as auth login's
@@ -438,10 +438,10 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		return err
 	}
 	credentialSource := harness.CredentialSourceHelper
-	// An ephemeral session has no profile the helper could resolve inside the
-	// harness, so its key is installed instead.
-	if f.UseSessionCredential || session.IsEphemeral() {
+	if f.UseSessionCredential {
 		credentialSource = harness.CredentialSourceSession
+	} else if session.IsEphemeral() {
+		credentialSource = harness.CredentialSourceGridKey
 	}
 	passed := ctx.Command.Flags().Changed("hide-served-model-indicator")
 	servedModel := !f.HideServedModel
@@ -481,7 +481,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		}
 		if credentialSource == harness.CredentialSourceHelper && !selected[i].SupportsHelper() {
 			// A harness that cannot run the helper keeps a key.
-			record.CredentialSource = ""
+			record.CredentialSource = harness.CredentialSourceGridKey
 		}
 		subagentID := f.SubagentRouteID
 		if subagentID != "" && !selected[i].SupportsSubagent() {
@@ -558,7 +558,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		switch t.record.CredentialSource {
 		case harness.CredentialSourceHelper:
 			helperTargets = append(helperTargets, t.gridSelectedHarness)
-		case "":
+		case harness.CredentialSourceGridKey:
 			if token == "" {
 				if token, err = gridEnsureHarnessToken(ctx, api, team, f.KeyName); err != nil {
 					return err
@@ -1563,6 +1563,8 @@ func gridDefaultHarnessKeyName(hostname string) string {
 	return fmt.Sprintf("baseten-harness-%s-%06x", cmp.Or(strings.Join(parts, "-"), "local-machine"), rand.N(1<<24))
 }
 
+const gridKeyCreateRetryDelay = 1500 * time.Millisecond
+
 // gridEnsureHarnessToken returns the Grid API key setup installs: the one saved
 // on this machine for this profile, user, and team while it still exists, or
 // else a new one.
@@ -1605,10 +1607,21 @@ func gridEnsureHarnessToken(ctx *CommandContext, api *managementapi.Client, team
 		}
 		name = gridDefaultHarnessKeyName(hostname)
 	}
-	created, err := api.PostTeamsApiKeys(ctx, team.Id, managementapi.CreateAPIKeyRequest{
+	req := managementapi.CreateAPIKeyRequest{
 		Type: managementapi.APIKeyCategory_GRID,
 		Name: &name,
-	})
+	}
+	created, err := api.PostTeamsApiKeys(ctx, team.Id, req)
+	// TODO: remove once the server-side fix lands. Concurrent setups (the
+	// parallel e2e cells each run setup) can deadlock key creation in the
+	// server's database, so retry 5xx briefly.
+	var re *managementapi.ResponseError
+	for retry := 1; errors.As(err, &re) && re.StatusCode >= http.StatusInternalServerError && retry < 3; retry++ {
+		if err := ctx.Sleep(gridKeyCreateRetryDelay * time.Duration(retry)); err != nil {
+			return "", err
+		}
+		created, err = api.PostTeamsApiKeys(ctx, team.Id, req)
+	}
 	if err != nil {
 		return "", fmt.Errorf("creating Grid API key: %w", err)
 	}
