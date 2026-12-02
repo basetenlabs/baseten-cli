@@ -239,6 +239,7 @@ var commandSandbox = Command{
 			},
 		},
 		commandSandboxProcess,
+		commandSandboxDrive,
 		commandSandboxImage,
 		commandSandboxPreview,
 		commandSandboxVolume,

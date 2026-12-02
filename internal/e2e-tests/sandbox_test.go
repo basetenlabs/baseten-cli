@@ -77,8 +77,8 @@ func cliJSON[T any](t *testing.T, args ...string) T {
 	return result
 }
 
-// TestE2ESandbox creates one sandbox, works in it with every sandbox and
-// process command, and deletes it.
+// TestE2ESandbox creates one sandbox, works in it with every sandbox, process,
+// and drive command, and deletes it.
 func TestE2ESandbox(t *testing.T) {
 	setupSandboxE2E(t)
 	name := "cli-e2e-" + randomSuffix(t)[:8]
@@ -278,6 +278,53 @@ func TestE2ESandbox(t *testing.T) {
 		_, errOut, err = cli(t, append([]string{"sandbox", "preview", "delete", "--yes"}, previewFlags...)...)
 		require.NoError(t, err, errOut)
 		require.Contains(t, errOut, "Deleted preview "+previewName+".")
+	})
+
+	t.Run("Drive", func(t *testing.T) {
+		driveName := "cli-e2e-" + randomSuffix(t)[:8]
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			// Already deleted when the test got that far.
+			if _, errOut, err := cliCtx(t, ctx, "drive", "delete", "--name", driveName, "--yes"); err != nil && !strings.Contains(errOut, "not found") {
+				t.Logf("deleting drive %s: %v\nstderr: %s", driveName, err, errOut)
+			}
+		})
+		created := cliJSON[map[string]any](t, "drive", "create", "--name", driveName, "--region", sandboxE2ERegion,
+			"--label", "created_by=cli-e2e")
+		require.Equal(t, driveName, created["name"])
+		require.Equal(t, sandboxE2ERegion, created["region"])
+
+		require.Contains(t, mustCLI(t, "drive", "describe", "--name", driveName), "Region:       "+sandboxE2ERegion+"\n")
+		listed := cliJSON[struct {
+			Items []map[string]any `json:"items"`
+		}](t, "drive", "list", "--query", driveName)
+		require.Len(t, listed.Items, 1)
+		require.Equal(t, driveName, listed.Items[0]["name"])
+		updated := cliJSON[map[string]any](t, "drive", "update", "--name", driveName, "--label", "created_by=cli-e2e", "--label", "stage=two")
+		require.Equal(t, map[string]any{"created_by": "cli-e2e", "stage": "two"}, updated["labels"])
+
+		mounted := cliJSON[map[string]any](t, "sandbox", "drive", "mount", "--name", name, "--drive-name", driveName,
+			"--mount-path", "/mnt/e2e-drive")
+		require.Equal(t, driveName, mounted["driveName"])
+		require.Equal(t, "/mnt/e2e-drive", mounted["mountPath"])
+		mounts := cliJSON[struct {
+			Items []map[string]any `json:"items"`
+		}](t, "sandbox", "drive", "list", "--name", name)
+		require.True(t, slices.ContainsFunc(mounts.Items, func(mount map[string]any) bool {
+			return mount["driveName"] == driveName && mount["mountPath"] == "/mnt/e2e-drive"
+		}), "mounts: %v", mounts.Items)
+		require.Equal(t, "kept\n", mustCLI(t, "sandbox", "exec", "--name", name, "--",
+			"echo kept > /mnt/e2e-drive/e2e.txt && cat /mnt/e2e-drive/e2e.txt"))
+
+		_, errOut, err := cli(t, "sandbox", "drive", "unmount", "--name", name, "--mount-path", "/mnt/e2e-drive")
+		require.NoError(t, err, errOut)
+		require.Contains(t, errOut, "Unmounted the drive at /mnt/e2e-drive.")
+		require.NotContains(t, mustCLI(t, "sandbox", "drive", "list", "--name", name, "--output", "json"), driveName)
+
+		_, errOut, err = cli(t, "drive", "delete", "--name", driveName, "--yes")
+		require.NoError(t, err, errOut)
+		require.Contains(t, errOut, "Deleting drive "+driveName+".")
 	})
 
 	t.Run("ListLibrary", func(t *testing.T) {
