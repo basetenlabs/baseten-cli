@@ -117,7 +117,8 @@ func (s *Store) loadDriveTokens() map[string]DriveToken {
 		return map[string]DriveToken{}
 	}
 	tokens := map[string]DriveToken{}
-	if json.Unmarshal(data, &tokens) != nil {
+	// A file holding null decodes to a nil map.
+	if json.Unmarshal(data, &tokens) != nil || tokens == nil {
 		return map[string]DriveToken{}
 	}
 	return tokens
