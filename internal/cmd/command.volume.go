@@ -902,6 +902,17 @@ var volumeHostings = map[string]volumeHostingNames{
 	"self-hosted":   {client.VolumeHostingSelfHosted, managementapi.VolumeHosting_SELF_HOSTED},
 }
 
+// volumeHostingName is a hosting the API returned, as --hosting spells it. A
+// hosting this CLI predates prints as the API names it.
+func volumeHostingName(api managementapi.VolumeHosting) string {
+	for name, hosting := range volumeHostings {
+		if hosting.api == api {
+			return name
+		}
+	}
+	return string(api)
+}
+
 // volumeHostingOf looks up --hosting, reporting false when it is unset, which
 // leaves the choice to the API: the organization's only hosting.
 func volumeHostingOf(flags cmd.VolumeHostingFlags) (volumeHostingNames, bool) {
