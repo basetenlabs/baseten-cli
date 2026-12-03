@@ -3,6 +3,7 @@ package auth_test
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,24 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 )
+
+func TestVolumeToken_UnreadableCacheIsEmpty(t *testing.T) {
+	keyring.MockInitWithError(errors.New("no keyring"))
+	t.Cleanup(keyring.MockInit)
+	for _, content := range []string{"not json", "null"} {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "auth.volume.json"), []byte(content), 0o600))
+		store := auth.NewStore(auth.StoreOptions{Dir: dir})
+		scope := auth.VolumeTokenScope{ManagementURL: "https://api.example.com", Identity: "profile-a"}
+		tokens, err := store.GetVolumeTokens(t.Context(), scope)
+		require.NoError(t, err, content)
+		require.Empty(t, tokens, content)
+		// Nor does failing to cache fail the caller.
+		require.NoError(t, store.SetVolumeTokens(t.Context(), scope, []auth.VolumeToken{
+			{Token: "tok", ExpiresAt: time.Now().Add(time.Hour)},
+		}), content)
+	}
+}
 
 func TestVolumeToken_ScopeIsolation(t *testing.T) {
 	keyring.MockInit()
