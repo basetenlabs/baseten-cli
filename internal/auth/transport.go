@@ -435,7 +435,20 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 			Expiry:       cred.Expiry,
 			TokenType:    "Bearer",
 		}
-		src := t.OAuthConfig.TokenSource(OAuthContext(ctx, t.base()), token)
+		// NB(nikhil): Continue to send the old client until a refresh explicitly happens with
+		// the newer identity, so previous sessions work until expiration.
+		clientID := cred.ClientID
+		if clientID == "" {
+			clientID = legacyOAuthClientID
+		}
+		cfg := &oauth2.Config{
+			ClientID:     clientID,
+			ClientSecret: t.OAuthConfig.ClientSecret,
+			Endpoint:     t.OAuthConfig.Endpoint,
+			RedirectURL:  t.OAuthConfig.RedirectURL,
+			Scopes:       t.OAuthConfig.Scopes,
+		}
+		src := cfg.TokenSource(OAuthContext(ctx, t.base()), token)
 		newToken, err := src.Token()
 		if err != nil {
 			loginCommand, _ := errorLoginCommand("baseten auth login")
@@ -446,6 +459,7 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 				AccessToken:  newToken.AccessToken,
 				RefreshToken: newToken.RefreshToken,
 				Expiry:       newToken.Expiry,
+				ClientID:     clientID,
 			}
 			if err := t.Session.store.SetOAuthProfile(ctx, profileName, profile.RemoteURL, updated, false, nil); err != nil {
 				return client.AccessToken{}, fmt.Errorf("storing refreshed credential: %w", err)

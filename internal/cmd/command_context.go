@@ -393,7 +393,7 @@ func panicOnOutputError(_ any, err error) {
 	}
 }
 
-const oauthClientID = "baseten-cli"
+const oauthClientID = "baseten-cli-client"
 
 // IsInteractive returns true if the context's stdin is a terminal. It asks the
 // terminal driver rather than checking for a character device, because

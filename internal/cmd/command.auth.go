@@ -505,6 +505,7 @@ func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, fla
 		AccessToken:  token.AccessToken,
 		RefreshToken: token.RefreshToken,
 		Expiry:       token.Expiry,
+		ClientID:     cfg.ClientID,
 	}
 	if err := store.SetOAuthProfile(ctx, profileName, remote.RemoteURL(), cred, !flags.NoSwitch, warnWriter); err != nil {
 		return "", nil, err

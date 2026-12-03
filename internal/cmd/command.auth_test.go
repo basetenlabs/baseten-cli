@@ -564,6 +564,7 @@ func Test_Auth_Login_Web_DeviceFlow(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.Equal("access-xyz", cred.AccessToken)
 	h.Require.Equal("refresh-xyz", cred.RefreshToken)
+	h.Require.Equal("baseten-cli-client", cred.ClientID)
 }
 
 func Test_Auth_Login_Web_CancelDuringDeviceAuth(t *testing.T) {

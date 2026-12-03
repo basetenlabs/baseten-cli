@@ -19,7 +19,7 @@ import (
 
 func newOAuthConfig(tokenURL string) *oauth2.Config {
 	return &oauth2.Config{
-		ClientID: "baseten-cli",
+		ClientID: "baseten-cli-client",
 		Endpoint: oauth2.Endpoint{TokenURL: tokenURL},
 	}
 }
@@ -188,6 +188,48 @@ func TestTransport_OAuthRefreshRotatesStoredToken(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "new-access", stored.AccessToken)
 	require.Equal(t, "new-refresh", stored.RefreshToken)
+}
+
+func TestTransport_OAuthRefreshUsesStoredClientID(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stored, want string
+	}{
+		"legacy when empty": {"", "baseten-cli"},
+		"legacy":            {"baseten-cli", "baseten-cli"},
+		"current":           {"baseten-cli-client", "baseten-cli-client"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := storeWithConfigDir(t)
+			require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
+				auth.OAuthCredential{RefreshToken: "old-refresh", ClientID: tc.stored}, true, nil))
+
+			var gotClientID string
+			tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, r.ParseForm())
+				gotClientID = r.Form.Get("client_id")
+				if user, _, ok := r.BasicAuth(); ok {
+					gotClientID = user
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  "new-access",
+					"refresh_token": "new-refresh",
+					"token_type":    "Bearer",
+					"expires_in":    3600,
+				})
+			}))
+			defer tokenSrv.Close()
+
+			tr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig(tokenSrv.URL)}
+			_, err := tr.AccessToken(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, gotClientID)
+
+			stored, err := s.GetOAuthCredential(t.Context(), profileA)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, stored.ClientID)
+		})
+	}
 }
 
 func TestTransport_OAuthRefreshFailureSurfacesError(t *testing.T) {
