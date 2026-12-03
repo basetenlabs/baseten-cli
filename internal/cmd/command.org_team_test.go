@@ -54,16 +54,17 @@ func Test_Org_Team_List_JSON(t *testing.T) {
 
 func Test_Org_Team_Describe_ByID(t *testing.T) {
 	h := NewCommandHarness(t)
-	m := h.MockManagementAPI()
-	// --team-id is passed straight through; no team list lookup.
-	m.SetRoute("GET", "/v1/teams/t1", 200, teamFixture("t1", "Engineering", true))
+	h.MockManagementAPI().SetRoute("GET", "/v1/teams", 200, map[string]any{
+		"teams": []any{teamFixture("t1", "Engineering", true)},
+	})
 
-	h.Require.NoError(h.Execute("org", "team", "describe", "--team-id", "t1"))
+	h.Require.NoError(h.Execute("org", "team", "describe", "--team", "t1"))
 	out := h.Stdout.String()
 	h.Require.Contains(out, "ID:")
 	h.Require.Contains(out, "t1")
 	h.Require.Contains(out, "Engineering")
 	h.Require.Contains(out, "Default:")
+	h.Require.NotContains(out, "Icon:")
 }
 
 func Test_Org_Team_Describe_ByName(t *testing.T) {
@@ -73,35 +74,61 @@ func Test_Org_Team_Describe_ByName(t *testing.T) {
 		"teams": []any{teamFixture("t1", "Engineering", true)},
 	})
 
-	h.Require.NoError(h.Execute("org", "team", "describe", "--team-name", "Engineering"))
+	h.Require.NoError(h.Execute("org", "team", "describe", "--team", "Engineering"))
 	out := h.Stdout.String()
 	h.Require.Contains(out, "t1")
 	h.Require.Contains(out, "Engineering")
-	call := m.FindCall("GET", "/v1/teams")
-	h.Require.NotNil(call)
-	h.Require.Equal("Engineering", call.Query().Get("name"))
+	h.Require.NotNil(m.FindCall("GET", "/v1/teams"))
+}
+
+// Releases before --team took --team-id and --team-name on describe.
+func Test_Org_Team_Describe_DeprecatedTeamFlags(t *testing.T) {
+	for _, flag := range []string{"--team-id", "--team-name"} {
+		t.Run(flag, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			h.MockManagementAPI().SetRoute("GET", "/v1/teams", 200, map[string]any{
+				"teams": []any{teamFixture("t1", "Engineering", true)},
+			})
+			value := map[string]string{"--team-id": "t1", "--team-name": "Engineering"}[flag]
+
+			h.Require.NoError(h.Execute("org", "team", "describe", flag, value, "--output", "json"))
+			h.Require.Contains(h.Stdout.String(), `"id": "t1"`)
+		})
+	}
+}
+
+func Test_Org_Team_Describe_TeamAndTeamIDRejected(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+
+	h.Require.Error(h.Execute("org", "team", "describe", "--team", "t1", "--team-id", "t1"))
+	h.Require.Empty(m.Calls())
+}
+
+func Test_Org_Team_Describe_ShowsIcon(t *testing.T) {
+	h := NewCommandHarness(t)
+	team := teamFixture("t1", "research", false)
+	team["icon"] = "🔬"
+	h.MockManagementAPI().SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []any{team}})
+
+	h.Require.NoError(h.Execute("org", "team", "describe", "--team", "research"))
+	h.Require.Contains(h.Stdout.String(), "Icon:     🔬")
 }
 
 func Test_Org_Team_Describe_ByName_NotFound(t *testing.T) {
 	h := NewCommandHarness(t)
 	h.MockManagementAPI().SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []any{}})
 
-	err := h.Execute("org", "team", "describe", "--team-name", "ghost")
-	h.Require.ErrorContains(err, `no team named "ghost"`)
-}
-
-func Test_Org_Team_Describe_IDAndName_Rejected(t *testing.T) {
-	h := NewCommandHarness(t)
-	err := h.Execute("org", "team", "describe", "--team-id", "t1", "--team-name", "Engineering")
-	h.Require.Error(err)
+	err := h.Execute("org", "team", "describe", "--team", "ghost")
+	h.Require.ErrorContains(err, `no team matched "ghost"`)
 }
 
 func Test_Org_Team_Describe_JSON(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
-	m.SetRoute("GET", "/v1/teams/t1", 200, teamFixture("t1", "Engineering", true))
+	m.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []any{teamFixture("t1", "Engineering", true)}})
 
-	h.Require.NoError(h.Execute("org", "team", "describe", "--team-id", "t1", "--output", "json"))
+	h.Require.NoError(h.Execute("org", "team", "describe", "--team", "t1", "--output", "json"))
 	h.Require.Contains(h.Stdout.String(), `"id": "t1"`)
 }
 
@@ -124,7 +151,7 @@ func teamUserFixture(userID, email, directRole, effectiveRole string) map[string
 	}
 }
 
-func teamByNameRoute(m *MockManagementAPI) {
+func teamsRoute(m *MockManagementAPI) {
 	m.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []any{teamFixture("t1", "research", false)}})
 }
 
@@ -146,16 +173,15 @@ func Test_Org_Team_Create(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "Created team research")
 }
 
-// Clearing the icon has to send an explicit null; an omitted icon is left unchanged.
-func Test_Org_Team_Update_ByName_RenamesAndClearsIcon(t *testing.T) {
+// An empty --icon clears the icon with an explicit null; an omitted icon is left unchanged.
+func Test_Org_Team_Update_ByNameRenamesAndClearsIcon(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
-	teamByNameRoute(m)
+	teamsRoute(m)
 	m.SetRoute("PATCH", "/v1/teams/t1", 200, teamFixture("t1", "applied-research", false))
 
-	h.Require.NoError(h.Execute("org", "team", "update", "--team-name", "research",
-		"--new-name", "applied-research", "--icon", "null"))
-	h.Require.Equal("research", m.FindCall("GET", "/v1/teams").Query().Get("name"))
+	h.Require.NoError(h.Execute("org", "team", "update", "--team", "research",
+		"--new-name", "applied-research", "--icon", ""))
 	h.Require.Equal(`{"icon":null,"name":"applied-research"}`, strings.TrimSpace(m.FindCall("PATCH", "/v1/teams/t1").Body))
 	h.Require.Contains(h.Stderr.String(), "Updated team applied-research")
 }
@@ -164,17 +190,17 @@ func Test_Org_Team_Update_NothingToUpdate(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
 
-	h.Require.ErrorContains(h.Execute("org", "team", "update", "--team-id", "t1"), "nothing to update")
+	h.Require.ErrorContains(h.Execute("org", "team", "update", "--team", "t1"), "nothing to update")
 	h.Require.Empty(m.Calls())
 }
 
 func Test_Org_Team_Delete_Yes(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
-	m.SetRoute("GET", "/v1/teams/t1", 200, teamFixture("t1", "research", false))
+	teamsRoute(m)
 	m.SetRoute("DELETE", "/v1/teams/t1", 200, map[string]any{"id": "t1", "name": "research"})
 
-	h.Require.NoError(h.Execute("org", "team", "delete", "--team-id", "t1", "--yes"))
+	h.Require.NoError(h.Execute("org", "team", "delete", "--team", "t1", "--yes"))
 	h.Require.NotNil(m.FindCall("DELETE", "/v1/teams/t1"))
 	h.Require.Contains(h.Stderr.String(), "Deleted team research (t1)")
 }
@@ -182,24 +208,25 @@ func Test_Org_Team_Delete_Yes(t *testing.T) {
 func Test_Org_Team_Delete_RequiresYesWithoutTerminal(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
-	m.SetRoute("GET", "/v1/teams/t1", 200, teamFixture("t1", "research", false))
+	teamsRoute(m)
 
-	h.Require.ErrorContains(h.Execute("org", "team", "delete", "--team-id", "t1"), "pass --yes")
+	h.Require.ErrorContains(h.Execute("org", "team", "delete", "--team", "t1"), "pass --yes")
 	h.Require.Nil(m.FindCall("DELETE", "/v1/teams/t1"))
 }
 
-func Test_Org_Team_Delete_EmptyTeamID_Rejected(t *testing.T) {
+func Test_Org_Team_Delete_EmptyTeamRejected(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
 
-	err := h.Execute("org", "team", "delete", "--team-id", "", "--yes")
-	h.Require.ErrorContains(err, "--team-id or --team-name must not be empty")
+	err := h.Execute("org", "team", "delete", "--team", "", "--yes")
+	h.Require.ErrorContains(err, "--team must not be empty")
 	h.Require.Empty(m.Calls())
 }
 
 func Test_Org_Team_User_List_PaginatesAndFiltersDirect(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
+	teamsRoute(m)
 	m.SetRouteFunc("GET", "/v1/teams/t1/users", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("cursor") == "" {
@@ -215,7 +242,7 @@ func Test_Org_Team_User_List_PaginatesAndFiltersDirect(t *testing.T) {
 		})
 	})
 
-	h.Require.NoError(h.Execute("org", "team", "user", "list", "--team-id", "t1", "--direct-only"))
+	h.Require.NoError(h.Execute("org", "team", "user", "list", "--team", "t1", "--direct-only"))
 	out := h.Stdout.String()
 	h.Require.Contains(out, "DIRECT TEAM ROLE")
 	h.Require.Contains(out, "EFFECTIVE TEAM ROLE")
@@ -227,21 +254,24 @@ func Test_Org_Team_User_List_PaginatesAndFiltersDirect(t *testing.T) {
 
 func Test_Org_Team_User_List_JSON(t *testing.T) {
 	h := NewCommandHarness(t)
-	h.MockManagementAPI().SetRoute("GET", "/v1/teams/t1/users", 200, map[string]any{
+	m := h.MockManagementAPI()
+	teamsRoute(m)
+	m.SetRoute("GET", "/v1/teams/t1/users", 200, map[string]any{
 		"items":      []any{},
 		"pagination": map[string]any{"has_more": false},
 	})
 
-	h.Require.NoError(h.Execute("org", "team", "user", "list", "--team-id", "t1", "--output", "json"))
+	h.Require.NoError(h.Execute("org", "team", "user", "list", "--team", "t1", "--output", "json"))
 	h.Require.JSONEq(`{"items":[]}`, h.Stdout.String())
 }
 
 func Test_Org_Team_User_Describe(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
+	teamsRoute(m)
 	m.SetRoute("GET", "/v1/teams/t1/users/u2", 200, teamUserFixture("u2", "grace@acme.io", "", "ADMIN"))
 
-	h.Require.NoError(h.Execute("org", "team", "user", "describe", "--team-id", "t1", "--user-id", "u2"))
+	h.Require.NoError(h.Execute("org", "team", "user", "describe", "--team", "t1", "--user-id", "u2"))
 	out := h.Stdout.String()
 	h.Require.Contains(out, "grace@acme.io")
 	h.Require.Contains(out, "Direct Team Role:     -")
@@ -251,11 +281,11 @@ func Test_Org_Team_User_Describe(t *testing.T) {
 func Test_Org_Team_User_Add_ByNameAndEmail(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
-	teamByNameRoute(m)
+	teamsRoute(m)
 	userByEmailRoute(m)
 	m.SetRoute("POST", "/v1/teams/t1/users", 200, teamUserFixture("u1", "ada@acme.io", "TEAM_ADMIN", "TEAM_ADMIN"))
 
-	h.Require.NoError(h.Execute("org", "team", "user", "add", "--team-name", "research",
+	h.Require.NoError(h.Execute("org", "team", "user", "add", "--team", "research",
 		"--user-email", "ada@acme.io", "--team-role", "team-admin"))
 	h.Require.Equal("ada@acme.io", m.FindCall("GET", "/v1/users").Query().Get("email"))
 	h.Require.Equal(map[string]any{"user_id": "u1", "team_role": "TEAM_ADMIN"},
@@ -266,9 +296,10 @@ func Test_Org_Team_User_Add_ByNameAndEmail(t *testing.T) {
 func Test_Org_Team_User_Update(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
+	teamsRoute(m)
 	m.SetRoute("PATCH", "/v1/teams/t1/users/u1", 200, teamUserFixture("u1", "ada@acme.io", "TEAM_VIEWER", "TEAM_VIEWER"))
 
-	h.Require.NoError(h.Execute("org", "team", "user", "update", "--team-id", "t1",
+	h.Require.NoError(h.Execute("org", "team", "user", "update", "--team", "t1",
 		"--user-id", "u1", "--team-role", "team-viewer"))
 	h.Require.Equal(map[string]any{"team_role": "TEAM_VIEWER"},
 		m.FindCall("PATCH", "/v1/teams/t1/users/u1").BodyJSON(t))
@@ -278,21 +309,22 @@ func Test_Org_Team_User_Update(t *testing.T) {
 func Test_Org_Team_User_Remove(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
+	teamsRoute(m)
 	m.SetRoute("DELETE", "/v1/teams/t1/users/u1", 200, map[string]any{
 		"team_id": "t1", "team_name": "research", "user_id": "u1",
 		"user_email": "ada@acme.io", "user_name": "Ada Lovelace",
 	})
 
-	h.Require.NoError(h.Execute("org", "team", "user", "remove", "--team-id", "t1", "--user-id", "u1"))
+	h.Require.NoError(h.Execute("org", "team", "user", "remove", "--team", "t1", "--user-id", "u1"))
 	h.Require.NotNil(m.FindCall("DELETE", "/v1/teams/t1/users/u1"))
 	h.Require.Contains(h.Stderr.String(), "Removed ada@acme.io from team research")
 }
 
-func Test_Org_Team_User_Remove_EmptyUserID_Rejected(t *testing.T) {
+func Test_Org_Team_User_Remove_EmptyUserIDRejected(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
 
-	err := h.Execute("org", "team", "user", "remove", "--team-id", "t1", "--user-id", "")
+	err := h.Execute("org", "team", "user", "remove", "--team", "t1", "--user-id", "")
 	h.Require.ErrorContains(err, "--user-id or --user-email must not be empty")
 	h.Require.Empty(m.Calls())
 }

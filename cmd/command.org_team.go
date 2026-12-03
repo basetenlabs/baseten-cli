@@ -28,7 +28,7 @@ var commandOrgTeam = Command{
 			Description: orgTeamPrereleaseNotice +
 				"Create a team. Requires an organization admin, who has access to the new team " +
 				"without being added to it. Creating a team isn't idempotent: if the command fails " +
-				"with a timeout, run 'baseten org team describe --team-name <name>' before retrying. " +
+				"with a timeout, run 'baseten org team describe --team <name>' before retrying. " +
 				orgTeamUnavailable,
 			Flags: OrgTeamCreateFlags{},
 			Output: &CommandOutput[managementapi.Team]{
@@ -64,16 +64,16 @@ var commandOrgTeam = Command{
 				Examples: []CommandExample{
 					{
 						Description: "Delete a team by name, confirming at the prompt.",
-						Command:     "baseten org team delete --team-name research",
+						Command:     "baseten org team delete --team research",
 					},
 					{
 						Description: "Delete a team from a script.",
-						Command:     "baseten org team delete --team-id <team> --yes",
+						Command:     "baseten org team delete --team <team> --yes",
 					},
 				},
 				JQExample: CommandExample{
 					Description: "Print just the deleted team's ID.",
-					Command:     "baseten org team delete --team-id <team> --yes --jq '.id'",
+					Command:     "baseten org team delete --team <team> --yes --jq '.id'",
 				},
 			},
 		},
@@ -87,12 +87,12 @@ var commandOrgTeam = Command{
 				Examples: []CommandExample{
 					{
 						Description: "Describe a team by ID or name.",
-						Command:     "baseten org team describe --team-id <team>",
+						Command:     "baseten org team describe --team <team>",
 					},
 				},
 				JQExample: CommandExample{
 					Description: "Print the team's name.",
-					Command:     "baseten org team describe --team-id <team> --jq '.name'",
+					Command:     "baseten org team describe --team <team> --jq '.name'",
 				},
 			},
 		},
@@ -128,154 +128,151 @@ var commandOrgTeam = Command{
 				Examples: []CommandExample{
 					{
 						Description: "Rename a team.",
-						Command:     "baseten org team update --team-name research --new-name applied-research",
+						Command:     "baseten org team update --team research --new-name applied-research",
 					},
 					{
 						Description: "Clear a team's icon.",
-						Command:     "baseten org team update --team-name research --icon null",
+						Command:     "baseten org team update --team research --icon ''",
 					},
 				},
 				JQExample: CommandExample{
 					Description: "Print the team's new name.",
-					Command:     "baseten org team update --team-id <team> --new-name applied-research --jq '.name'",
-				},
-			},
-		},
-		commandOrgTeamUser,
-	},
-}
-
-// commandOrgTeamUser groups the `baseten org team user` subcommands.
-var commandOrgTeamUser = Command{
-	Name:    "user",
-	Summary: "Manage a team's users (PRE-RELEASE)",
-	Description: orgTeamPrereleaseNotice +
-		"List a team's users and give, change or remove their team roles.",
-	Children: []Command{
-		{
-			Name:    "add",
-			Summary: "Add a user to a team (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
-				"Give a user a team role. Fails when the user already has a team role on the team; " +
-				"run 'baseten org team user update' to change it. Organization admins have access to " +
-				"every team and can't be given a team role. Requires an organization admin. " +
-				orgTeamRoleTemporary + " " + orgTeamUnavailable,
-			Flags: OrgTeamUserAddFlags{},
-			Output: &CommandOutput[managementapi.TeamUser]{
-				TextDescription: "Prints \"Added <user> to team <team> as <team role>\" to stderr; no stdout output.",
-				Examples: []CommandExample{
-					{
-						Description: "Add a user to a team by email.",
-						Command:     "baseten org team user add --team-name research --user-email ada@example.com --team-role team-member",
-					},
-				},
-				JQExample: CommandExample{
-					Description: "Print the user's team role.",
-					CommandLines: []string{
-						"baseten org team user add --team-id <team> --user-id <user>",
-						"--team-role team-viewer --jq '.direct_team_role'",
-					},
+					Command:     "baseten org team update --team <team> --new-name applied-research --jq '.name'",
 				},
 			},
 		},
 		{
-			Name:    "describe",
-			Summary: "Describe a user's team roles (PRE-RELEASE)",
+			Name:    "user",
+			Summary: "Manage a team's users (PRE-RELEASE)",
 			Description: orgTeamPrereleaseNotice +
-				"Describe the team role a user was given and the one that applies to them. Fails " +
-				"when the user has no access to the team. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
-			Flags: OrgTeamUserDescribeFlags{},
-			Output: &CommandOutput[managementapi.TeamUser]{
-				TextDescription: "Field-per-line summary of the user's team roles. " + orgTeamRoleColumnsTemporary,
-				Examples: []CommandExample{
-					{
-						Description: "Describe a user's team roles by email.",
-						Command:     "baseten org team user describe --team-name research --user-email ada@example.com",
-					},
-				},
-				JQExample: CommandExample{
-					Description: "Print the team role that applies to the user.",
-					Command:     "baseten org team user describe --team-id <team> --user-id <user> --jq '.effective_team_role'",
-				},
-			},
-		},
-		{
-			Name:    "list",
-			Summary: "List a team's users (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
-				"List the users with access to a team and their team roles, including users whose " +
-				"access comes only from a directory group or from being an organization admin. " +
-				"Service accounts and invited users aren't listed. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
-			Flags: OrgTeamUserListFlags{},
-			Output: &CommandOutput[OrgTeamUserList]{
-				TextDescription: "Table with columns: USER ID, EMAIL, NAME, DIRECT TEAM ROLE (the team " +
-					"role the user was given, or - for none), EFFECTIVE TEAM ROLE (the one that applies, " +
-					"or admin for an organization admin). When none exist, prints \"No team users found.\" " +
-					"to stderr. " + orgTeamRoleColumnsTemporary,
-				Examples: []CommandExample{
-					{
-						Description: "List a team's users.",
-						Command:     "baseten org team user list --team-name research",
-					},
-					{
-						Description: "List only the users given a team role.",
-						Command:     "baseten org team user list --team-name research --direct-only",
-					},
-				},
-				JQExample: CommandExample{
-					Description: "Print the emails of the users given a team role.",
-					Command:     "baseten org team user list --team-name research --direct-only --jq '.items[].user_email'",
-				},
-			},
-		},
-		{
-			Name:    "remove",
-			Summary: "Remove a user from a team (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
-				"Remove the team role a user was given, which removes them from the team, and " +
-				"reassign their models, chains and training projects in the team to an organization " +
-				"admin. Access through a directory group or from being an organization admin remains. " +
-				"Fails when the user wasn't given a team role. Users can't be removed from the default " +
-				"team. Requires an organization admin. " + orgTeamRoleTemporary + " " + orgTeamUnavailable,
-			Flags: OrgTeamUserRemoveFlags{},
-			Output: &CommandOutput[managementapi.TeamUserTombstone]{
-				TextDescription: "Prints \"Removed <user> from team <team>\" to stderr; no stdout output.",
-				Examples: []CommandExample{
-					{
-						Description: "Remove a user from a team by email.",
-						Command:     "baseten org team user remove --team-name research --user-email ada@example.com",
-					},
-				},
-				JQExample: CommandExample{
-					Description: "Print the removed user's ID.",
-					Command:     "baseten org team user remove --team-id <team> --user-email ada@example.com --jq '.user_id'",
-				},
-			},
-		},
-		{
-			Name:    "update",
-			Summary: "Change a user's team role (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
-				"Replace the team role a user was given. Fails when the user wasn't given a team " +
-				"role; run 'baseten org team user add' to give them one. Requires an organization " +
-				"admin. " + orgTeamRoleTemporary + " " + orgTeamUnavailable,
-			Flags: OrgTeamUserUpdateFlags{},
-			Output: &CommandOutput[managementapi.TeamUser]{
-				TextDescription: "Prints \"Set <user>'s team role in team <team> to <team role>\" to stderr; no stdout output.",
-				Examples: []CommandExample{
-					{
-						Description: "Make a user a team admin.",
-						CommandLines: []string{
-							"baseten org team user update --team-name research --user-email ada@example.com",
-							"--team-role team-admin",
+				"List a team's users and give, change or remove their team roles.",
+			Children: []Command{
+				{
+					Name:    "add",
+					Summary: "Add a user to a team (PRE-RELEASE)",
+					Description: orgTeamPrereleaseNotice +
+						"Give a user a team role. Fails when the user already has a team role on the team; " +
+						"run 'baseten org team user update' to change it. Organization admins have access to " +
+						"every team and can't be given a team role. Requires an organization admin. " +
+						orgTeamRoleTemporary + " " + orgTeamUnavailable,
+					Flags: OrgTeamUserAddFlags{},
+					Output: &CommandOutput[managementapi.TeamUser]{
+						TextDescription: "Prints \"Added <user> to team <team> as <team role>\" to stderr; no stdout output.",
+						Examples: []CommandExample{
+							{
+								Description: "Add a user to a team by email.",
+								Command:     "baseten org team user add --team research --user-email ada@example.com --team-role team-member",
+							},
+						},
+						JQExample: CommandExample{
+							Description: "Print the user's team role.",
+							CommandLines: []string{
+								"baseten org team user add --team <team> --user-id <user>",
+								"--team-role team-viewer --jq '.direct_team_role'",
+							},
 						},
 					},
 				},
-				JQExample: CommandExample{
-					Description: "Print the user's new team role.",
-					CommandLines: []string{
-						"baseten org team user update --team-id <team> --user-id <user>",
-						"--team-role team-viewer --jq '.direct_team_role'",
+				{
+					Name:    "describe",
+					Summary: "Describe a user's team roles (PRE-RELEASE)",
+					Description: orgTeamPrereleaseNotice +
+						"Describe the team role a user was given and the one that applies to them. Fails " +
+						"when the user has no access to the team. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
+					Flags: OrgTeamUserDescribeFlags{},
+					Output: &CommandOutput[managementapi.TeamUser]{
+						TextDescription: "Field-per-line summary of the user's team roles. " + orgTeamRoleColumnsTemporary,
+						Examples: []CommandExample{
+							{
+								Description: "Describe a user's team roles by email.",
+								Command:     "baseten org team user describe --team research --user-email ada@example.com",
+							},
+						},
+						JQExample: CommandExample{
+							Description: "Print the team role that applies to the user.",
+							Command:     "baseten org team user describe --team <team> --user-id <user> --jq '.effective_team_role'",
+						},
+					},
+				},
+				{
+					Name:    "list",
+					Summary: "List a team's users (PRE-RELEASE)",
+					Description: orgTeamPrereleaseNotice +
+						"List the users with access to a team and their team roles, including users whose " +
+						"access comes only from a directory group or from being an organization admin. " +
+						"Service accounts and invited users aren't listed. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
+					Flags: OrgTeamUserListFlags{},
+					Output: &CommandOutput[OrgTeamUserList]{
+						TextDescription: "Table with columns: USER ID, EMAIL, NAME, DIRECT TEAM ROLE (the team " +
+							"role the user was given, or - for none), EFFECTIVE TEAM ROLE (the one that applies, " +
+							"or admin for an organization admin). When none exist, prints \"No team users found.\" " +
+							"to stderr. " + orgTeamRoleColumnsTemporary,
+						Examples: []CommandExample{
+							{
+								Description: "List a team's users.",
+								Command:     "baseten org team user list --team research",
+							},
+							{
+								Description: "List only the users given a team role.",
+								Command:     "baseten org team user list --team research --direct-only",
+							},
+						},
+						JQExample: CommandExample{
+							Description: "Print the emails of the users given a team role.",
+							Command:     "baseten org team user list --team research --direct-only --jq '.items[].user_email'",
+						},
+					},
+				},
+				{
+					Name:    "remove",
+					Summary: "Remove a user from a team (PRE-RELEASE)",
+					Description: orgTeamPrereleaseNotice +
+						"Remove the team role a user was given, which removes them from the team, and " +
+						"reassign their models, chains and training projects in the team to an organization " +
+						"admin. Access through a directory group or from being an organization admin remains. " +
+						"Fails when the user wasn't given a team role. Users can't be removed from the default " +
+						"team. Requires an organization admin. " + orgTeamRoleTemporary + " " + orgTeamUnavailable,
+					Flags: OrgTeamUserRemoveFlags{},
+					Output: &CommandOutput[managementapi.TeamUserTombstone]{
+						TextDescription: "Prints \"Removed <user> from team <team>\" to stderr; no stdout output.",
+						Examples: []CommandExample{
+							{
+								Description: "Remove a user from a team by email.",
+								Command:     "baseten org team user remove --team research --user-email ada@example.com",
+							},
+						},
+						JQExample: CommandExample{
+							Description: "Print the removed user's ID.",
+							Command:     "baseten org team user remove --team <team> --user-email ada@example.com --jq '.user_id'",
+						},
+					},
+				},
+				{
+					Name:    "update",
+					Summary: "Change a user's team role (PRE-RELEASE)",
+					Description: orgTeamPrereleaseNotice +
+						"Replace the team role a user was given. Fails when the user wasn't given a team " +
+						"role; run 'baseten org team user add' to give them one. Requires an organization " +
+						"admin. " + orgTeamRoleTemporary + " " + orgTeamUnavailable,
+					Flags: OrgTeamUserUpdateFlags{},
+					Output: &CommandOutput[managementapi.TeamUser]{
+						TextDescription: "Prints \"Set <user>'s team role in team <team> to <team role>\" to stderr; no stdout output.",
+						Examples: []CommandExample{
+							{
+								Description: "Make a user a team admin.",
+								CommandLines: []string{
+									"baseten org team user update --team research --user-email ada@example.com",
+									"--team-role team-admin",
+								},
+							},
+						},
+						JQExample: CommandExample{
+							Description: "Print the user's new team role.",
+							CommandLines: []string{
+								"baseten org team user update --team <team> --user-id <user>",
+								"--team-role team-viewer --jq '.direct_team_role'",
+							},
+						},
 					},
 				},
 			},
@@ -291,8 +288,7 @@ type OrgTeamUserList struct {
 
 // OrgTeamRefFlags picks one team.
 type OrgTeamRefFlags struct {
-	TeamID   string `flag:"team-id" desc:"Team ID." oneof:"team-ref"`
-	TeamName string `flag:"team-name" desc:"Team name." oneof:"team-ref"`
+	Team string `flag:"team" desc:"Team name or ID. Run 'baseten org team list' to see teams." required:"true"`
 }
 
 // OrgTeamUserRefFlags picks one user.
@@ -307,7 +303,11 @@ type OrgTeamListFlags struct {
 
 type OrgTeamDescribeFlags struct {
 	CommandFlags
-	OrgTeamRefFlags
+
+	Team string `flag:"team" desc:"Team name or ID. Run 'baseten org team list' to see teams." oneof:"team-ref"`
+	// TeamID and TeamName are the spellings released before --team.
+	TeamID   string `flag:"team-id" hidden:"true" desc:"Deprecated spelling of --team for a team ID." oneof:"team-ref"`
+	TeamName string `flag:"team-name" hidden:"true" desc:"Deprecated spelling of --team for a team name." oneof:"team-ref"`
 }
 
 type OrgTeamCreateFlags struct {
@@ -322,7 +322,7 @@ type OrgTeamUpdateFlags struct {
 	OrgTeamRefFlags
 
 	NewName string               `flag:"new-name" desc:"New name, unique in the organization."`
-	Icon    OptionalFlag[string] `flag:"icon" desc:"New emoji icon, up to 10 characters. Pass null to clear it." nullable:"true"`
+	Icon    OptionalFlag[string] `flag:"icon" desc:"New emoji icon, up to 10 characters. Pass an empty string to clear it."`
 }
 
 type OrgTeamDeleteFlags struct {

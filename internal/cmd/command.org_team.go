@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -56,42 +57,13 @@ func commandOrgTeamList(ctx *CommandContext, flags *cmd.OrgTeamListFlags) error 
 	return nil
 }
 
-// orgTeamByRef fetches the team --team-id or --team-name names.
-func orgTeamByRef(ctx context.Context, api *managementapi.Client, ref cmd.OrgTeamRefFlags) (*managementapi.Team, error) {
-	if ref.TeamID == "" && ref.TeamName == "" {
-		return nil, cmd.NewErrUsagef("--team-id or --team-name must not be empty")
+// orgTeamByFlag resolves the team --team names. The team commands require
+// --team, so an empty value is refused rather than picking the caller's only team.
+func orgTeamByFlag(ctx context.Context, api *managementapi.Client, team string) (*managementapi.Team, error) {
+	if team == "" {
+		return nil, cmd.NewErrUsagef("--team must not be empty")
 	}
-	if ref.TeamID != "" {
-		team, err := api.GetTeamsTeamId(ctx, ref.TeamID)
-		if err != nil {
-			return nil, fmt.Errorf("fetch team %s: %w", ref.TeamID, err)
-		}
-		return team, nil
-	}
-	resp, err := api.GetTeams(ctx, managementapi.GetV1TeamsParams{Name: &ref.TeamName})
-	if err != nil {
-		return nil, fmt.Errorf("look up team %q: %w", ref.TeamName, err)
-	}
-	switch len(resp.Teams) {
-	case 0:
-		return nil, cmd.NewErrNotFound(fmt.Errorf("no team named %q", ref.TeamName))
-	case 1:
-		return &resp.Teams[0], nil
-	}
-	return nil, cmd.NewErrUsagef("multiple teams named %q; pass --team-id instead", ref.TeamName)
-}
-
-// orgTeamIDByRef is orgTeamByRef for callers that need only the ID, so
-// --team-id costs no request.
-func orgTeamIDByRef(ctx context.Context, api *managementapi.Client, ref cmd.OrgTeamRefFlags) (string, error) {
-	if ref.TeamID != "" {
-		return ref.TeamID, nil
-	}
-	team, err := orgTeamByRef(ctx, api, ref)
-	if err != nil {
-		return "", err
-	}
-	return team.Id, nil
+	return ResolveTeamOrOnly(ctx, api, team)
 }
 
 func commandOrgTeamDescribe(ctx *CommandContext, flags *cmd.OrgTeamDescribeFlags) error {
@@ -99,7 +71,7 @@ func commandOrgTeamDescribe(ctx *CommandContext, flags *cmd.OrgTeamDescribeFlags
 	if err != nil {
 		return err
 	}
-	team, err := orgTeamByRef(ctx, cl.API(), flags.OrgTeamRefFlags)
+	team, err := orgTeamByFlag(ctx, cl.API(), cmp.Or(flags.Team, flags.TeamID, flags.TeamName))
 	if err != nil {
 		return err
 	}
@@ -114,7 +86,9 @@ func commandOrgTeamDescribe(ctx *CommandContext, flags *cmd.OrgTeamDescribeFlags
 	}
 	ctx.Outputf("ID:       %s\n", team.Id)
 	ctx.Outputf("Name:     %s\n", team.Name)
-	ctx.Outputf("Icon:     %s\n", deref(team.Icon))
+	if icon := deref(team.Icon); icon != "" {
+		ctx.Outputf("Icon:     %s\n", icon)
+	}
 	ctx.Outputf("Default:  %s\n", def)
 	ctx.Outputf("Created:  %s\n", team.CreatedAt.UTC().Format(time.RFC3339))
 	return nil
@@ -143,7 +117,14 @@ func commandOrgTeamCreate(ctx *CommandContext, flags *cmd.OrgTeamCreateFlags) er
 }
 
 func commandOrgTeamUpdate(ctx *CommandContext, flags *cmd.OrgTeamUpdateFlags) error {
-	req := managementapi.UpdateTeamRequest{Icon: flags.Icon.APIOptional()}
+	var req managementapi.UpdateTeamRequest
+	if flags.Icon.IsSet() {
+		icon := flags.Icon.Pointer()
+		if *icon == "" {
+			icon = nil
+		}
+		req.Icon = managementapi.NewOptional(icon)
+	}
 	if flags.NewName != "" {
 		req.Name = &flags.NewName
 	}
@@ -154,13 +135,13 @@ func commandOrgTeamUpdate(ctx *CommandContext, flags *cmd.OrgTeamUpdateFlags) er
 	if err != nil {
 		return err
 	}
-	id, err := orgTeamIDByRef(ctx, cl.API(), flags.OrgTeamRefFlags)
+	team, err := orgTeamByFlag(ctx, cl.API(), flags.Team)
 	if err != nil {
 		return err
 	}
-	team, err := cl.API().PatchTeams(ctx, id, req)
+	team, err = cl.API().PatchTeams(ctx, team.Id, req)
 	if err != nil {
-		return fmt.Errorf("updating team %s: %w", id, err)
+		return fmt.Errorf("updating team %s: %w", flags.Team, err)
 	}
 	if ctx.JSON {
 		ctx.OutputJSON(team)
@@ -175,7 +156,7 @@ func commandOrgTeamDelete(ctx *CommandContext, flags *cmd.OrgTeamDeleteFlags) er
 	if err != nil {
 		return err
 	}
-	team, err := orgTeamByRef(ctx, cl.API(), flags.OrgTeamRefFlags)
+	team, err := orgTeamByFlag(ctx, cl.API(), flags.Team)
 	if err != nil {
 		return err
 	}
@@ -224,28 +205,28 @@ func orgTeamUserIDByRef(ctx context.Context, api *managementapi.Client, ref cmd.
 }
 
 // orgTeamAndUserIDs resolves the team and user a team user command names.
-func orgTeamAndUserIDs(ctx context.Context, api *managementapi.Client, team cmd.OrgTeamRefFlags, user cmd.OrgTeamUserRefFlags) (string, string, error) {
-	teamID, err := orgTeamIDByRef(ctx, api, team)
-	if err != nil {
-		return "", "", err
-	}
+func orgTeamAndUserIDs(ctx context.Context, api *managementapi.Client, team string, user cmd.OrgTeamUserRefFlags) (string, string, error) {
 	userID, err := orgTeamUserIDByRef(ctx, api, user)
 	if err != nil {
 		return "", "", err
 	}
-	return teamID, userID, nil
+	t, err := orgTeamByFlag(ctx, api, team)
+	if err != nil {
+		return "", "", err
+	}
+	return t.Id, userID, nil
 }
 
-// teamUserLabel names a user in a confirmation line: their email when they
+// orgTeamUserLabel names a user in a confirmation line: their email when they
 // have one, else their ID.
-func teamUserLabel(email *string, id string) string {
+func orgTeamUserLabel(email *string, id string) string {
 	if e := deref(email); e != "" {
 		return e
 	}
 	return id
 }
 
-func directTeamRoleText(role *managementapi.TeamRole) string {
+func orgTeamDirectRoleText(role *managementapi.TeamRole) string {
 	if role == nil {
 		return "-"
 	}
@@ -257,10 +238,11 @@ func commandOrgTeamUserList(ctx *CommandContext, flags *cmd.OrgTeamUserListFlags
 	if err != nil {
 		return err
 	}
-	teamID, err := orgTeamIDByRef(ctx, cl.API(), flags.OrgTeamRefFlags)
+	team, err := orgTeamByFlag(ctx, cl.API(), flags.Team)
 	if err != nil {
 		return err
 	}
+	teamID := team.Id
 
 	var items []managementapi.TeamUser
 	var params managementapi.GetV1TeamsTeamIdUsersParams
@@ -291,7 +273,7 @@ func commandOrgTeamUserList(ctx *CommandContext, flags *cmd.OrgTeamUserListFlags
 	for _, u := range items {
 		rows = append(rows, []string{
 			u.UserId, deref(u.UserEmail), deref(u.UserName),
-			directTeamRoleText(u.DirectTeamRole), enumFromAPIValue(string(u.EffectiveTeamRole)),
+			orgTeamDirectRoleText(u.DirectTeamRole), enumFromAPIValue(string(u.EffectiveTeamRole)),
 		})
 	}
 	ctx.OutputTable(TableOutput{
@@ -306,7 +288,7 @@ func commandOrgTeamUserDescribe(ctx *CommandContext, flags *cmd.OrgTeamUserDescr
 	if err != nil {
 		return err
 	}
-	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.OrgTeamRefFlags, flags.OrgTeamUserRefFlags)
+	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.Team, flags.OrgTeamUserRefFlags)
 	if err != nil {
 		return err
 	}
@@ -324,7 +306,7 @@ func commandOrgTeamUserDescribe(ctx *CommandContext, flags *cmd.OrgTeamUserDescr
 	ctx.Outputf("Name:                 %s\n", deref(u.UserName))
 	ctx.Outputf("Team ID:              %s\n", u.TeamId)
 	ctx.Outputf("Team:                 %s\n", u.TeamName)
-	ctx.Outputf("Direct Team Role:     %s\n", directTeamRoleText(u.DirectTeamRole))
+	ctx.Outputf("Direct Team Role:     %s\n", orgTeamDirectRoleText(u.DirectTeamRole))
 	ctx.Outputf("Effective Team Role:  %s\n", enumFromAPIValue(string(u.EffectiveTeamRole)))
 	return nil
 }
@@ -334,7 +316,7 @@ func commandOrgTeamUserAdd(ctx *CommandContext, flags *cmd.OrgTeamUserAddFlags) 
 	if err != nil {
 		return err
 	}
-	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.OrgTeamRefFlags, flags.OrgTeamUserRefFlags)
+	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.Team, flags.OrgTeamUserRefFlags)
 	if err != nil {
 		return err
 	}
@@ -349,7 +331,7 @@ func commandOrgTeamUserAdd(ctx *CommandContext, flags *cmd.OrgTeamUserAddFlags) 
 		ctx.OutputJSON(u)
 		return nil
 	}
-	ctx.Logf("Added %s to team %s as %s\n", teamUserLabel(u.UserEmail, u.UserId), u.TeamName, directTeamRoleText(u.DirectTeamRole))
+	ctx.Logf("Added %s to team %s as %s\n", orgTeamUserLabel(u.UserEmail, u.UserId), u.TeamName, orgTeamDirectRoleText(u.DirectTeamRole))
 	return nil
 }
 
@@ -358,7 +340,7 @@ func commandOrgTeamUserUpdate(ctx *CommandContext, flags *cmd.OrgTeamUserUpdateF
 	if err != nil {
 		return err
 	}
-	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.OrgTeamRefFlags, flags.OrgTeamUserRefFlags)
+	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.Team, flags.OrgTeamUserRefFlags)
 	if err != nil {
 		return err
 	}
@@ -372,7 +354,7 @@ func commandOrgTeamUserUpdate(ctx *CommandContext, flags *cmd.OrgTeamUserUpdateF
 		ctx.OutputJSON(u)
 		return nil
 	}
-	ctx.Logf("Set %s's team role in team %s to %s\n", teamUserLabel(u.UserEmail, u.UserId), u.TeamName, directTeamRoleText(u.DirectTeamRole))
+	ctx.Logf("Set %s's team role in team %s to %s\n", orgTeamUserLabel(u.UserEmail, u.UserId), u.TeamName, orgTeamDirectRoleText(u.DirectTeamRole))
 	return nil
 }
 
@@ -381,7 +363,7 @@ func commandOrgTeamUserRemove(ctx *CommandContext, flags *cmd.OrgTeamUserRemoveF
 	if err != nil {
 		return err
 	}
-	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.OrgTeamRefFlags, flags.OrgTeamUserRefFlags)
+	teamID, userID, err := orgTeamAndUserIDs(ctx, cl.API(), flags.Team, flags.OrgTeamUserRefFlags)
 	if err != nil {
 		return err
 	}
@@ -393,6 +375,6 @@ func commandOrgTeamUserRemove(ctx *CommandContext, flags *cmd.OrgTeamUserRemoveF
 		ctx.OutputJSON(tomb)
 		return nil
 	}
-	ctx.Logf("Removed %s from team %s\n", teamUserLabel(tomb.UserEmail, tomb.UserId), tomb.TeamName)
+	ctx.Logf("Removed %s from team %s\n", orgTeamUserLabel(tomb.UserEmail, tomb.UserId), tomb.TeamName)
 	return nil
 }

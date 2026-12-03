@@ -219,16 +219,16 @@ func (m *management) Team(t *testing.T) {
 			break
 		}
 	}
-	descOut := mustCLI(t, "org", "team", "describe", "--team-id", team.ID, "--output", "json")
+	descOut := mustCLI(t, "org", "team", "describe", "--team", team.ID, "--output", "json")
 	var desc struct {
 		ID string `json:"id"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(descOut), &desc))
 	require.Equal(t, team.ID, desc.ID)
 
-	// Describing by name (server-side ?name= filter) resolves the same team.
+	// Describing by name resolves the same team.
 	require.NotEmpty(t, team.Name, "team missing name")
-	byNameOut := mustCLI(t, "org", "team", "describe", "--team-name", team.Name, "--output", "json")
+	byNameOut := mustCLI(t, "org", "team", "describe", "--team", team.Name, "--output", "json")
 	var byName struct {
 		ID string `json:"id"`
 	}
