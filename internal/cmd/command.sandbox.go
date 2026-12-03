@@ -386,9 +386,9 @@ func commandSandboxExec(ctx *CommandContext, flags *cmd.SandboxExecFlags) error 
 		if len(options.Env) > 0 {
 			request.Env = &options.Env
 		}
-		if options.Timeout > 0 {
+		if options.Timeout != 0 {
 			// Whole seconds, rounded up so a sub-second timeout is not none.
-			seconds := int((options.Timeout + time.Second - 1) / time.Second)
+			seconds := max(0, int((options.Timeout+time.Second-1)/time.Second))
 			request.Timeout = &seconds
 		}
 		finished, err := instance.API().PostProcess(ctx, request)
@@ -577,16 +577,30 @@ func sandboxProcessOptions(commandLine string, flags cmd.SandboxProcessOptionFla
 	if err != nil {
 		return sandbox.ProcessExecOptions{}, err
 	}
-	if flags.Timeout < 0 {
-		return sandbox.ProcessExecOptions{}, cmd.NewErrUsagef("--timeout must be positive")
+	timeout, err := sandboxProcessTimeout(flags.Timeout)
+	if err != nil {
+		return sandbox.ProcessExecOptions{}, err
 	}
 	return sandbox.ProcessExecOptions{
 		Command:    commandLine,
 		Env:        env,
 		WorkingDir: flags.WorkingDir,
 		Name:       flags.ProcessName,
-		Timeout:    flags.Timeout,
+		Timeout:    timeout,
 	}, nil
+}
+
+func sandboxProcessTimeout(flag cmd.OptionalFlag[time.Duration]) (time.Duration, error) {
+	timeout := flag.Pointer()
+	switch {
+	case timeout == nil:
+		return 0, nil
+	case *timeout < 0:
+		return 0, cmd.NewErrUsagef("--timeout must not be negative")
+	case *timeout == 0:
+		return -1, nil
+	}
+	return *timeout, nil
 }
 
 // sandboxProcessExitError is the error for a process that exited with a

@@ -202,7 +202,7 @@ type SandboxProcessStartFlags struct {
 	SandboxRefFlags
 	SandboxProcessOptionFlags
 
-	KeepAlive        bool     `flag:"keep-alive" desc:"Keep the sandbox from going to sleep while the process runs."`
+	KeepAlive        bool     `flag:"keep-alive" desc:"Keep the sandbox from going to sleep while the process runs. The process is then killed after 10 minutes unless --timeout is set, and --timeout 0s removes the limit."`
 	RestartOnFailure bool     `flag:"restart-on-failure" desc:"Restart the process when it exits with a failure."`
 	MaxRestarts      int      `flag:"max-restarts" desc:"Most restarts with --restart-on-failure."`
 	WaitForPort      []string `flag:"wait-for-port" desc:"Return only once the process listens on this port. Repeatable."`

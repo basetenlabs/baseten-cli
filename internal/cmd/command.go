@@ -447,6 +447,8 @@ func bindFlags(flags *pflag.FlagSet, val reflect.Value, metas []cmd.CommandFlag)
 			flags.VarP(&friendlyTimeValue{value: ptr}, meta.Name, meta.Short, desc)
 		case *time.Duration:
 			flags.VarP(&friendlyDurationValue{value: ptr}, meta.Name, meta.Short, desc)
+		case *cmd.OptionalFlag[time.Duration]:
+			flags.VarP(newOptionalFlagValue(ptr, "duration", meta, parseFriendlyDuration), meta.Name, meta.Short, desc)
 		default:
 			panic(fmt.Sprintf("unsupported flag type %T for flag %q", ptr, meta.Name))
 		}
@@ -658,17 +660,24 @@ func (v *friendlyDurationValue) String() string {
 func (v *friendlyDurationValue) Type() string { return "duration" }
 
 func (v *friendlyDurationValue) Set(s string) error {
+	d, err := parseFriendlyDuration(s)
+	if err != nil {
+		return err
+	}
+	*v.value = d
+	return nil
+}
+
+func parseFriendlyDuration(s string) (time.Duration, error) {
 	if d, err := time.ParseDuration(s); err == nil {
-		*v.value = d
-		return nil
+		return d, nil
 	}
 	if strings.HasSuffix(s, "d") && len(s) > 1 {
 		if days, err := strconv.ParseInt(s[:len(s)-1], 10, 64); err == nil {
-			*v.value = time.Duration(days) * 24 * time.Hour
-			return nil
+			return time.Duration(days) * 24 * time.Hour, nil
 		}
 	}
-	return fmt.Errorf("invalid duration %q: expected a value like 30m, 1h30m, or 3d", s)
+	return 0, fmt.Errorf("invalid duration %q: expected a value like 30m, 1h30m, or 3d", s)
 }
 
 // applyOneofGroups wires `oneof:"<group>"`-tagged flags as mutually exclusive
