@@ -368,7 +368,7 @@ func Test_Sandbox_Update_ClearExpiration(t *testing.T) {
 	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"expiration_policies": []any{}, "terminated_retention": "1h0m0s"}},
 		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[1].BodyJSON(t))
 
-	for _, flag := range []string{"--idle-ttl=1h", "--max-age=1h", "--expires-at=2026-11-01T12:00:00Z"} {
+	for _, flag := range []string{"--idle-ttl=1h", "--max-age=1h", "--expires-at=2026-11-01T12:00:00Z", "--idle-ttl=0s", "--max-age=0s"} {
 		h.Require.ErrorContains(h.Execute("sandbox", "update", "--name", "sbx-1", "--clear-expiration", flag), "cannot be combined", flag)
 		h.Require.Equal(int(cmd.ExitUsage), h.ExitCode)
 	}
