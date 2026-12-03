@@ -460,6 +460,37 @@ func Test_Sandbox_Exec_ReportsTruncatedAndFailedStreams(t *testing.T) {
 	h.Require.Empty(sandboxTestCalls(m, "GET", "/process/9"))
 }
 
+func Test_Sandbox_Exec_FailsWhenOutputIsIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		exitCode int
+		wantErr  string
+	}{
+		{"command succeeded", 0, "output is incomplete"},
+		{"command failed", 4, "code 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			m := newSandboxTestAPI(h)
+			m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+			m.SetRoute("POST", "/process", 200, sandboxTestProcess("9", "running", 0))
+			m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = io.WriteString(w, `{"type":"stdout","data":"a"}`+"\n"+
+					`{"type":"truncated","data":"Output is incomplete"}`+"\n"+
+					`{"type":"stdout","data":"z"}`+"\n")
+			})
+			m.SetRoute("GET", "/process/9", 200, sandboxTestProcess("9", "completed", tc.exitCode))
+
+			err := h.Execute("sandbox", "exec", "--name", "sbx-1", "--", "cat", "data.bin")
+			h.Require.ErrorContains(err, tc.wantErr)
+			h.Require.NotEqual(0, h.ExitCode)
+			h.Require.Equal("az", h.Stdout.String())
+			h.Require.Contains(h.Stderr.String(), "[Output is incomplete]")
+		})
+	}
+}
+
 func Test_Sandbox_Exec_FallsBackToTextLogsOnOlderSandboxes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

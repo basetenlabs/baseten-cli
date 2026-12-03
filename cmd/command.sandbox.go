@@ -189,7 +189,8 @@ var commandSandbox = Command{
 			Flags: SandboxExecFlags{},
 			Output: &CommandOutput[sandboxapi.ProcessResponse]{
 				TextDescription: "The command's standard output on stdout and standard error on stderr, " +
-					"byte for byte, as they arrive.",
+					"byte for byte, as they arrive. If the sandbox drops part of the output, a note says so on " +
+					"stderr and the command fails even when it exits 0.",
 				JSONDescription: "The process record once the command exits, with its captured output, " +
 					"and nothing streamed.",
 				Examples: []CommandExample{

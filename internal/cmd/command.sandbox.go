@@ -364,13 +364,16 @@ func sandboxExecFollowingOutput(ctx *CommandContext, flags *cmd.SandboxExecFlags
 			cancelWait(fmt.Errorf("writing stdin to sandbox %s: %w", flags.Name, copyErr))
 		}()
 	}
+	var outputIncomplete bool
 	if !ctx.JSON {
-		if err := sandboxFollowOutput(ctx, waitCtx, instance, pid); err != nil {
+		incomplete, err := sandboxFollowOutput(ctx, waitCtx, instance, pid)
+		if err != nil {
 			if copyErr := copyFailed(); copyErr != nil {
 				return copyErr
 			}
 			return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
 		}
+		outputIncomplete = incomplete
 	}
 	finished, err := process.Wait(waitCtx, sandbox.ProcessWaitOptions{Identifier: pid, Timeout: -1})
 	if err != nil {
@@ -383,20 +386,26 @@ func sandboxExecFollowingOutput(ctx *CommandContext, flags *cmd.SandboxExecFlags
 		ctx.OutputJSON(sandboxProcessResponseFromInfo(*finished))
 		ctx.SuppressJSONError()
 	}
-	return sandboxProcessExitError(*finished)
+	if err := sandboxProcessExitError(*finished); err != nil {
+		return err
+	}
+	if outputIncomplete {
+		return fmt.Errorf("the command in sandbox %s succeeded, but its output is incomplete: the sandbox dropped part of it", flags.Name)
+	}
+	return nil
 }
 
-func sandboxFollowOutput(ctx *CommandContext, followCtx context.Context, instance *sandbox.Sandbox, pid string) error {
+func sandboxFollowOutput(ctx *CommandContext, followCtx context.Context, instance *sandbox.Sandbox, pid string) (incomplete bool, err error) {
 	response, err := instance.API().GetProcessLogsStreamRawApplicationXNdjson(followCtx, pid)
 	var apiErr *sandboxapi.ResponseErrorResponse
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
-		return sandboxFollowOutputLines(ctx, followCtx, instance.Process(), pid)
+		return false, sandboxFollowOutputLines(ctx, followCtx, instance.Process(), pid)
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	if mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type")); mediaType != "application/x-ndjson" {
 		response.Body.Close()
-		return sandboxFollowOutputLines(ctx, followCtx, instance.Process(), pid)
+		return false, sandboxFollowOutputLines(ctx, followCtx, instance.Process(), pid)
 	}
 	defer response.Body.Close()
 	scanner := bufio.NewScanner(response.Body)
@@ -412,7 +421,7 @@ func sandboxFollowOutput(ctx *CommandContext, followCtx context.Context, instanc
 			Encoding string `json:"encoding"`
 		}
 		if err := json.Unmarshal(line, &record); err != nil {
-			return fmt.Errorf("the output stream sent an unreadable record: %w", err)
+			return incomplete, fmt.Errorf("the output stream sent an unreadable record: %w", err)
 		}
 		data := record.Data
 		switch record.Encoding {
@@ -420,11 +429,11 @@ func sandboxFollowOutput(ctx *CommandContext, followCtx context.Context, instanc
 		case "base64":
 			decoded, err := base64.StdEncoding.DecodeString(record.Data)
 			if err != nil {
-				return fmt.Errorf("the output stream sent unreadable %s output: %w", record.Type, err)
+				return incomplete, fmt.Errorf("the output stream sent unreadable %s output: %w", record.Type, err)
 			}
 			data = string(decoded)
 		default:
-			return fmt.Errorf("the output stream sent %s output in the unknown encoding %q", record.Type, record.Encoding)
+			return incomplete, fmt.Errorf("the output stream sent %s output in the unknown encoding %q", record.Type, record.Encoding)
 		}
 		switch record.Type {
 		case "stdout":
@@ -432,12 +441,13 @@ func sandboxFollowOutput(ctx *CommandContext, followCtx context.Context, instanc
 		case "stderr":
 			ctx.Log(data)
 		case "truncated":
+			incomplete = true
 			ctx.Logf("\n[%s]\n", data)
 		case "error":
-			return fmt.Errorf("output stream failed: %s", data)
+			return incomplete, fmt.Errorf("output stream failed: %s", data)
 		}
 	}
-	return scanner.Err()
+	return incomplete, scanner.Err()
 }
 
 func sandboxFollowOutputLines(ctx *CommandContext, followCtx context.Context, process *sandbox.ProcessService, pid string) error {
