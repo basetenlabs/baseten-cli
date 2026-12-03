@@ -114,14 +114,14 @@ func Test_Sandbox_Image_Push_DirDefaultsMatchDocumentedDockerignore(t *testing.T
 	// The defaults are documented, in the push help and the SDK, as this
 	// .dockerignore, so Docker's matcher must agree with them.
 	matcher, err := patternmatcher.New([]string{
-		"**/.blaxel", "**/.env.build", "**/.docker", "**/.git", "**/dist", "**/.venv", "**/venv",
+		"**/.baseten", "**/.blaxel", "**/.env.build", "**/.docker", "**/.git", "**/dist", "**/.venv", "**/venv",
 		"**/node_modules", "**/.env", ".env*", "**/.next", "**/__pycache__",
 	})
 	require.NoError(t, err)
 	for _, path := range []string{
 		".git", ".git/config", "a/.git", "dist", "src/dist/x.js", "distribution", ".env", "a/.env", ".env.local",
 		"a/.env.local", ".envrc", ".env.build", "a/.env.build", "venv", "a/venv/bin/python", "node_modules/x",
-		"a/b/__pycache__/c.pyc", ".next", ".docker/config.json", ".blaxel", "main.py", "src/app.go", "Dockerfile",
+		"a/b/__pycache__/c.pyc", ".next", ".docker/config.json", ".baseten", ".blaxel", "main.py", "src/app.go", "Dockerfile",
 	} {
 		want, err := matcher.MatchesOrParentMatches(path)
 		require.NoError(t, err)
