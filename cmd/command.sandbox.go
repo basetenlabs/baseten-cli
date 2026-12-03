@@ -299,7 +299,7 @@ type SandboxCreateFlags struct {
 	Region                   string   `flag:"region" desc:"Region to create the sandbox in."`
 	Memory                   int      `flag:"memory" desc:"Memory in MB. When --cpu is not set, also determines the CPU allocation."`
 	CPU                      int      `flag:"cpu" desc:"Number of vCPUs, from 1 to 32. Defaults to an allocation derived from memory."`
-	FileSystemMaxMemoryUsage string   `flag:"filesystem-max-memory-usage" desc:"Maximum memory the filesystem can use, as a percentage of memory (80%), a size (2Gi), or Mi (2048). Defaults to 50%."`
+	FileSystemMaxMemoryUsage string   `flag:"filesystem-max-memory-usage" desc:"Maximum memory the filesystem can use, as a percentage of memory (80%), a size (2Gi), or Mi (2048). Defaults to 80%."`
 	Image                    string   `flag:"image" desc:"Image to create the sandbox from, including its tag, such as my-image:latest."`
 	Label                    []string `flag:"label" desc:"Label as KEY=VALUE. Repeatable."`
 	Volume                   []string `flag:"volume" desc:"Sandbox volume to mount, as NAME:MOUNT_PATH, with :ro appended to mount it read-only, such as data:/data or data:/data:ro. It must be in the sandbox's region and not mounted elsewhere. Repeatable, though at most one is currently supported."`
