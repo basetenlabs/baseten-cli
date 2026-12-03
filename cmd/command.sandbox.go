@@ -328,10 +328,10 @@ type SandboxDeleteFlags struct {
 // SandboxProcessOptionFlags configure a process that 'baseten sandbox exec'
 // or 'baseten sandbox process start' runs.
 type SandboxProcessOptionFlags struct {
-	Env         []string      `flag:"env" desc:"Environment variable for the command as KEY=VALUE, on top of the sandbox's own. Repeatable."`
-	WorkingDir  string        `flag:"working-dir" desc:"Directory to run the command in."`
-	Timeout     time.Duration `flag:"timeout" desc:"Stop the command if it runs longer than this, such as 10m."`
-	ProcessName string        `flag:"process-name" desc:"Name for the process, to find it later with --process-name."`
+	Env         []string                    `flag:"env" desc:"Environment variable for the command as KEY=VALUE, on top of the sandbox's own. Repeatable."`
+	WorkingDir  string                      `flag:"working-dir" desc:"Directory to run the command in."`
+	Timeout     OptionalFlag[time.Duration] `flag:"timeout" desc:"Kill the command if it runs longer than this, such as 10m, or pass 0s for no limit. Without it there is no limit, except that a 'process start --keep-alive' process is killed after 10 minutes."`
+	ProcessName string                      `flag:"process-name" desc:"Name for the process, to find it later with --process-name."`
 }
 
 // SandboxExecFlags configures 'baseten sandbox exec'.

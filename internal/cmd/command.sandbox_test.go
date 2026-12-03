@@ -429,6 +429,43 @@ func Test_Sandbox_Exec_JSONPrintsFinalRecord(t *testing.T) {
 	h.Require.Equal("hi\n", record["stdout"])
 }
 
+func Test_Sandbox_Exec_TimeoutZeroMeansNoLimit(t *testing.T) {
+	for _, output := range []string{"text", "json"} {
+		t.Run(output, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			m := newSandboxTestAPI(h)
+			m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+			result, err := json.Marshal(sandboxTestProcess("9", "completed", 0))
+			h.Require.NoError(err)
+			m.SetRouteFunc("POST", "/process", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept") == "application/x-ndjson" {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					_ = json.NewEncoder(w).Encode(map[string]string{"type": "result", "data": string(result)})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(result)
+			})
+
+			for i, tc := range []struct {
+				args    []string
+				timeout any
+			}{
+				{nil, nil},
+				{[]string{"--timeout", "0s"}, float64(0)},
+				{[]string{"--timeout", "1500ms"}, float64(2)},
+			} {
+				args := append([]string{"sandbox", "exec", "--name", "sbx-1", "--output", output}, tc.args...)
+				h.Require.NoError(h.Execute(append(args, "--", "true")...))
+				body := sandboxTestCalls(m, "POST", "/process")[i].BodyJSON(t)
+				_, sent := body["timeout"]
+				h.Require.Equal(tc.timeout != nil, sent, "args %v", tc.args)
+				h.Require.Equal(tc.timeout, body["timeout"], "args %v", tc.args)
+			}
+		})
+	}
+}
+
 func Test_Sandbox_Exec_QuotesArguments(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)
