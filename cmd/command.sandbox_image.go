@@ -61,6 +61,7 @@ var commandSandboxImage = Command{
 				"an image from a registry.\n\n" +
 				"Paths in --dir are left out as a .dockerignore at its root says. Without one, these " +
 				"are left out, as if the .dockerignore were:\n\n" +
+				"  **/.baseten\n" +
 				"  **/.blaxel\n" +
 				"  **/.env.build\n" +
 				"  **/.docker\n" +
