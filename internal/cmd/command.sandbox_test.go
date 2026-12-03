@@ -225,6 +225,22 @@ func Test_Sandbox_List_StatusAndTeam(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "No sandboxes found.")
 }
 
+func Test_Sandbox_List_ExternalID(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("GET", "/v1/sandboxes/instances", 200, sandboxTestPage("", sandboxTestRecord(m, "sbx-1", "DEPLOYED")))
+
+	h.Require.NoError(h.Execute("sandbox", "list", "--external-id", "job-42"))
+	calls := sandboxTestCalls(m, "GET", "/v1/sandboxes/instances")
+	h.Require.Len(calls, 1)
+	h.Require.Equal("job-42", calls[0].Query().Get("external_id"))
+	h.Require.Contains(h.Stdout.String(), "sbx-1")
+
+	h.Require.ErrorContains(h.Execute("sandbox", "list", "--external-id", "job-42", "--status", "deployed"), "cannot be combined")
+	h.Require.Equal(int(cmd.ExitUsage), h.ExitCode)
+	h.Require.Len(sandboxTestCalls(m, "GET", "/v1/sandboxes/instances"), 1)
+}
+
 func Test_Sandbox_Create_SendsOnlySetFields(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)
@@ -237,11 +253,11 @@ func Test_Sandbox_Create_SendsOnlySetFields(t *testing.T) {
 		"--region", "us-was-1", "--memory", "8192", "--cpu", "4", "--image", "img:latest",
 		"--env", "TOKEN=s3cret", "--plain-env", "WORKERS=4", "--label", "team=cli",
 		"--idle-ttl", "30m", "--max-age", "2d", "--expires-at", "2026-11-01T12:00:00Z",
-		"--terminated-retention", "1h"))
+		"--terminated-retention", "1h", "--external-id", "job-42"))
 	body := sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[1].BodyJSON(t)
 	h.Require.Equal(map[string]any{
 		"name": "sbx-1", "create_if_not_exists": true, "region": "us-was-1", "memory": float64(8192),
-		"cpu": float64(4), "image": "img:latest", "labels": map[string]any{"team": "cli"},
+		"cpu": float64(4), "image": "img:latest", "labels": map[string]any{"team": "cli"}, "external_id": "job-42",
 		// --env leaves secret to the server's default.
 		"envs": []any{
 			map[string]any{"name": "TOKEN", "value": "s3cret"},
@@ -353,6 +369,10 @@ func Test_Sandbox_Update_SendsOnlySetFields(t *testing.T) {
 	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--terminated-retention", "7d"))
 	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"terminated_retention": "168h0m0s"}},
 		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[1].BodyJSON(t))
+
+	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--external-id", "job-43"))
+	h.Require.Equal(map[string]any{"external_id": "job-43"},
+		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[2].BodyJSON(t))
 }
 
 func Test_Sandbox_Update_ClearLabels(t *testing.T) {
