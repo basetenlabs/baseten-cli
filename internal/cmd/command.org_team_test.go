@@ -188,6 +188,15 @@ func Test_Org_Team_Delete_RequiresYesWithoutTerminal(t *testing.T) {
 	h.Require.Nil(m.FindCall("DELETE", "/v1/teams/t1"))
 }
 
+func Test_Org_Team_Delete_EmptyTeamID_Rejected(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+
+	err := h.Execute("org", "team", "delete", "--team-id", "", "--yes")
+	h.Require.ErrorContains(err, "--team-id or --team-name must not be empty")
+	h.Require.Empty(m.Calls())
+}
+
 func Test_Org_Team_User_List_PaginatesAndFiltersDirect(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
@@ -277,4 +286,13 @@ func Test_Org_Team_User_Remove(t *testing.T) {
 	h.Require.NoError(h.Execute("org", "team", "user", "remove", "--team-id", "t1", "--user-id", "u1"))
 	h.Require.NotNil(m.FindCall("DELETE", "/v1/teams/t1/users/u1"))
 	h.Require.Contains(h.Stderr.String(), "Removed ada@acme.io from team research")
+}
+
+func Test_Org_Team_User_Remove_EmptyUserID_Rejected(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+
+	err := h.Execute("org", "team", "user", "remove", "--team-id", "t1", "--user-id", "")
+	h.Require.ErrorContains(err, "--user-id or --user-email must not be empty")
+	h.Require.Empty(m.Calls())
 }

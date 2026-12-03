@@ -58,6 +58,9 @@ func commandOrgTeamList(ctx *CommandContext, flags *cmd.OrgTeamListFlags) error 
 
 // orgTeamByRef fetches the team --team-id or --team-name names.
 func orgTeamByRef(ctx context.Context, api *managementapi.Client, ref cmd.OrgTeamRefFlags) (*managementapi.Team, error) {
+	if ref.TeamID == "" && ref.TeamName == "" {
+		return nil, cmd.NewErrUsagef("--team-id or --team-name must not be empty")
+	}
 	if ref.TeamID != "" {
 		team, err := api.GetTeamsTeamId(ctx, ref.TeamID)
 		if err != nil {
@@ -207,6 +210,9 @@ func commandOrgTeamDelete(ctx *CommandContext, flags *cmd.OrgTeamDeleteFlags) er
 
 // orgTeamUserIDByRef returns the ID of the user --user-id or --user-email names.
 func orgTeamUserIDByRef(ctx context.Context, api *managementapi.Client, ref cmd.OrgTeamUserRefFlags) (string, error) {
+	if ref.UserID == "" && ref.UserEmail == "" {
+		return "", cmd.NewErrUsagef("--user-id or --user-email must not be empty")
+	}
 	if ref.UserID != "" {
 		return ref.UserID, nil
 	}
