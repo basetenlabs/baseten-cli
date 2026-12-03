@@ -37,6 +37,7 @@ var Root = Command{
 	Children: []Command{
 		commandAPI,
 		commandAuth,
+		commandDrive,
 		commandGrid,
 		commandLoops,
 		commandModel,
