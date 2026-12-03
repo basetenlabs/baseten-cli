@@ -189,7 +189,7 @@ var commandSandbox = Command{
 			Flags: SandboxExecFlags{},
 			Output: &CommandOutput[sandboxapi.ProcessResponse]{
 				TextDescription: "The command's standard output on stdout and standard error on stderr, " +
-					"as they arrive.",
+					"byte for byte, as they arrive.",
 				JSONDescription: "The process record once the command exits, with its captured output, " +
 					"and nothing streamed.",
 				Examples: []CommandExample{
@@ -340,7 +340,7 @@ type SandboxExecFlags struct {
 	SandboxRefFlags
 	SandboxProcessOptionFlags
 
-	Stdin bool `flag:"stdin" desc:"Send this command's standard input to the sandbox command, closing it at end of input. Output then arrives a line at a time, so a prompt without a newline shows once its line ends."`
+	Stdin bool `flag:"stdin" desc:"Send this command's standard input to the sandbox command, closing it at end of input."`
 }
 
 // SandboxConnectFlags configures 'baseten sandbox connect'.

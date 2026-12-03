@@ -126,6 +126,7 @@ func TestE2ESandbox(t *testing.T) {
 		require.Equal(t, "3\n", mustCLI(t, "sandbox", "exec", "--name", name, "--", "echo $((1+2))"))
 		require.Equal(t, "/tmp\n", mustCLI(t, "sandbox", "exec", "--name", name, "--working-dir", "/tmp", "--", "pwd"))
 		require.Equal(t, "on\n", mustCLI(t, "sandbox", "exec", "--name", name, "--env", "E2E_FLAG=on", "--", "echo $E2E_FLAG"))
+		require.Equal(t, "\xff\xfe\x00\x01", mustCLI(t, "sandbox", "exec", "--name", name, "--", `printf '\377\376\000\001'`))
 
 		// The command's exit code becomes the CLI's.
 		out, errOut, err := cli(t, "sandbox", "exec", "--name", name, "--", "echo out; echo err >&2; exit 7")
