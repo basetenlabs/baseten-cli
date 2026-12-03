@@ -594,7 +594,34 @@ func (c *CommandContext) NewManagementClient() (*client.ManagementClient, error)
 			},
 			persist: transport.Session.CachesCapabilityTokens(),
 		},
+		DriveTokenProvider: &driveTokenProvider{
+			scope: auth.DriveTokenScope{
+				ManagementURL: remote.ManagementURL(),
+				Identity:      transport.Session.CacheIdentity(),
+			},
+			persist: transport.Session.CachesCapabilityTokens(),
+		},
 	})
+}
+
+// NewDriveClient creates the drive client. Drive tokens are minted through the
+// auth store's management client, so API keys and OAuth logins both work, and
+// cached across invocations. The team argument is resolved like
+// [CommandContext.NewSandboxClient]'s, and the resolved ID is also returned,
+// nil when no team was given, for calls through the client's generated API.
+func (c *CommandContext) NewDriveClient(team string) (drives *client.DriveClient, teamID *string, err error) {
+	managementClient, err := c.NewManagementClient()
+	if err != nil {
+		return nil, nil, err
+	}
+	resolvedTeam, err := ResolveTeam(c.Context, managementClient.API(), team)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resolvedTeam != "" {
+		teamID = &resolvedTeam
+	}
+	return managementClient.Drives(), teamID, nil
 }
 
 // NewSandboxClient creates the high-level sandbox client. Sandbox tokens are

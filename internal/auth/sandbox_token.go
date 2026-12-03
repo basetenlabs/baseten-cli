@@ -119,7 +119,8 @@ func (s *Store) loadSandboxTokens() map[string]SandboxToken {
 		return map[string]SandboxToken{}
 	}
 	tokens := map[string]SandboxToken{}
-	if json.Unmarshal(data, &tokens) != nil {
+	// A file holding null decodes to a nil map.
+	if json.Unmarshal(data, &tokens) != nil || tokens == nil {
 		return map[string]SandboxToken{}
 	}
 	return tokens
