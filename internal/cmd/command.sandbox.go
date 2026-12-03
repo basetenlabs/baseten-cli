@@ -34,6 +34,9 @@ func init() {
 }
 
 func commandSandboxList(ctx *CommandContext, flags *cmd.SandboxListFlags) error {
+	if flags.ExternalID != "" && len(flags.Status) > 0 {
+		return cmd.NewErrUsagef("--external-id and --status cannot be combined")
+	}
 	client, teamID, err := ctx.NewSandboxClient(flags.Team)
 	if err != nil {
 		return err
@@ -41,6 +44,9 @@ func commandSandboxList(ctx *CommandContext, flags *cmd.SandboxListFlags) error 
 	params := managementapi.ListSandboxesParams{TeamId: teamID}
 	if flags.Query != "" {
 		params.Q = &flags.Query
+	}
+	if flags.ExternalID != "" {
+		params.ExternalId = &flags.ExternalID
 	}
 	if len(flags.Status) > 0 {
 		statuses := make([]string, 0, len(flags.Status))
@@ -158,12 +164,13 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 		return err
 	}
 	request := managementapi.CreateSandboxRequest{
-		Volumes:   volumes,
-		Name:      sandboxOptionalString(flags.Name),
-		Region:    sandboxOptionalString(flags.Region),
-		Image:     sandboxOptionalString(flags.Image),
-		Envs:      envs,
-		Lifecycle: lifecycle,
+		Volumes:    volumes,
+		Name:       sandboxOptionalString(flags.Name),
+		Region:     sandboxOptionalString(flags.Region),
+		Image:      sandboxOptionalString(flags.Image),
+		ExternalId: sandboxOptionalString(flags.ExternalID),
+		Envs:       envs,
+		Lifecycle:  lifecycle,
 	}
 	if flags.IfNotExists {
 		request.CreateIfNotExists = &flags.IfNotExists
@@ -236,7 +243,7 @@ func commandSandboxUpdate(ctx *CommandContext, flags *cmd.SandboxUpdateFlags) er
 	if err != nil {
 		return err
 	}
-	request := managementapi.UpdateSandboxRequest{Envs: envs, Lifecycle: lifecycle}
+	request := managementapi.UpdateSandboxRequest{Envs: envs, Lifecycle: lifecycle, ExternalId: sandboxOptionalString(flags.ExternalID)}
 	if labels != nil {
 		sandboxLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &sandboxLabels

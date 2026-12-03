@@ -66,13 +66,15 @@ func TestSandboxToken_ClearRemovesKeyringEntry(t *testing.T) {
 func TestSandboxToken_UnreadableCacheIsAMiss(t *testing.T) {
 	keyring.MockInitWithError(errors.New("no keyring"))
 	t.Cleanup(keyring.MockInit)
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "auth.sandbox.json"), []byte("not json"), 0o600))
-	store := auth.NewStore(auth.StoreOptions{Dir: dir})
-	scope := auth.SandboxTokenScope{ManagementURL: "https://api.example.com", Identity: "profile-a"}
-	token, err := store.GetSandboxToken(t.Context(), scope)
-	require.NoError(t, err)
-	require.Nil(t, token)
-	// Nor does failing to cache fail the caller.
-	require.NoError(t, store.SetSandboxToken(t.Context(), scope, auth.SandboxToken{Token: "tok"}))
+	for _, content := range []string{"not json", "null"} {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "auth.sandbox.json"), []byte(content), 0o600))
+		store := auth.NewStore(auth.StoreOptions{Dir: dir})
+		scope := auth.SandboxTokenScope{ManagementURL: "https://api.example.com", Identity: "profile-a"}
+		token, err := store.GetSandboxToken(t.Context(), scope)
+		require.NoError(t, err, content)
+		require.Nil(t, token, content)
+		// Nor does failing to cache fail the caller.
+		require.NoError(t, store.SetSandboxToken(t.Context(), scope, auth.SandboxToken{Token: "tok"}), content)
+	}
 }
