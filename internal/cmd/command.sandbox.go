@@ -214,6 +214,9 @@ func commandSandboxUpdate(ctx *CommandContext, flags *cmd.SandboxUpdateFlags) er
 	if flags.ClearLabels && len(flags.Label) > 0 {
 		return cmd.NewErrUsagef("--label and --clear-labels cannot be combined")
 	}
+	if flags.ClearExpiration && slices.ContainsFunc([]string{"idle-ttl", "max-age", "expires-at"}, ctx.Command.Flags().Changed) {
+		return cmd.NewErrUsagef("--clear-expiration cannot be combined with --idle-ttl, --max-age, or --expires-at")
+	}
 	envs, err := sandboxParseEnvs(flags.SandboxEnvFlags)
 	if err != nil {
 		return err
@@ -229,6 +232,12 @@ func commandSandboxUpdate(ctx *CommandContext, flags *cmd.SandboxUpdateFlags) er
 	lifecycle, err := sandboxLifecycle(flags.SandboxLifecycleFlags)
 	if err != nil {
 		return err
+	}
+	if flags.ClearExpiration {
+		if lifecycle == nil {
+			lifecycle = &managementapi.SandboxLifecycle{}
+		}
+		lifecycle.ExpirationPolicies = &[]managementapi.SandboxExpirationPolicy{}
 	}
 	client, teamID, err := ctx.NewSandboxClient(flags.Team)
 	if err != nil {

@@ -365,7 +365,7 @@ func Test_Sandbox_Update_SendsOnlySetFields(t *testing.T) {
 	h.Require.Equal(map[string]any{"labels": map[string]any{"env": "dev"}},
 		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[0].BodyJSON(t))
 
-	// One lifecycle flag sends only what is set; the server replaces the whole lifecycle.
+	// One lifecycle flag sends only what is set, so the server keeps the rest.
 	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--terminated-retention", "7d"))
 	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"terminated_retention": "168h0m0s"}},
 		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[1].BodyJSON(t))
@@ -373,6 +373,26 @@ func Test_Sandbox_Update_SendsOnlySetFields(t *testing.T) {
 	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--external-id", "job-43"))
 	h.Require.Equal(map[string]any{"external_id": "job-43"},
 		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[2].BodyJSON(t))
+}
+
+func Test_Sandbox_Update_ClearExpiration(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("PATCH", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+
+	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--clear-expiration"))
+	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"expiration_policies": []any{}}},
+		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[0].BodyJSON(t))
+
+	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--clear-expiration", "--terminated-retention", "1h"))
+	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"expiration_policies": []any{}, "terminated_retention": "1h0m0s"}},
+		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[1].BodyJSON(t))
+
+	for _, flag := range []string{"--idle-ttl=1h", "--max-age=1h", "--expires-at=2026-11-01T12:00:00Z", "--idle-ttl=0s", "--max-age=0s"} {
+		h.Require.ErrorContains(h.Execute("sandbox", "update", "--name", "sbx-1", "--clear-expiration", flag), "cannot be combined", flag)
+		h.Require.Equal(int(cmd.ExitUsage), h.ExitCode)
+	}
+	h.Require.Len(sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1"), 2)
 }
 
 func Test_Sandbox_Update_ClearLabels(t *testing.T) {

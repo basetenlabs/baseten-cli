@@ -132,8 +132,9 @@ var commandSandbox = Command{
 				"their fields unchanged. Any --env or --plain-env replaces all of the sandbox's " +
 				"environment variables, and any --label replaces all of its labels, which " +
 				"--clear-labels removes instead. Any of " +
-				"--idle-ttl, --max-age, --expires-at, or --terminated-retention replaces the " +
-				"sandbox's whole lifecycle, so pass every one that should still apply.",
+				"--idle-ttl, --max-age, or --expires-at replaces all of the sandbox's expiration " +
+				"policies, so pass every one that should still apply, and --clear-expiration " +
+				"removes them all. --terminated-retention changes only the retention.",
 			Flags: SandboxUpdateFlags{},
 			Output: &CommandOutput[managementapi.Sandbox]{
 				TextDescription: "One field per line describing the updated sandbox. Empty fields are left out.",
@@ -143,8 +144,12 @@ var commandSandbox = Command{
 						Command:     "baseten sandbox update --name my-sandbox --label env=dev",
 					},
 					{
-						Description: "Replace a sandbox's lifecycle so it is deleted after 30 minutes idle.",
+						Description: "Replace a sandbox's expiration policies so it is deleted after 30 minutes idle.",
 						Command:     "baseten sandbox update --name my-sandbox --idle-ttl 30m",
+					},
+					{
+						Description: "Remove all of a sandbox's expiration policies.",
+						Command:     "baseten sandbox update --name my-sandbox --clear-expiration",
 					},
 				},
 				JQExample: CommandExample{
@@ -320,9 +325,10 @@ type SandboxUpdateFlags struct {
 	SandboxEnvFlags
 	SandboxLifecycleFlags
 
-	Label       []string `flag:"label" desc:"Label as KEY=VALUE, replacing all of the sandbox's labels. Repeatable. Cannot be combined with --clear-labels."`
-	ClearLabels bool     `flag:"clear-labels" desc:"Remove all of the sandbox's labels. Cannot be combined with --label."`
-	ExternalID  string   `flag:"external-id" desc:"Replace the sandbox's external ID, your own ID for it. Up to 64 letters, digits, and hyphens."`
+	Label           []string `flag:"label" desc:"Label as KEY=VALUE, replacing all of the sandbox's labels. Repeatable. Cannot be combined with --clear-labels."`
+	ClearLabels     bool     `flag:"clear-labels" desc:"Remove all of the sandbox's labels. Cannot be combined with --label."`
+	ClearExpiration bool     `flag:"clear-expiration" desc:"Remove all of the sandbox's expiration policies. Cannot be combined with --idle-ttl, --max-age, or --expires-at."`
+	ExternalID      string   `flag:"external-id" desc:"Replace the sandbox's external ID, your own ID for it. Up to 64 letters, digits, and hyphens."`
 }
 
 // SandboxDeleteFlags configures 'baseten sandbox delete'.
