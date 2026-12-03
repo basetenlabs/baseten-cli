@@ -9,7 +9,12 @@ const orgTeamPrereleaseNotice = "PRE-RELEASE: team management commands are not G
 
 const orgTeamUnavailable = "Organizations without team management get not found."
 
-const orgTeamRoleTemporary = "Team roles may be removed once fine-grained access control is available."
+const orgTeamRoleTemporary = "Temporary; may be removed once fine-grained access control is available."
+
+const orgTeamUserReadsDeprecation = "May be deprecated later in favor of another way to look up a team's users."
+
+const orgTeamRoleColumnsTemporary = "The team role fields are temporary and may be removed once fine-grained " +
+	"access control is available."
 
 // commandOrgTeam groups the `baseten org team` subcommands.
 var commandOrgTeam = Command{
@@ -145,7 +150,7 @@ var commandOrgTeamUser = Command{
 	Name:    "user",
 	Summary: "Manage a team's users (PRE-RELEASE)",
 	Description: orgTeamPrereleaseNotice +
-		"List a team's users and give, change or remove their team roles. " + orgTeamRoleTemporary,
+		"List a team's users and give, change or remove their team roles.",
 	Children: []Command{
 		{
 			Name:    "add",
@@ -178,10 +183,10 @@ var commandOrgTeamUser = Command{
 			Summary: "Describe a user's team roles (PRE-RELEASE)",
 			Description: orgTeamPrereleaseNotice +
 				"Describe the team role a user was given and the one that applies to them. Fails " +
-				"when the user has no access to the team. " + orgTeamUnavailable,
+				"when the user has no access to the team. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
 			Flags: OrgTeamUserDescribeFlags{},
 			Output: &CommandOutput[managementapi.TeamUser]{
-				TextDescription: "Field-per-line summary of the user's team roles.",
+				TextDescription: "Field-per-line summary of the user's team roles. " + orgTeamRoleColumnsTemporary,
 				Examples: []CommandExample{
 					{
 						Description: "Describe a user's team roles by email.",
@@ -200,13 +205,13 @@ var commandOrgTeamUser = Command{
 			Description: orgTeamPrereleaseNotice +
 				"List the users with access to a team and their team roles, including users whose " +
 				"access comes only from a directory group or from being an organization admin. " +
-				"Service accounts and invited users aren't listed. " + orgTeamUnavailable,
+				"Service accounts and invited users aren't listed. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
 			Flags: OrgTeamUserListFlags{},
 			Output: &CommandOutput[OrgTeamUserList]{
 				TextDescription: "Table with columns: USER ID, EMAIL, NAME, DIRECT TEAM ROLE (the team " +
 					"role the user was given, or - for none), EFFECTIVE TEAM ROLE (the one that applies, " +
 					"or admin for an organization admin). When none exist, prints \"No team users found.\" " +
-					"to stderr.",
+					"to stderr. " + orgTeamRoleColumnsTemporary,
 				Examples: []CommandExample{
 					{
 						Description: "List a team's users.",
