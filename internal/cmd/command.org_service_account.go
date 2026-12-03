@@ -43,9 +43,10 @@ func commandOrgServiceAccountCreate(ctx *CommandContext, flags *cmd.OrgServiceAc
 	if err != nil {
 		return err
 	}
+	permissions := orgServiceAccountPermissions(flags.Type, flags.OrgServiceAccountPermissionFlags)
 	req := managementapi.CreateServiceAccountRequest{
 		Name:              flags.Name,
-		PresetPermissions: orgServiceAccountPermissions(flags.Type, flags.OrgServiceAccountPermissionFlags),
+		PresetPermissions: &permissions,
 	}
 	if flags.Team != "" {
 		teamID, err := ResolveTeam(ctx, cl.API(), flags.Team)
