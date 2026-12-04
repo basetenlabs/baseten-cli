@@ -522,6 +522,41 @@ func Test_Model_Push_Validation(t *testing.T) {
 		h.Require.Equal(float64(30), dep["deploy_timeout_minutes"])
 		h.Require.Equal("us-west-2", dep["region"])
 	})
+
+	t.Run("deactivated_success", func(t *testing.T) {
+		h := newModelPushHarness(t)
+		dir := h.WriteModelDir(modelPushMinimalConfig)
+		h.Require.NoError(h.Execute("model", "push", "--dir", dir, "--deactivated"))
+		prep := h.API.FindCall("POST", "/v1/prepare_model_upload")
+		h.Require.NotNil(prep)
+		dep := prep.BodyJSON(h.T)["deployment"].(map[string]any)
+		h.Require.Equal(true, dep["deactivated"])
+
+		commit := h.API.FindCall("POST", "/v1/models")
+		h.Require.NotNil(commit)
+		source := commit.BodyJSON(h.T)["source"].(map[string]any)
+		commitDep := source["deployment"].(map[string]any)
+		h.Require.Equal(true, commitDep["deactivated"])
+	})
+
+	for _, tc := range []struct {
+		name string
+		flag []string
+	}{
+		{"deactivated_with_develop", []string{"--develop"}},
+		{"deactivated_with_watch", []string{"--watch"}},
+		{"deactivated_with_environment", []string{"--environment", "staging"}},
+		{"deactivated_with_wait", []string{"--wait"}},
+		{"deactivated_with_tail", []string{"--tail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newModelPushHarness(t)
+			dir := h.WriteModelDir(modelPushMinimalConfig)
+			args := append([]string{"model", "push", "--dir", dir, "--deactivated"}, tc.flag...)
+			err := h.Execute(args...)
+			h.Require.ErrorContains(err, "--deactivated")
+		})
+	}
 }
 
 // deploymentResponse builds a JSON payload matching managementapi.Deployment

@@ -23,8 +23,8 @@ var commandSandbox = Command{
 			Name:    "list",
 			Summary: "List sandboxes (PRE-RELEASE)",
 			Description: sandboxPreRelease +
-				"Lists the team's sandboxes, up to --limit. Filter by free-text --query or repeatable " +
-				"--status.",
+				"Lists the team's sandboxes, up to --limit. Filter by free-text --query, repeatable " +
+				"--status, or --external-id.",
 			Flags: SandboxListFlags{},
 			Output: &CommandOutput[SandboxList]{
 				TextDescription: "Table with columns: NAME, STATUS, REGION, CREATED. " +
@@ -38,6 +38,10 @@ var commandSandbox = Command{
 					{
 						Description: "List only deployed sandboxes.",
 						Command:     "baseten sandbox list --status deployed",
+					},
+					{
+						Description: "List the sandboxes with an external ID.",
+						Command:     "baseten sandbox list --external-id job-42",
 					},
 				},
 				JQExample: CommandExample{
@@ -128,8 +132,9 @@ var commandSandbox = Command{
 				"their fields unchanged. Any --env or --plain-env replaces all of the sandbox's " +
 				"environment variables, and any --label replaces all of its labels, which " +
 				"--clear-labels removes instead. Any of " +
-				"--idle-ttl, --max-age, --expires-at, or --terminated-retention replaces the " +
-				"sandbox's whole lifecycle, so pass every one that should still apply.",
+				"--idle-ttl, --max-age, or --expires-at replaces all of the sandbox's expiration " +
+				"policies, so pass every one that should still apply, and --clear-expiration " +
+				"removes them all. --terminated-retention changes only the retention.",
 			Flags: SandboxUpdateFlags{},
 			Output: &CommandOutput[managementapi.Sandbox]{
 				TextDescription: "One field per line describing the updated sandbox. Empty fields are left out.",
@@ -139,8 +144,12 @@ var commandSandbox = Command{
 						Command:     "baseten sandbox update --name my-sandbox --label env=dev",
 					},
 					{
-						Description: "Replace a sandbox's lifecycle so it is deleted after 30 minutes idle.",
+						Description: "Replace a sandbox's expiration policies so it is deleted after 30 minutes idle.",
 						Command:     "baseten sandbox update --name my-sandbox --idle-ttl 30m",
+					},
+					{
+						Description: "Remove all of a sandbox's expiration policies.",
+						Command:     "baseten sandbox update --name my-sandbox --clear-expiration",
 					},
 				},
 				JQExample: CommandExample{
@@ -261,10 +270,11 @@ type SandboxRefFlags struct {
 type SandboxListFlags struct {
 	CommandFlags
 
-	Team   string   `flag:"team" desc:"Team name or ID to list sandboxes of. Defaults to your only team; required if you belong to more than one. Run 'baseten org team list' to see teams."`
-	Query  string   `flag:"query" desc:"Free-text search over sandbox names and labels."`
-	Status []string `flag:"status" desc:"Only sandboxes with one of these statuses. Repeatable." enum:"archived,archiving,building,deactivated,deactivating,deleting,deployed,deploying,failed,terminated,unarchiving,uploading"`
-	Limit  int      `flag:"limit" desc:"Most sandboxes to list. 0 lists all." default:"1000"`
+	Team       string   `flag:"team" desc:"Team name or ID to list sandboxes of. Defaults to your only team; required if you belong to more than one. Run 'baseten org team list' to see teams."`
+	Query      string   `flag:"query" desc:"Free-text search over sandbox names and labels."`
+	Status     []string `flag:"status" desc:"Only sandboxes with one of these statuses. Repeatable. Cannot be combined with --external-id." enum:"archived,archiving,building,deactivated,deactivating,deleting,deployed,deploying,failed,terminated,unarchiving,uploading"`
+	ExternalID string   `flag:"external-id" desc:"Only sandboxes with this external ID. Cannot be combined with --status."`
+	Limit      int      `flag:"limit" desc:"Most sandboxes to list. 0 lists all." default:"1000"`
 }
 
 // SandboxDescribeFlags configures 'baseten sandbox describe'.
@@ -300,8 +310,9 @@ type SandboxCreateFlags struct {
 	Region                   string   `flag:"region" desc:"Region to create the sandbox in."`
 	Memory                   int      `flag:"memory" desc:"Memory in MB. When --cpu is not set, also determines the CPU allocation."`
 	CPU                      int      `flag:"cpu" desc:"Number of vCPUs, from 1 to 32. Defaults to an allocation derived from memory."`
-	FileSystemMaxMemoryUsage string   `flag:"filesystem-max-memory-usage" desc:"Maximum memory the filesystem can use, as a percentage (80%), a size (2Gi), or Mi (2048). The server defaults to 80% of sandbox memory."`
+	FileSystemMaxMemoryUsage string   `flag:"filesystem-max-memory-usage" desc:"Maximum memory the filesystem can use, as a percentage of memory (80%), a size (2Gi), or Mi (2048). The server defaults to 80% of sandbox memory."`
 	Image                    string   `flag:"image" desc:"Image to create the sandbox from, including its tag, such as my-image:latest."`
+	ExternalID               string   `flag:"external-id" desc:"Your own ID for the sandbox, to find it with 'sandbox list --external-id'. Up to 64 letters, digits, and hyphens."`
 	Label                    []string `flag:"label" desc:"Label as KEY=VALUE. Repeatable."`
 	Volume                   []string `flag:"volume" desc:"Sandbox volume to mount, as NAME:MOUNT_PATH, with :ro appended to mount it read-only, such as data:/data or data:/data:ro. It must be in the sandbox's region and not mounted elsewhere. Repeatable, though at most one is currently supported."`
 }
@@ -314,8 +325,10 @@ type SandboxUpdateFlags struct {
 	SandboxEnvFlags
 	SandboxLifecycleFlags
 
-	Label       []string `flag:"label" desc:"Label as KEY=VALUE, replacing all of the sandbox's labels. Repeatable. Cannot be combined with --clear-labels."`
-	ClearLabels bool     `flag:"clear-labels" desc:"Remove all of the sandbox's labels. Cannot be combined with --label."`
+	Label           []string `flag:"label" desc:"Label as KEY=VALUE, replacing all of the sandbox's labels. Repeatable. Cannot be combined with --clear-labels."`
+	ClearLabels     bool     `flag:"clear-labels" desc:"Remove all of the sandbox's labels. Cannot be combined with --label."`
+	ClearExpiration bool     `flag:"clear-expiration" desc:"Remove all of the sandbox's expiration policies. Cannot be combined with --idle-ttl, --max-age, or --expires-at."`
+	ExternalID      string   `flag:"external-id" desc:"Replace the sandbox's external ID, your own ID for it. Up to 64 letters, digits, and hyphens."`
 }
 
 // SandboxDeleteFlags configures 'baseten sandbox delete'.
