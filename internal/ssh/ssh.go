@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -156,4 +157,28 @@ func loadJWT(d, cacheIdentity string, h hostname) (jwtCache, bool) {
 		return jwtCache{}, false
 	}
 	return c, true
+}
+
+// loadNewestJWT returns the most recently written valid cache entry for h among
+// cacheIdentities.
+func loadNewestJWT(d string, cacheIdentities []string, h hostname) (jwtCache, bool) {
+	var (
+		best    jwtCache
+		bestMod time.Time
+		found   bool
+	)
+	for _, id := range cacheIdentities {
+		info, err := os.Stat(jwtCachePath(d, id, h))
+		if err != nil {
+			continue
+		}
+		c, ok := loadJWT(d, id, h)
+		if !ok {
+			continue
+		}
+		if !found || info.ModTime().After(bestMod) {
+			best, bestMod, found = c, info.ModTime(), true
+		}
+	}
+	return best, found
 }

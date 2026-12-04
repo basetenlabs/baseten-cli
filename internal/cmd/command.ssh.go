@@ -3,6 +3,9 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"charm.land/huh/v2"
 	"github.com/basetenlabs/baseten-cli/cmd"
@@ -45,7 +48,17 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 		profile = ""
 	}
 
-	if err := ssh.WriteConfig(keyPath, profile); err != nil {
+	// Add to, rather than replace, the profiles earlier runs pinned: workload
+	// hostnames do not name a remote, so a user reaching workloads on several
+	// remotes runs setup once per profile and connections try each in turn.
+	profiles, err := ssh.ConfiguredProfiles()
+	if err != nil {
+		return err
+	}
+	if profile != "" && !slices.Contains(profiles, profile) {
+		profiles = append(profiles, profile)
+	}
+	if err := ssh.WriteConfig(keyPath, profiles); err != nil {
 		return err
 	}
 
@@ -56,7 +69,9 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 	}
 
 	if ctx.JSON {
-		ctx.OutputJSON(cmd.SSHSetupResult{KeyPath: keyPath, KeyReused: reused, Profile: profile})
+		ctx.OutputJSON(cmd.SSHSetupResult{
+			KeyPath: keyPath, KeyReused: reused, Profile: profile, Profiles: normalizeJSONSlice(profiles),
+		})
 		return nil
 	}
 	if reused {
@@ -65,8 +80,12 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 		ctx.Logf("Generated SSH keypair: %s\n", keyPath)
 	}
 	ctx.LogLine("SSH config updated.")
-	if profile != "" {
-		ctx.Logf("Connections use profile %q by default.\n", profile)
+	switch len(profiles) {
+	case 0:
+	case 1:
+		ctx.Logf("Connections use profile %q by default.\n", profiles[0])
+	default:
+		ctx.Logf("Connections try profiles %s in order by default.\n", quoteList(profiles))
 	}
 	ctx.LogLine("Connect with:")
 	ctx.Logf("   deployment:    %s\n", inlineCodeStyle.Render("ssh model-<model-id>-<deployment-id>.ssh.baseten.co"))
@@ -76,7 +95,37 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 }
 
 func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
-	ctx.SetDefaultProfile(flags.DefaultProfile)
+	// Try each candidate profile until one signs. A workload lives on one
+	// remote, so the others fail (typically "not found"); only when every
+	// profile fails is the connection refused, with each profile's reason.
+	candidates := sshProfileCandidates(ctx, flags.DefaultProfile)
+	var failures []string
+	var errs []error
+	for i, profile := range candidates {
+		if i > 0 {
+			ctx.authInfo.Reset()
+		}
+		ctx.SetDefaultProfile(profile)
+		err := sshSignOnce(ctx)
+		if err == nil {
+			if ctx.JSON {
+				ctx.OutputJSON(struct{}{})
+			}
+			return nil
+		}
+		errs = append(errs, err)
+		failures = append(failures, fmt.Sprintf("  profile %q: %v", profile, err))
+	}
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	if allSameError(errs) {
+		return fmt.Errorf("%w (tried profiles %s)", errs[0], quoteList(candidates))
+	}
+	return fmt.Errorf("no configured profile could sign for %s:\n%s", ctx.Args[0], strings.Join(failures, "\n"))
+}
+
+func sshSignOnce(ctx *CommandContext) error {
 	cacheIdentity, err := ctx.sshCacheIdentity()
 	if err != nil {
 		return err
@@ -87,22 +136,74 @@ func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
 	}
 	// The signed cert and proxy authorization are written to disk by Sign; we
 	// deliberately do not surface them on stdout.
-	if _, err := ssh.Sign(ctx, cl, cacheIdentity, ctx.Args[0]); err != nil {
-		return err
-	}
-	if ctx.JSON {
-		ctx.OutputJSON(struct{}{})
-	}
-	return nil
+	_, err = ssh.Sign(ctx, cl, cacheIdentity, ctx.Args[0])
+	return err
 }
 
 func commandSSHProxy(ctx *CommandContext, flags *cmd.SSHProxyFlags) error {
-	ctx.SetDefaultProfile(flags.DefaultProfile)
-	cacheIdentity, err := ctx.sshCacheIdentity()
-	if err != nil {
-		return err
+	// The sign step of this connection ran with the same flags and environment,
+	// so it tried the same candidates; Proxy picks up whichever one it signed
+	// with.
+	candidates := sshProfileCandidates(ctx, flags.DefaultProfile)
+	identities := make([]string, 0, len(candidates))
+	var firstErr error
+	for i, profile := range candidates {
+		if i > 0 {
+			ctx.authInfo.Reset()
+		}
+		ctx.SetDefaultProfile(profile)
+		id, err := ctx.sshCacheIdentity()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		identities = append(identities, id)
 	}
-	return ssh.Proxy(ctx, cacheIdentity, ctx.Args[0], ctx.Stdin, ctx.Stdout)
+	if len(identities) == 0 {
+		return firstErr
+	}
+	return ssh.Proxy(ctx, identities, ctx.Args[0], ctx.Stdin, ctx.Stdout)
+}
+
+// sshProfileCandidates returns the default profiles sign and proxy try, in
+// order. When --profile or the environment selects a credential, defaults do
+// not apply and the single candidate is that credential. With no defaults the
+// single candidate is "", resolving the current profile as before.
+func sshProfileCandidates(ctx *CommandContext, defaults []string) []string {
+	if len(defaults) == 0 || auth.DefaultProfileOverridden(ctx.authInfo.profileFlag) {
+		return []string{""}
+	}
+	var out []string
+	for _, p := range defaults {
+		if p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
+}
+
+func quoteList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = strconv.Quote(n)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// allSameError reports whether every error has the same message, as when a
+// failure (a bad hostname, a missing keypair) does not depend on the profile.
+func allSameError(errs []error) bool {
+	for _, err := range errs[1:] {
+		if err.Error() != errs[0].Error() {
+			return false
+		}
+	}
+	return true
 }
 
 // sshCacheIdentity scopes the JWT cache to the credential this invocation

@@ -2,11 +2,16 @@ package cmd_test
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"io"
+	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	internalcmd "github.com/basetenlabs/baseten-cli/internal/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/ssh"
@@ -347,4 +352,230 @@ func Test_SSH_Proxy_RejectsWorkloadIdentity(t *testing.T) {
 
 	h.Require.Error(h.Execute("ssh", "proxy", "model-m1-d1.ssh.baseten.co"))
 	h.Require.Contains(h.Stderr.String(), "workload identity credentials are not supported")
+}
+
+// newSSHProfilesHarness stores two API key profiles on different remotes, as a
+// user with a dev and a prod profile has, and routes both to one mock API. The
+// mock tells them apart by API key: only the profile owning a workload finds it.
+func newSSHProfilesHarness(t *testing.T) (*CommandHarness, *MockManagementAPI) {
+	t.Helper()
+	h := newAuthHarness(t)
+	store := configDirStore(t)
+	h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "dev", "https://app.dev.example.com", "key-dev", true, nil))
+	h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "prod", "https://app.example.com", "key-prod", false, nil))
+	return h, h.MockManagementAPI()
+}
+
+// trainingJobOn makes job-1 exist only for the profile whose API key is key,
+// and records which keys the sign endpoint was called with.
+func trainingJobOn(m *MockManagementAPI, key, proxyAddr string) *[]string {
+	var signedWith []string
+	m.SetRouteFunc("POST", "/v1/training_jobs/search", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		jobs := []any{}
+		if strings.Contains(r.Header.Get("Authorization"), key) {
+			jobs = append(jobs, map[string]any{"id": "job-1", "training_project_id": "p-1"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"training_jobs": jobs})
+	})
+	m.SetRouteFunc("POST", "/v1/training_projects/p-1/jobs/job-1/ssh/sign", func(w http.ResponseWriter, r *http.Request) {
+		signedWith = append(signedWith, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(signResponse("tok-"+key, proxyAddr))
+	})
+	return &signedWith
+}
+
+func Test_SSH_Setup_AddsProfilesAcrossRuns(t *testing.T) {
+	h, _ := newSSHProfilesHarness(t)
+	_, configPath := sshEnv(t)
+
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "dev", "--output", "json"))
+	h.Require.Contains(h.Stdout.String(), `"profiles": [
+    "dev"
+  ]`)
+
+	// A second profile is added after the first rather than replacing it.
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod"))
+	h.Require.Contains(h.Stderr.String(), `Connections try profiles "dev", "prod" in order by default.`)
+	cfg, err := os.ReadFile(configPath)
+	h.Require.NoError(err)
+	h.Require.Contains(string(cfg), "baseten ssh sign --default-profile=dev --default-profile=prod %n")
+	h.Require.Contains(string(cfg), "baseten ssh proxy --default-profile=dev --default-profile=prod %n")
+	h.Require.Equal(1, strings.Count(string(cfg), "# --- baseten-cli-ssh ---"))
+
+	// Re-running for a pinned profile keeps the list and its order.
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "dev"))
+	again, err := os.ReadFile(configPath)
+	h.Require.NoError(err)
+	h.Require.Equal(string(cfg), string(again))
+}
+
+func Test_SSH_Setup_AddsToSingleProfileConfig(t *testing.T) {
+	h, _ := newSSHProfilesHarness(t)
+	_, configPath := sshEnv(t)
+	// A block written before profile lists existed pins one profile with the
+	// same flag, so a user who set up only one profile keeps it.
+	legacy := "# --- baseten-cli-ssh ---\n" +
+		"Match host training-job-*.ssh.baseten.co exec \"baseten ssh sign --default-profile=dev %n\"\n" +
+		"    ProxyCommand baseten ssh proxy --default-profile=dev %n\n" +
+		"# --- end baseten-cli-ssh ---\n"
+	h.Require.NoError(os.WriteFile(configPath, []byte(legacy), 0o644))
+
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod", "--output", "json"))
+	h.Require.Contains(h.Stdout.String(), `"profile": "prod"`)
+	cfg, err := os.ReadFile(configPath)
+	h.Require.NoError(err)
+	h.Require.Contains(string(cfg), "baseten ssh sign --default-profile=dev --default-profile=prod %n")
+}
+
+func Test_SSH_Setup_UnpinnedRunKeepsPinnedProfiles(t *testing.T) {
+	h, _ := newSSHProfilesHarness(t)
+	_, configPath := sshEnv(t)
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "dev"))
+
+	// BASETEN_API_KEY selects no stored profile, so this run pins nothing new.
+	t.Setenv("BASETEN_API_KEY", "ephemeral")
+	h.Require.NoError(h.Execute("ssh", "setup"))
+	cfg, err := os.ReadFile(configPath)
+	h.Require.NoError(err)
+	h.Require.Contains(string(cfg), "baseten ssh sign --default-profile=dev %n")
+}
+
+func Test_SSH_Sign_FallsBackToLaterProfile(t *testing.T) {
+	h, m := newSSHProfilesHarness(t)
+	sshEnv(t)
+	_, _, err := ssh.EnsureKeypair()
+	h.Require.NoError(err)
+	signedWith := trainingJobOn(m, "key-prod", "127.0.0.1:9")
+
+	h.Require.NoError(h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co"))
+	h.Require.Len(*signedWith, 1)
+	h.Require.Contains((*signedWith)[0], "key-prod")
+}
+
+func Test_SSH_Sign_FirstProfileWins(t *testing.T) {
+	h, m := newSSHProfilesHarness(t)
+	sshEnv(t)
+	_, _, err := ssh.EnsureKeypair()
+	h.Require.NoError(err)
+	signedWith := trainingJobOn(m, "key-dev", "127.0.0.1:9")
+
+	h.Require.NoError(h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co"))
+	h.Require.Len(*signedWith, 1)
+	h.Require.Contains((*signedWith)[0], "key-dev")
+}
+
+func Test_SSH_Sign_AllProfilesFailListsEach(t *testing.T) {
+	h, m := newSSHProfilesHarness(t)
+	sshEnv(t)
+	_, _, err := ssh.EnsureKeypair()
+	h.Require.NoError(err)
+	trainingJobOn(m, "key-nobody", "127.0.0.1:9")
+
+	// The same failure on every profile is reported once, naming the profiles.
+	err = h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co")
+	h.Require.ErrorContains(err, `training job "job-1" not found (tried profiles "dev", "prod")`)
+
+	// Differing failures are listed per profile.
+	m.SetRoute("POST", "/v1/training_jobs/search", 200, map[string]any{"training_jobs": []any{
+		map[string]any{"id": "job-1", "training_project_id": "p-1"},
+	}})
+	m.SetRouteFunc("POST", "/v1/training_projects/p-1/jobs/job-1/ssh/sign", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.Header.Get("Authorization"), "key-dev") {
+			w.WriteHeader(http.StatusForbidden)
+		} else {
+			w.WriteHeader(http.StatusConflict)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "nope"})
+	})
+	err = h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co")
+	h.Require.ErrorContains(err, "no configured profile could sign for training-job-job-1-0.ssh.baseten.co")
+	h.Require.ErrorContains(err, `profile "dev": `)
+	h.Require.ErrorContains(err, `profile "prod": `)
+}
+
+func Test_SSH_Sign_ProfileIndependentErrorReportedOnce(t *testing.T) {
+	h, _ := newSSHProfilesHarness(t)
+	sshEnv(t)
+
+	err := h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co")
+	h.Require.ErrorContains(err, "no SSH keypair found")
+	h.Require.Equal(1, strings.Count(err.Error(), "no SSH keypair found"))
+}
+
+func Test_SSH_Sign_ExplicitProfileIgnoresDefaults(t *testing.T) {
+	h, m := newSSHProfilesHarness(t)
+	sshEnv(t)
+	_, _, err := ssh.EnsureKeypair()
+	h.Require.NoError(err)
+	signedWith := trainingJobOn(m, "key-prod", "127.0.0.1:9")
+
+	// --profile selects dev outright, so the pinned prod fallback is not tried.
+	err = h.Execute("ssh", "sign", "--profile", "dev", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co")
+	h.Require.ErrorContains(err, `training job "job-1" not found`)
+	h.Require.NotContains(err.Error(), "no configured profile could sign")
+	h.Require.Empty(*signedWith)
+}
+
+func Test_SSH_Proxy_UsesProfileThatSigned(t *testing.T) {
+	h, m := newSSHProfilesHarness(t)
+	dir, _ := sshEnv(t)
+	_, _, err := ssh.EnsureKeypair()
+	h.Require.NoError(err)
+	t.Setenv("BASETEN_SSH_PROXY_INSECURE", "1")
+
+	// An earlier connection left a cache entry under dev for the same host,
+	// pointing at a dead proxy.
+	trainingJobOn(m, "key-dev", "127.0.0.1:1")
+	h.Require.NoError(h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co"))
+	past := time.Now().Add(-time.Hour)
+	h.Require.NoError(filepath.WalkDir(filepath.Join(dir, ".jwt-cache"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		return os.Chtimes(p, past, past)
+	}))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	h.Require.NoError(err)
+	defer ln.Close()
+	gotJWT := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			gotJWT <- ""
+			return
+		}
+		defer conn.Close()
+		var lp [4]byte
+		if _, err := io.ReadFull(conn, lp[:]); err != nil {
+			gotJWT <- ""
+			return
+		}
+		buf := make([]byte, binary.BigEndian.Uint32(lp[:]))
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			gotJWT <- ""
+			return
+		}
+		_, _ = conn.Write([]byte{0x00})
+		gotJWT <- string(buf)
+	}()
+
+	// The job now resolves under prod; the proxy must use prod's fresh entry,
+	// not dev's stale one.
+	trainingJobOn(m, "key-prod", ln.Addr().String())
+	h.Require.NoError(h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co"))
+	h.Require.NoError(h.Execute("ssh", "proxy", "--default-profile=dev", "--default-profile=prod",
+		"training-job-job-1-0.ssh.baseten.co"))
+	h.Require.Equal("tok-key-prod", <-gotJWT)
 }

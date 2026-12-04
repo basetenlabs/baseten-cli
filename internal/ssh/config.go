@@ -14,15 +14,16 @@ const (
 
 // WriteConfig installs or refreshes the managed block in the SSH config. The
 // generated config invokes `baseten ssh sign|proxy` (assuming baseten is on the
-// PATH). When profile is non-empty it is passed as --default-profile so
-// connections fall back to that profile unless --profile or BASETEN_PROFILE
-// overrides it.
+// PATH). Each of profiles is passed as a repeated --default-profile, in order,
+// so connections try those profiles unless --profile or BASETEN_PROFILE
+// overrides them. Workload hostnames do not name the control plane, so a
+// profile list is what lets one config reach workloads on several remotes.
 //
 // If the managed markers are present the block between them is replaced;
 // otherwise it is appended. Either way, if any Host/Match line outside the
 // managed block already targets *.ssh.baseten.co, the file is left untouched
 // and an error is returned so we never clobber config another tool installed.
-func WriteConfig(keyPath, profile string) error {
+func WriteConfig(keyPath string, profiles []string) error {
 	path, err := configPath()
 	if err != nil {
 		return err
@@ -34,7 +35,7 @@ func WriteConfig(keyPath, profile string) error {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
 
-	block := buildBlock(keyPath, profile)
+	block := buildBlock(keyPath, profiles)
 
 	// Locate any existing managed block so we replace it rather than appending
 	// a duplicate on re-run.
@@ -72,6 +73,45 @@ func WriteConfig(keyPath, profile string) error {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
 	return nil
+}
+
+// ConfiguredProfiles returns the profiles pinned in the managed block of the
+// SSH config, in the order connections try them. It returns none when there is
+// no config, no managed block, or no pinned profile. Blocks written before
+// profile lists existed pin at most one profile and parse the same way.
+func ConfiguredProfiles() ([]string, error) {
+	path, err := configPath()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	existing := string(b)
+	start := strings.Index(existing, markerStart)
+	end := strings.Index(existing, markerEnd)
+	if start == -1 || end == -1 || end < start {
+		return nil, nil
+	}
+	// Every Match entry carries the same list, so the first sign line is enough.
+	for _, line := range strings.Split(existing[start:end], "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "match") || !strings.Contains(line, " ssh sign") {
+			continue
+		}
+		var profiles []string
+		for _, f := range fields {
+			f = strings.Trim(f, `"`)
+			if name, ok := strings.CutPrefix(f, "--default-profile="); ok && SafeProfileName(name) {
+				profiles = append(profiles, name)
+			}
+		}
+		return profiles, nil
+	}
+	return nil, nil
 }
 
 // referencesProxyHosts reports whether any Host or Match directive in text
@@ -124,7 +164,7 @@ func SafeProfileName(name string) bool {
 // buildBlock renders the managed config block. Training and inference share the
 // same proxy mechanics but connect as different users, so each gets its own
 // Match entry; both route through the same sign/proxy subcommands.
-func buildBlock(keyPath, profile string) string {
+func buildBlock(keyPath string, profiles []string) string {
 	// BASETEN_SSH_BINARY_OVERRIDE lets e2e tests point the generated config at a
 	// freshly built binary instead of relying on `baseten` being on PATH. Unset
 	// in normal use, where connections invoke `baseten` resolved from PATH.
@@ -134,7 +174,7 @@ func buildBlock(keyPath, profile string) string {
 	}
 	sign := bin + " ssh sign"
 	proxy := bin + " ssh proxy"
-	if profile != "" {
+	for _, profile := range profiles {
 		// Equals form so a value with a leading '-' is not misread as a flag.
 		sign += " --default-profile=" + profile
 		proxy += " --default-profile=" + profile
