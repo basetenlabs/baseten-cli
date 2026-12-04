@@ -56,6 +56,18 @@ func commandModelPush(ctx *CommandContext, flags *cmd.ModelPushFlags) error {
 	if (flags.WatchHotReload || flags.WatchNoKeepalive) && !flags.Watch {
 		return cmd.NewErrUsagef("--watch-hot-reload and --watch-no-keepalive require --watch")
 	}
+	if flags.Deactivated {
+		switch {
+		case flags.Develop || flags.Watch:
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --develop/--watch")
+		case flags.Environment != "":
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --environment")
+		case flags.Wait:
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --wait")
+		case flags.Tail:
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --tail")
+		}
+	}
 	if flags.InstanceType != "" && flags.PreserveEnvInstanceType {
 		return cmd.NewErrUsagef("--instance-type cannot be combined with --preserve-env-instance-type")
 	}
@@ -216,6 +228,7 @@ func buildModelPushOptions(ctx *CommandContext, flags *cmd.ModelPushFlags) (clie
 		Region:          flags.Region,
 		// --watch implies --develop: both push a development deployment.
 		IsDevelopment:              flags.Develop || flags.Watch,
+		Deactivated:                flags.Deactivated,
 		PreserveEnvInstanceType:    flags.PreserveEnvInstanceType,
 		InstanceTypeID:             flags.InstanceType,
 		CreateEnvironmentIfMissing: flags.CreateEnvironmentIfMissing,
