@@ -1,6 +1,7 @@
 package cmd_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -427,18 +428,18 @@ func Test_Sandbox_Exec_StreamsAndPassesExitCode(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)
 	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
-	result, err := json.Marshal(sandboxTestProcess("9", "completed", 7))
-	h.Require.NoError(err)
-	resultEvent, err := json.Marshal(map[string]string{"type": "result", "data": string(result)})
-	h.Require.NoError(err)
-	m.SetRouteFunc("POST", "/process", func(w http.ResponseWriter, _ *http.Request) {
+	m.SetRoute("POST", "/process", 200, sandboxTestProcess("9", "running", 0))
+	m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, r *http.Request) {
+		h.Require.Equal("application/x-ndjson", r.Header.Get("Accept"))
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		_, _ = io.WriteString(w, `{"type":"stdout","data":"hello "}`+"\n"+
+		_, _ = io.WriteString(w, `{"type":"keepalive"}`+"\n"+
+			`{"type":"stdout","data":"hello "}`+"\n"+
 			`{"type":"stderr","data":"oops\n"}`+"\n"+
-			`{"type":"stdout","data":"world\n"}`+"\n"+string(resultEvent)+"\n")
+			`{"type":"stdout","data":"world\n"}`+"\n")
 	})
+	m.SetRoute("GET", "/process/9", 200, sandboxTestProcess("9", "completed", 7))
 
-	err = h.Execute("sandbox", "exec", "--name", "sbx-1", "--working-dir", "/app", "--env", "A=1", "--timeout", "90s",
+	err := h.Execute("sandbox", "exec", "--name", "sbx-1", "--working-dir", "/app", "--env", "A=1", "--timeout", "90s",
 		"--process-name", "job", "--", "make", "test")
 	h.Require.ErrorContains(err, "code 7")
 	h.Require.Equal(7, h.ExitCode)
@@ -450,6 +451,122 @@ func Test_Sandbox_Exec_StreamsAndPassesExitCode(t *testing.T) {
 	h.Require.Equal("job", body["name"])
 	h.Require.Equal(float64(90), body["timeout"])
 	h.Require.Equal(map[string]any{"A": "1"}, body["env"])
+	h.Require.NotContains(body, "stdin")
+}
+
+func Test_Sandbox_Exec_OutputIsByteExact(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+	m.SetRoute("POST", "/process", 200, sandboxTestProcess("9", "running", 0))
+	stdout := make([]byte, 256)
+	for i := range stdout {
+		stdout[i] = byte(i)
+	}
+	stderr := []byte("caf\xc3")
+	m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		for _, record := range []map[string]string{
+			{"type": "stdout", "data": base64.StdEncoding.EncodeToString(stdout[:200]), "encoding": "base64"},
+			{"type": "stderr", "data": base64.StdEncoding.EncodeToString(stderr), "encoding": "base64"},
+			{"type": "stdout", "data": base64.StdEncoding.EncodeToString(stdout[200:]), "encoding": "base64"},
+		} {
+			h.Require.NoError(json.NewEncoder(w).Encode(record))
+		}
+	})
+	m.SetRoute("GET", "/process/9", 200, sandboxTestProcess("9", "completed", 0))
+
+	h.Require.NoError(h.Execute("sandbox", "exec", "--name", "sbx-1", "--", "cat", "data.bin"))
+	h.Require.Equal(stdout, h.Stdout.Bytes())
+	h.Require.Equal(stderr, h.Stderr.Bytes())
+}
+
+func Test_Sandbox_Exec_ReportsTruncatedAndFailedStreams(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+	m.SetRoute("POST", "/process", 200, sandboxTestProcess("9", "running", 0))
+	m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"stdout","data":"a"}`+"\n"+
+			`{"type":"truncated","data":"Output is incomplete"}`+"\n"+
+			`{"type":"error","data":"log collector stopped"}`+"\n")
+	})
+
+	err := h.Execute("sandbox", "exec", "--name", "sbx-1", "--", "yes")
+	h.Require.ErrorContains(err, "log collector stopped")
+	h.Require.Equal("a", h.Stdout.String())
+	h.Require.Contains(h.Stderr.String(), "[Output is incomplete]")
+	h.Require.Empty(sandboxTestCalls(m, "GET", "/process/9"))
+}
+
+func Test_Sandbox_Exec_FailsWhenOutputIsIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		exitCode int
+		wantErr  string
+	}{
+		{"command succeeded", 0, "output is incomplete"},
+		{"command failed", 4, "code 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			m := newSandboxTestAPI(h)
+			m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+			m.SetRoute("POST", "/process", 200, sandboxTestProcess("9", "running", 0))
+			m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = io.WriteString(w, `{"type":"stdout","data":"a"}`+"\n"+
+					`{"type":"truncated","data":"Output is incomplete"}`+"\n"+
+					`{"type":"stdout","data":"z"}`+"\n")
+			})
+			m.SetRoute("GET", "/process/9", 200, sandboxTestProcess("9", "completed", tc.exitCode))
+
+			err := h.Execute("sandbox", "exec", "--name", "sbx-1", "--", "cat", "data.bin")
+			h.Require.ErrorContains(err, tc.wantErr)
+			h.Require.NotEqual(0, h.ExitCode)
+			h.Require.Equal("az", h.Stdout.String())
+			h.Require.Contains(h.Stderr.String(), "[Output is incomplete]")
+		})
+	}
+}
+
+func Test_Sandbox_Exec_FallsBackToTextLogsOnOlderSandboxes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ndjson func(http.ResponseWriter)
+	}{
+		{"conflict", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"structured history unavailable"}`)
+		}},
+		{"plain text", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, "stdout:ignored\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			m := newSandboxTestAPI(h)
+			m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+			m.SetRoute("POST", "/process", 200, sandboxTestProcess("9", "running", 0))
+			m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept") == "application/x-ndjson" {
+					tc.ndjson(w)
+					return
+				}
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				_, _ = io.WriteString(w, "stdout:hello\nstderr:oops\n")
+			})
+			m.SetRoute("GET", "/process/9", 200, sandboxTestProcess("9", "completed", 0))
+
+			h.Require.NoError(h.Execute("sandbox", "exec", "--name", "sbx-1", "--", "echo", "hello"))
+			h.Require.Equal("hello\n", h.Stdout.String())
+			h.Require.Equal("oops\n", h.Stderr.String())
+			h.Require.Len(sandboxTestCalls(m, "GET", "/process/9/logs/stream"), 2)
+		})
+	}
 }
 
 func Test_Sandbox_Exec_JSONPrintsFinalRecord(t *testing.T) {
@@ -507,9 +624,10 @@ func Test_Sandbox_Exec_StdinStartsWritesAndWaits(t *testing.T) {
 		_, _ = io.WriteString(w, `{"message":"ok"}`)
 	})
 	m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
 		select {
 		case <-stdinClosed:
-			_, _ = io.WriteString(w, "stdout:2 lines\n")
+			_, _ = io.WriteString(w, `{"type":"stdout","data":"2 lines\n"}`+"\n")
 		case <-r.Context().Done():
 		}
 	})
@@ -571,7 +689,8 @@ func Test_Sandbox_Exec_StdinFailureAfterExitIsIgnored(t *testing.T) {
 	// Like head, the process exits without reading all of its input.
 	m.SetRoute("POST", "/process/9/stdin", 409, map[string]any{"error": "process is not running"})
 	m.SetRouteFunc("GET", "/process/9/logs/stream", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "stdout:first\n")
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"stdout","data":"first\n"}`+"\n")
 	})
 	m.SetRoute("GET", "/process/9", 200, sandboxTestProcess("9", "completed", 2))
 	h.Stdin.WriteString("a\n")

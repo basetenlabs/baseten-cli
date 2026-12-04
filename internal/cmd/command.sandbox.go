@@ -1,11 +1,17 @@
 package cmd
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"mime"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -291,33 +297,62 @@ func commandSandboxExec(ctx *CommandContext, flags *cmd.SandboxExecFlags) error 
 	if err != nil {
 		return err
 	}
-	process := instance.Process()
+	if !ctx.JSON || flags.Stdin {
+		return sandboxExecFollowingOutput(ctx, flags, instance, options)
+	}
 
-	// Stdin can only be written once the process exists, and a streamed exec
-	// yields nothing until the process writes, so with stdin the process is
-	// started, then its stdin written while its output is followed, then
-	// waited for: what 'process start' and 'process wait' do.
+	// Exec is never retried, so the generated client loses nothing, and
+	// its record is the API's own.
+	waitForCompletion := true
+	request := sandboxapi.ProcessRequest{
+		Command:           options.Command,
+		WorkingDir:        sandboxOptionalString(options.WorkingDir),
+		Name:              sandboxOptionalString(options.Name),
+		WaitForCompletion: &waitForCompletion,
+	}
+	if len(options.Env) > 0 {
+		request.Env = &options.Env
+	}
+	if options.Timeout > 0 {
+		// Whole seconds, rounded up so a sub-second timeout is not none.
+		seconds := int((options.Timeout + time.Second - 1) / time.Second)
+		request.Timeout = &seconds
+	}
+	finished, err := instance.API().PostProcess(ctx, request)
+	if err != nil {
+		return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
+	}
+	ctx.OutputJSON(finished)
+	if finished.ExitCode != 0 {
+		ctx.SuppressJSONError()
+		return &ErrSubprocess{Err: fmt.Errorf("command exited with code %d", finished.ExitCode), Code: finished.ExitCode}
+	}
+	return nil
+}
+
+func sandboxExecFollowingOutput(ctx *CommandContext, flags *cmd.SandboxExecFlags, instance *sandbox.Sandbox, options sandbox.ProcessExecOptions) error {
+	process := instance.Process()
+	options.Stdin = flags.Stdin
+	started, err := process.Exec(ctx, options)
+	if err != nil {
+		return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
+	}
+	pid := started.PID
+	// Following and waiting end early, with the copy's error, if copying
+	// stdin fails while the process still runs, since it may be waiting for
+	// the rest of its input. A process that exited without reading all of
+	// it fails the copy without being the command's failure.
+	waitCtx, cancelWait := context.WithCancelCause(ctx)
+	defer cancelWait(nil)
+	// The copy's error ended following or waiting, rather than the command
+	// being interrupted.
+	copyFailed := func() error {
+		if waitCtx.Err() != nil && ctx.Err() == nil {
+			return context.Cause(waitCtx)
+		}
+		return nil
+	}
 	if flags.Stdin {
-		options.Stdin = true
-		started, err := process.Exec(ctx, options)
-		if err != nil {
-			return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
-		}
-		pid := started.PID
-		// Following and waiting end early, with the copy's error, if copying
-		// stdin fails while the process still runs, since it may be waiting for
-		// the rest of its input. A process that exited without reading all of
-		// it fails the copy without being the command's failure.
-		waitCtx, cancelWait := context.WithCancelCause(ctx)
-		defer cancelWait(nil)
-		// The copy's error ended following or waiting, rather than the command
-		// being interrupted.
-		copyFailed := func() error {
-			if waitCtx.Err() != nil && ctx.Err() == nil {
-				return context.Cause(waitCtx)
-			}
-			return nil
-		}
 		// Copies stdin in chunks, closing the process's stdin at end of input.
 		go func() {
 			copyErr := func() error {
@@ -344,89 +379,105 @@ func commandSandboxExec(ctx *CommandContext, flags *cmd.SandboxExecFlags) error 
 			}
 			cancelWait(fmt.Errorf("writing stdin to sandbox %s: %w", flags.Name, copyErr))
 		}()
-		if !ctx.JSON {
-			for line, err := range process.StreamLogs(waitCtx, sandbox.ProcessStreamLogsOptions{Identifier: pid}) {
-				if err != nil {
-					if copyErr := copyFailed(); copyErr != nil {
-						return copyErr
-					}
-					return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
-				}
-				if line.TextStream == sandbox.ProcessStreamStderr {
-					ctx.LogLine(line.Text)
-				} else {
-					ctx.OutputLine(line.Text)
-				}
-			}
-		}
-		finished, err := process.Wait(waitCtx, sandbox.ProcessWaitOptions{Identifier: pid, Timeout: -1})
+	}
+	var outputIncomplete bool
+	if !ctx.JSON {
+		incomplete, err := sandboxFollowOutput(ctx, waitCtx, instance, pid)
 		if err != nil {
 			if copyErr := copyFailed(); copyErr != nil {
 				return copyErr
 			}
 			return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
 		}
-		if ctx.JSON {
-			ctx.OutputJSON(sandboxProcessResponseFromInfo(*finished))
-			ctx.SuppressJSONError()
-		}
-		return sandboxProcessExitError(*finished)
+		outputIncomplete = incomplete
 	}
-
+	finished, err := process.Wait(waitCtx, sandbox.ProcessWaitOptions{Identifier: pid, Timeout: -1})
+	if err != nil {
+		if copyErr := copyFailed(); copyErr != nil {
+			return copyErr
+		}
+		return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
+	}
 	if ctx.JSON {
-		// Exec is never retried, so the generated client loses nothing, and
-		// its record is the API's own.
-		waitForCompletion := true
-		request := sandboxapi.ProcessRequest{
-			Command:           options.Command,
-			WorkingDir:        sandboxOptionalString(options.WorkingDir),
-			Name:              sandboxOptionalString(options.Name),
-			WaitForCompletion: &waitForCompletion,
-		}
-		if len(options.Env) > 0 {
-			request.Env = &options.Env
-		}
-		if options.Timeout > 0 {
-			// Whole seconds, rounded up so a sub-second timeout is not none.
-			seconds := int((options.Timeout + time.Second - 1) / time.Second)
-			request.Timeout = &seconds
-		}
-		finished, err := instance.API().PostProcess(ctx, request)
-		if err != nil {
-			return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
-		}
-		ctx.OutputJSON(finished)
-		if finished.ExitCode != 0 {
-			ctx.SuppressJSONError()
-			return &ErrSubprocess{Err: fmt.Errorf("command exited with code %d", finished.ExitCode), Code: finished.ExitCode}
-		}
-		return nil
+		ctx.OutputJSON(sandboxProcessResponseFromInfo(*finished))
+		ctx.SuppressJSONError()
 	}
+	if err := sandboxProcessExitError(*finished); err != nil {
+		return err
+	}
+	if outputIncomplete {
+		return fmt.Errorf("the command in sandbox %s succeeded, but its output is incomplete: the sandbox dropped part of it", flags.Name)
+	}
+	return nil
+}
 
-	var finished *sandbox.ProcessInfo
-	for event, err := range process.ExecStream(ctx, sandbox.ProcessExecStreamOptions{
-		Command:    options.Command,
-		Env:        options.Env,
-		WorkingDir: options.WorkingDir,
-		Name:       options.Name,
-		Timeout:    options.Timeout,
-	}) {
-		if err != nil {
-			return fmt.Errorf("running command in sandbox %s: %w", flags.Name, err)
+func sandboxFollowOutput(ctx *CommandContext, followCtx context.Context, instance *sandbox.Sandbox, pid string) (incomplete bool, err error) {
+	response, err := instance.API().GetProcessLogsStreamRawApplicationXNdjson(followCtx, pid)
+	var apiErr *sandboxapi.ResponseErrorResponse
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
+		return false, sandboxFollowOutputLines(ctx, followCtx, instance.Process(), pid)
+	} else if err != nil {
+		return false, err
+	}
+	if mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type")); mediaType != "application/x-ndjson" {
+		response.Body.Close()
+		return false, sandboxFollowOutputLines(ctx, followCtx, instance.Process(), pid)
+	}
+	defer response.Body.Close()
+	scanner := bufio.NewScanner(response.Body)
+	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
 		}
-		switch {
-		case event.Exit != nil:
-			finished = event.Exit
-		case event.TextStream == sandbox.ProcessStreamStderr:
-			ctx.Log(event.Text)
+		var record struct {
+			Type     string `json:"type"`
+			Data     string `json:"data"`
+			Encoding string `json:"encoding"`
+		}
+		if err := json.Unmarshal(line, &record); err != nil {
+			return incomplete, fmt.Errorf("the output stream sent an unreadable record: %w", err)
+		}
+		data := record.Data
+		switch record.Encoding {
+		case "":
+		case "base64":
+			decoded, err := base64.StdEncoding.DecodeString(record.Data)
+			if err != nil {
+				return incomplete, fmt.Errorf("the output stream sent unreadable %s output: %w", record.Type, err)
+			}
+			data = string(decoded)
 		default:
-			ctx.Output(event.Text)
+			return incomplete, fmt.Errorf("the output stream sent %s output in the unknown encoding %q", record.Type, record.Encoding)
+		}
+		switch record.Type {
+		case "stdout":
+			ctx.Output(data)
+		case "stderr":
+			ctx.Log(data)
+		case "truncated":
+			incomplete = true
+			ctx.Logf("\n[%s]\n", data)
+		case "error":
+			return incomplete, fmt.Errorf("output stream failed: %s", data)
 		}
 	}
-	if finished == nil {
-		return fmt.Errorf("running command in sandbox %s: the output ended without the process's exit", flags.Name)
+	return incomplete, scanner.Err()
+}
+
+func sandboxFollowOutputLines(ctx *CommandContext, followCtx context.Context, process *sandbox.ProcessService, pid string) error {
+	for line, err := range process.StreamLogs(followCtx, sandbox.ProcessStreamLogsOptions{Identifier: pid}) {
+		if err != nil {
+			return err
+		}
+		if line.TextStream == sandbox.ProcessStreamStderr {
+			ctx.LogLine(line.Text)
+		} else {
+			ctx.OutputLine(line.Text)
+		}
 	}
-	return sandboxProcessExitError(*finished)
+	return nil
 }
 
 func commandSandboxConnect(ctx *CommandContext, flags *cmd.SandboxConnectFlags) error {
