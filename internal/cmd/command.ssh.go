@@ -107,6 +107,9 @@ func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
 		}
 		ctx.SetDefaultProfile(profile)
 		err := sshSignOnce(ctx)
+		if err == nil && len(candidates) > 1 {
+			err = ssh.SaveProfileChoice(candidates, ctx.Args[0], profile)
+		}
 		if err == nil {
 			if ctx.JSON {
 				ctx.OutputJSON(struct{}{})
@@ -142,29 +145,21 @@ func sshSignOnce(ctx *CommandContext) error {
 
 func commandSSHProxy(ctx *CommandContext, flags *cmd.SSHProxyFlags) error {
 	// The sign step of this connection ran with the same flags and environment,
-	// so it tried the same candidates; Proxy picks up whichever one it signed
-	// with.
+	// so it had the same candidates; with several, it recorded which one signed.
 	candidates := sshProfileCandidates(ctx, flags.DefaultProfile)
-	identities := make([]string, 0, len(candidates))
-	var firstErr error
-	for i, profile := range candidates {
-		if i > 0 {
-			ctx.authInfo.Reset()
+	profile := candidates[0]
+	if len(candidates) > 1 {
+		var ok bool
+		if profile, ok = ssh.LoadProfileChoice(candidates, ctx.Args[0]); !ok {
+			return fmt.Errorf("no cached SSH credential for %s; the signing step did not run", ctx.Args[0])
 		}
-		ctx.SetDefaultProfile(profile)
-		id, err := ctx.sshCacheIdentity()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		identities = append(identities, id)
 	}
-	if len(identities) == 0 {
-		return firstErr
+	ctx.SetDefaultProfile(profile)
+	cacheIdentity, err := ctx.sshCacheIdentity()
+	if err != nil {
+		return err
 	}
-	return ssh.Proxy(ctx, identities, ctx.Args[0], ctx.Stdin, ctx.Stdout)
+	return ssh.Proxy(ctx, cacheIdentity, ctx.Args[0], ctx.Stdin, ctx.Stdout)
 }
 
 // sshProfileCandidates returns the default profiles sign and proxy try, in

@@ -111,14 +111,11 @@ func resolveTrainingProject(ctx context.Context, mgmt *client.ManagementClient, 
 }
 
 // Proxy connects to the SSH proxy for the workload named by hostname using the
-// JWT cached by Sign, then relays between in and out until either side closes.
-// cacheIdentities are the credentials Sign may have used, one per candidate
-// profile; the most recently written cache entry among them wins, since that is
-// the one the sign step of this connection just wrote.
+// JWT cached by Sign under cacheIdentity, then relays between in and out until
+// either side closes.
 func Proxy(
 	ctx context.Context,
-	cacheIdentities []string,
-	hostname string,
+	cacheIdentity, hostname string,
 	in io.Reader,
 	out io.Writer,
 ) error {
@@ -130,7 +127,7 @@ func Proxy(
 	if err != nil {
 		return err
 	}
-	cache, ok := loadNewestJWT(d, cacheIdentities, h)
+	cache, ok := loadJWT(d, cacheIdentity, h)
 	if !ok {
 		return fmt.Errorf("no cached SSH credential for %s; the signing step did not run", hostname)
 	}

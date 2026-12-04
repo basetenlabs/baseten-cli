@@ -4,14 +4,12 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	internalcmd "github.com/basetenlabs/baseten-cli/internal/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/ssh"
@@ -525,57 +523,93 @@ func Test_SSH_Sign_ExplicitProfileIgnoresDefaults(t *testing.T) {
 	h.Require.Empty(*signedWith)
 }
 
-func Test_SSH_Proxy_UsesProfileThatSigned(t *testing.T) {
-	h, m := newSSHProfilesHarness(t)
-	dir, _ := sshEnv(t)
-	_, _, err := ssh.EnsureKeypair()
-	h.Require.NoError(err)
-	t.Setenv("BASETEN_SSH_PROXY_INSECURE", "1")
-
-	// An earlier connection left a cache entry under dev for the same host,
-	// pointing at a dead proxy.
-	trainingJobOn(m, "key-dev", "127.0.0.1:1")
-	h.Require.NoError(h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
-		"training-job-job-1-0.ssh.baseten.co"))
-	past := time.Now().Add(-time.Hour)
-	h.Require.NoError(filepath.WalkDir(filepath.Join(dir, ".jwt-cache"), func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		return os.Chtimes(p, past, past)
-	}))
-
+// acceptOneProxyConn listens like the SSH proxy for one connection and sends
+// the JWT it was authorized with.
+func acceptOneProxyConn(t *testing.T) (addr string, gotJWT <-chan string) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	h.Require.NoError(err)
-	defer ln.Close()
-	gotJWT := make(chan string, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	ch := make(chan string, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
-			gotJWT <- ""
+			ch <- ""
 			return
 		}
 		defer conn.Close()
 		var lp [4]byte
 		if _, err := io.ReadFull(conn, lp[:]); err != nil {
-			gotJWT <- ""
+			ch <- ""
 			return
 		}
 		buf := make([]byte, binary.BigEndian.Uint32(lp[:]))
 		if _, err := io.ReadFull(conn, buf); err != nil {
-			gotJWT <- ""
+			ch <- ""
 			return
 		}
 		_, _ = conn.Write([]byte{0x00})
-		gotJWT <- string(buf)
+		ch <- string(buf)
 	}()
+	return ln.Addr().String(), ch
+}
 
-	// The job now resolves under prod; the proxy must use prod's fresh entry,
-	// not dev's stale one.
-	trainingJobOn(m, "key-prod", ln.Addr().String())
-	h.Require.NoError(h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
-		"training-job-job-1-0.ssh.baseten.co"))
-	h.Require.NoError(h.Execute("ssh", "proxy", "--default-profile=dev", "--default-profile=prod",
-		"training-job-job-1-0.ssh.baseten.co"))
+func Test_SSH_Proxy_UsesProfileThatSigned(t *testing.T) {
+	h, m := newSSHProfilesHarness(t)
+	sshEnv(t)
+	_, _, err := ssh.EnsureKeypair()
+	h.Require.NoError(err)
+	t.Setenv("BASETEN_SSH_PROXY_INSECURE", "1")
+	pinned := []string{"--default-profile=dev", "--default-profile=prod"}
+	host := "training-job-job-1-0.ssh.baseten.co"
+
+	// An earlier connection left a cache entry under dev for the same host,
+	// pointing at a dead proxy.
+	trainingJobOn(m, "key-dev", "127.0.0.1:1")
+	h.Require.NoError(h.Execute(append([]string{"ssh", "sign", host}, pinned...)...))
+
+	// The job now resolves under prod; the proxy must use prod's entry, not
+	// dev's stale one.
+	addr, gotJWT := acceptOneProxyConn(t)
+	trainingJobOn(m, "key-prod", addr)
+	h.Require.NoError(h.Execute(append([]string{"ssh", "sign", host}, pinned...)...))
+	h.Require.NoError(h.Execute(append([]string{"ssh", "proxy", host}, pinned...)...))
 	h.Require.Equal("tok-key-prod", <-gotJWT)
+}
+
+func Test_SSH_Proxy_IgnoresOverridingConnection(t *testing.T) {
+	h, m := newSSHProfilesHarness(t)
+	sshEnv(t)
+	_, _, err := ssh.EnsureKeypair()
+	h.Require.NoError(err)
+	t.Setenv("BASETEN_SSH_PROXY_INSECURE", "1")
+	pinned := []string{"--default-profile=dev", "--default-profile=prod"}
+	host := "training-job-job-1-0.ssh.baseten.co"
+
+	// The same job id exists on both remotes, each behind its own proxy.
+	devAddr, gotJWT := acceptOneProxyConn(t)
+	m.SetRoute("POST", "/v1/training_jobs/search", 200, map[string]any{"training_jobs": []any{
+		map[string]any{"id": "job-1", "training_project_id": "p-1"},
+	}})
+	m.SetRouteFunc("POST", "/v1/training_projects/p-1/jobs/job-1/ssh/sign", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.Header.Get("Authorization"), "key-dev") {
+			_ = json.NewEncoder(w).Encode(signResponse("tok-key-dev", devAddr))
+		} else {
+			_ = json.NewEncoder(w).Encode(signResponse("tok-key-prod", "127.0.0.1:1"))
+		}
+	})
+
+	// Connection A signs with the pins and gets dev. Before A's proxy step,
+	// connection B signs the same host with BASETEN_PROFILE overriding to prod.
+	h.Require.NoError(h.Execute(append([]string{"ssh", "sign", host}, pinned...)...))
+	t.Setenv("BASETEN_PROFILE", "prod")
+	h.Require.NoError(h.Execute(append([]string{"ssh", "sign", host}, pinned...)...))
+
+	// A's proxy must still use dev, the profile A signed with.
+	t.Setenv("BASETEN_PROFILE", "")
+	h.Require.NoError(h.Execute(append([]string{"ssh", "proxy", host}, pinned...)...))
+	h.Require.Equal("tok-key-dev", <-gotJWT)
 }
