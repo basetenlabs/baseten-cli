@@ -22,14 +22,17 @@ var commandSSH = Command{
 				"    ssh model-<model-id>-<deployment-id>.ssh.baseten.co\n" +
 				"    ssh training-job-<job-id>-<node>.ssh.baseten.co\n\n" +
 				"The connection is authenticated with the profile selected at setup time " +
-				"(--profile or the current profile). Re-run to refresh the keypair and config " +
-				"block. Setup fails if ~/.ssh/config already configures these hosts outside the " +
+				"(--profile or the current profile). Run setup once per profile to reach workloads " +
+				"on several remotes: each run adds its profile to the ones already configured, and " +
+				"connections try them in that order until one finds the workload. Re-run to refresh " +
+				"the keypair and config block. Setup fails if ~/.ssh/config already configures these hosts outside the " +
 				"managed block (for example from 'truss ssh setup').",
 			Flags: SSHSetupFlags{},
 			Output: &CommandOutput[SSHSetupResult]{
-				TextDescription: "Prints the keypair path and pinned profile to stderr; no stdout output.",
+				TextDescription: "Prints the keypair path and pinned profiles to stderr; no stdout output.",
 				JSONDescription: "On success, stdout is a JSON object with the keypair path, whether an " +
-					"existing key was reused, and the pinned profile.",
+					"existing key was reused, the profile this run pinned, and every pinned profile " +
+					"in the order connections try them.",
 				Examples: []CommandExample{
 					{
 						Description: "Configure SSH access using the current profile.",
@@ -38,6 +41,10 @@ var commandSSH = Command{
 					{
 						Description: "Configure SSH access pinned to a specific profile.",
 						Command:     "baseten ssh setup --profile prod",
+					},
+					{
+						Description: "Add a second profile; connections try prod, then staging.",
+						Command:     "baseten ssh setup --profile staging",
 					},
 				},
 				JQExample: CommandExample{
@@ -102,7 +109,7 @@ type SSHSetupFlags struct {
 type SSHSignFlags struct {
 	CommandFlags
 
-	DefaultProfile string `flag:"default-profile" desc:"Profile to use when none is selected via --profile or BASETEN_PROFILE. Baked into the SSH config by setup."`
+	DefaultProfile []string `flag:"default-profile" desc:"Profile to use when none is selected via --profile or BASETEN_PROFILE. Repeatable: profiles are tried in order until one finds the workload. Baked into the SSH config by setup."`
 }
 
 // SSHProxyFlags configures `baseten ssh proxy`. The workload hostname is a
@@ -110,7 +117,7 @@ type SSHSignFlags struct {
 type SSHProxyFlags struct {
 	CommandFlags
 
-	DefaultProfile string `flag:"default-profile" desc:"Profile to use when none is selected via --profile or BASETEN_PROFILE. Baked into the SSH config by setup."`
+	DefaultProfile []string `flag:"default-profile" desc:"Profile to use when none is selected via --profile or BASETEN_PROFILE. Repeatable: profiles are tried in order until one finds the workload. Baked into the SSH config by setup."`
 }
 
 // SSHSetupResult is the JSON output of `baseten ssh setup`.
@@ -118,4 +125,7 @@ type SSHSetupResult struct {
 	KeyPath   string `json:"key_path"`
 	KeyReused bool   `json:"key_reused"`
 	Profile   string `json:"profile,omitempty"`
+	// Profiles lists every pinned profile, including ones pinned by earlier
+	// runs, in the order connections try them.
+	Profiles []string `json:"profiles"`
 }

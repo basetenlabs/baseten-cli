@@ -20,7 +20,7 @@ func configPathEnv(t *testing.T) string {
 
 func TestWriteConfig_FreshAppendBakesProfile(t *testing.T) {
 	path := configPathEnv(t)
-	require.NoError(t, WriteConfig("/keys/id_ed25519", "prod"))
+	require.NoError(t, WriteConfig("/keys/id_ed25519", []string{"prod"}))
 
 	content := readFile(t, path)
 	require.Contains(t, content, markerStart)
@@ -36,7 +36,7 @@ func TestWriteConfig_FreshAppendBakesProfile(t *testing.T) {
 
 func TestWriteConfig_NoProfileOmitsDefaultProfile(t *testing.T) {
 	path := configPathEnv(t)
-	require.NoError(t, WriteConfig("/keys/id_ed25519", ""))
+	require.NoError(t, WriteConfig("/keys/id_ed25519", nil))
 
 	content := readFile(t, path)
 	require.NotContains(t, content, "--default-profile")
@@ -45,9 +45,9 @@ func TestWriteConfig_NoProfileOmitsDefaultProfile(t *testing.T) {
 
 func TestWriteConfig_IdempotentReplaceInPlace(t *testing.T) {
 	path := configPathEnv(t)
-	require.NoError(t, WriteConfig("/keys/id_ed25519", "prod"))
+	require.NoError(t, WriteConfig("/keys/id_ed25519", []string{"prod"}))
 	first := readFile(t, path)
-	require.NoError(t, WriteConfig("/keys/id_ed25519", "prod"))
+	require.NoError(t, WriteConfig("/keys/id_ed25519", []string{"prod"}))
 	second := readFile(t, path)
 
 	require.Equal(t, first, second)
@@ -55,10 +55,51 @@ func TestWriteConfig_IdempotentReplaceInPlace(t *testing.T) {
 	require.Equal(t, 1, strings.Count(second, markerEnd))
 }
 
+func TestWriteConfig_ProfileListRoundTrips(t *testing.T) {
+	path := configPathEnv(t)
+	require.NoError(t, WriteConfig("/keys/id_ed25519", []string{"dev", "prod"}))
+
+	content := readFile(t, path)
+	require.Contains(t, content, "baseten ssh sign --default-profile=dev --default-profile=prod %n")
+	require.Contains(t, content, "baseten ssh proxy --default-profile=dev --default-profile=prod %n")
+	got, err := ConfiguredProfiles()
+	require.NoError(t, err)
+	require.Equal(t, []string{"dev", "prod"}, got)
+}
+
+func TestConfiguredProfiles(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    []string
+	}{
+		{"no managed block", "Host example\n", nil},
+		{"unpinned", markerStart + "\nMatch host training-job-*.ssh.baseten.co exec \"baseten ssh sign %n\"\n" + markerEnd + "\n", nil},
+		{"single legacy pin", markerStart + "\nMatch host training-job-*.ssh.baseten.co exec \"baseten ssh sign --default-profile=dev %n\"\n" + markerEnd + "\n", []string{"dev"}},
+		{"pins outside block ignored", "# baseten ssh sign --default-profile=x\n", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := configPathEnv(t)
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o644))
+			got, err := ConfiguredProfiles()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestConfiguredProfiles_NoConfig(t *testing.T) {
+	configPathEnv(t)
+	got, err := ConfiguredProfiles()
+	require.NoError(t, err)
+	require.Empty(t, got)
+}
+
 func TestWriteConfig_PreservesSurroundingContent(t *testing.T) {
 	path := configPathEnv(t)
 	require.NoError(t, os.WriteFile(path, []byte("Host example\n  HostName example.com\n"), 0o644))
-	require.NoError(t, WriteConfig("/keys/id_ed25519", ""))
+	require.NoError(t, WriteConfig("/keys/id_ed25519", nil))
 
 	content := readFile(t, path)
 	require.Contains(t, content, "Host example")
@@ -71,7 +112,7 @@ func TestWriteConfig_RefusesForeignProxyHosts(t *testing.T) {
 	foreign := "Match host model-foo.ssh.baseten.co\n    ProxyCommand truss ssh proxy\n"
 	require.NoError(t, os.WriteFile(path, []byte(foreign), 0o644))
 
-	err := WriteConfig("/keys/id_ed25519", "")
+	err := WriteConfig("/keys/id_ed25519", nil)
 	require.ErrorContains(t, err, "outside the managed block")
 	// The file must be left untouched.
 	require.Equal(t, foreign, readFile(t, path))

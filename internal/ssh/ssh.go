@@ -9,6 +9,8 @@ package ssh
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -156,4 +158,56 @@ func loadJWT(d, cacheIdentity string, h hostname) (jwtCache, bool) {
 		return jwtCache{}, false
 	}
 	return c, true
+}
+
+// profileChoicePath locates the record of which pinned profile signed for
+// hostname. It is keyed by the ordered candidate list as well as the hostname,
+// so a connection that overrides the pins (and so has a different list) never
+// reads or overwrites the choice made for one that uses them.
+func profileChoicePath(d string, candidates []string, hostname string) string {
+	sum := sha256.Sum256([]byte(strings.Join(candidates, "\x00") + "\x00" + hostname))
+	return filepath.Join(d, ".jwt-cache", "profile-choice", hex.EncodeToString(sum[:])+".json")
+}
+
+// SaveProfileChoice records that profile signed for hostname out of the pinned
+// candidates, for the proxy step of the same connection to read.
+func SaveProfileChoice(candidates []string, hostname, profile string) error {
+	d, err := dir()
+	if err != nil {
+		return err
+	}
+	path := profileChoicePath(d, candidates, hostname)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating profile choice directory: %w", err)
+	}
+	b, err := json.Marshal(struct {
+		Profile string `json:"profile"`
+	}{profile})
+	if err != nil {
+		return fmt.Errorf("encoding profile choice: %w", err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return fmt.Errorf("writing profile choice: %w", err)
+	}
+	return nil
+}
+
+// LoadProfileChoice returns the profile SaveProfileChoice recorded for
+// hostname out of candidates.
+func LoadProfileChoice(candidates []string, hostname string) (string, bool) {
+	d, err := dir()
+	if err != nil {
+		return "", false
+	}
+	b, err := os.ReadFile(profileChoicePath(d, candidates, hostname))
+	if err != nil {
+		return "", false
+	}
+	var c struct {
+		Profile string `json:"profile"`
+	}
+	if err := json.Unmarshal(b, &c); err != nil || c.Profile == "" {
+		return "", false
+	}
+	return c.Profile, true
 }
