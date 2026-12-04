@@ -61,6 +61,39 @@ func TestNewRouteAcceptsMirroredOutputLimit(t *testing.T) {
 	require.ErrorContains(t, err, "no usable context and output limits")
 }
 
+func TestNewRouteAutoCompactTokenLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		metadata string
+		want     int
+	}{
+		{"missing", "", 0},
+		{"null", `, "auto_compact_token_limit": null`, 0},
+		{"positive", `, "auto_compact_token_limit": 64000`, 64000},
+		{"zero", `, "auto_compact_token_limit": 0`, 0},
+		{"negative", `, "auto_compact_token_limit": -1`, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var api managementapi.GridRoute
+			require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{
+				"name": "acme/primary",
+				"metadata": {
+					"context_window": 128000,
+					"max_output_tokens": 4096,
+					"input_modalities": ["text"],
+					"tools": true,
+					"api_formats": ["responses"]%s
+				}
+			}`, tc.metadata)), &api))
+			route, err := NewRoute(api, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, route.AutoCompactTokenLimit)
+			require.Equal(t, 128000, route.ContextWindow)
+			require.Equal(t, 4096, route.OutputLimit)
+		})
+	}
+}
+
 func TestNewRouteMarksIntelligentRoutes(t *testing.T) {
 	tools, ctx, out := true, 128000, 4096
 	metadata := &managementapi.GridRouteMetadata{ContextWindow: &ctx, MaxOutputTokens: &out, InputModalities: []string{"text"}, Tools: &tools, ApiFormats: chatCompletionsFormats}
