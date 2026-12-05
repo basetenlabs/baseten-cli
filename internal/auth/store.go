@@ -20,6 +20,8 @@ const authFileName = "auth.json"
 // keyed by profile name.
 const keyringServiceName = "baseten-profile"
 
+const legacyOAuthClientID = "baseten-cli"
+
 // AuthType identifies how a credential was obtained.
 type AuthType string
 
@@ -36,6 +38,7 @@ type OAuthCredential struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	Expiry       time.Time `json:"expiry,omitempty"`
+	ClientID     string    `json:"client_id,omitempty"`
 }
 
 // Profile is a single named, self-contained credential: a remote URL plus the
