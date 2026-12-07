@@ -195,8 +195,16 @@ func desktopOpenCodeBinaries() []string {
 func (openCodeHarness) HasBackgroundRole() bool { return true }
 
 func (openCodeHarness) BackgroundRoute(s Selection) RouteName {
-	// An intelligent route sends side requests to its own background target (SEG classifies them).
+	// Unset, OpenCode titles with the primary model; on an intelligent route SEG sends those side requests to its background target.
 	return cmp.Or(s.Background, s.Primary)
+}
+
+// openCodeBackgroundSetting leaves the title model to OpenCode unless a background route was chosen.
+func openCodeBackgroundSetting(path []string, s Selection) setting {
+	if s.Background == "" {
+		return setting{Path: path}
+	}
+	return desired(path, providerID+"/"+string(s.Background))
 }
 
 // Routes returns every route, since OpenCode picks each route's API by its target.
@@ -400,7 +408,7 @@ func openCodeV1Settings(routes []Route, s Selection, endpoint, bearer string) []
 	}
 	return []setting{
 		desired([]string{"model"}, providerID+"/"+string(s.Primary)),
-		desired(openCodeV1BackgroundPath, providerID+"/"+string(openCodeHarness{}.BackgroundRoute(s))),
+		openCodeBackgroundSetting(openCodeV1BackgroundPath, s),
 		desired(openCodeV1ProviderPath, map[string]any{
 			"npm":  "@ai-sdk/openai-compatible",
 			"name": "Baseten",
@@ -443,7 +451,7 @@ func openCodeV2Settings(routes []Route, s Selection, endpoint, bearer string) []
 	}
 	return []setting{
 		desired([]string{"model"}, providerID+"/"+string(s.Primary)),
-		desired(openCodeV2BackgroundPath, providerID+"/"+string(openCodeHarness{}.BackgroundRoute(s))),
+		openCodeBackgroundSetting(openCodeV2BackgroundPath, s),
 		desired(openCodeV2ProviderPath, map[string]any{
 			"name":     "Baseten",
 			"package":  openCodeV2Packages["@ai-sdk/openai-compatible"],

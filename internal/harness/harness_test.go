@@ -683,15 +683,22 @@ func TestBackgroundRouteDefaultsToPrimaryRoute(t *testing.T) {
 			require.Contains(t, d["availableModels"], want)
 			requireOnlyRouteNames(t, path)
 		})
-		t.Run(OpenCode+"/"+want, func(t *testing.T) {
-			path := settingsPath(t, openCodeHarness{})
-			setup(t, openCodeHarness{}, path, testRoutes(), Selection{Background: background})
-			d := load(t, path)
-			require.Equal(t, providerID+"/"+want, d["small_model"])
-			require.True(t, get(d, []string{"provider", providerID, "models", want}).Exists)
-			requireOnlyRouteNames(t, path)
-		})
 	}
+}
+
+func TestOpenCodeBackgroundRouteIsWrittenOnlyWhenChosen(t *testing.T) {
+	t.Run("chosen", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		setup(t, openCodeHarness{}, path, testRoutes(), Selection{Background: "acme/background"})
+		require.Equal(t, providerID+"/acme/background", load(t, path)["small_model"])
+	})
+	t.Run("unset removes the old Model API default", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		save(t, path, map[string]any{"small_model": providerID + "/deepseek-ai/DeepSeek-V4.1-Flash"})
+		setup(t, openCodeHarness{}, path, testRoutes(), Selection{})
+		require.NotContains(t, load(t, path), "small_model")
+		requireOnlyRouteNames(t, path)
+	})
 }
 
 // requireOnlyRouteNames fails if the settings file names the Model API slug that
@@ -1085,7 +1092,7 @@ func TestOpenCodeV2Settings(t *testing.T) {
 	d := load(t, path)
 
 	require.Equal(t, providerID+"/acme/primary", d["model"])
-	require.Equal(t, providerID+"/acme/primary", get(d, openCodeV2BackgroundPath).Data)
+	require.False(t, get(d, openCodeV2BackgroundPath).Exists)
 	for _, key := range openCodeV2SubagentPaths {
 		require.Equal(t, providerID+"/acme/subagent", get(d, key).Data)
 	}
@@ -1141,10 +1148,10 @@ func TestOpenCodeV2Settings(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StateConfigured, status.State)
 	require.Equal(t, RouteName("acme/primary"), status.DefaultRoute)
-	require.Equal(t, RouteName("acme/primary"), status.BackgroundRoute)
+	require.Empty(t, status.BackgroundRoute)
 	require.Len(t, status.Routes, 5)
 	require.Contains(t, status.Managed, "providers."+providerID)
-	require.Contains(t, status.Managed, "agents.title.model")
+	require.NotContains(t, status.Managed, "agents.title.model")
 
 	// A refresh is a no-op, and stays V2.
 	for _, p := range setup(t, openCodeHarness{}, path, routes, Selection{Subagent: "acme/subagent"}) {
