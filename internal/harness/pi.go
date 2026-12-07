@@ -108,7 +108,7 @@ func (piHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*P
 	settings, err := prepareSettings(piSettingsPath(path), nil, func(map[string]any) ([]setting, error) {
 		return []setting{
 			desired([]string{"defaultProvider"}, providerID),
-			desired([]string{"defaultModel"}, s.Primary),
+			desired([]string{"defaultModel"}, string(s.Primary)),
 		}, nil
 	})
 	if err != nil {
@@ -171,7 +171,7 @@ func piServedModelSource(intelligentRoutes map[string]string) []byte {
 func piModel(r Route, baseURL string) map[string]any {
 	levels := piThinkingLevels(r.ReasoningLevels)
 	model := map[string]any{
-		"id":            r.Name,
+		"id":            string(r.Name),
 		"name":          r.DisplayName,
 		"contextWindow": r.ContextWindow,
 		"maxTokens":     r.OutputLimit,

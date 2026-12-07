@@ -614,17 +614,17 @@ func Test_Grid_Setup_OpenCodeFormatFollowsTheFile(t *testing.T) {
 	h.Require.Contains(settings["providers"], "baseten-harness")
 	h.Require.NotContains(settings, "provider")
 	h.Require.NotContains(settings, "small_model")
-	h.Require.Equal("baseten-harness/acme/primary", settings["agents"].(map[string]any)["title"].(map[string]any)["model"])
+	h.Require.NotContains(settings, "agents", "no title model without a chosen background route")
 
 	h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--output", "json"))
 	var statuses public.GridStatusList
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &statuses))
 	h.Require.Equal("configured", statuses.Items[0].State)
 	h.Require.Equal("acme/primary", statuses.Items[0].DefaultRoute)
-	h.Require.Equal(harness.RouteName("acme/primary"), statuses.Items[0].BackgroundRoute)
+	h.Require.Empty(statuses.Items[0].BackgroundRoute)
 	h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--verbose"))
 	h.Require.Contains(h.Stderr.String(), "providers.baseten-harness")
-	h.Require.Contains(h.Stderr.String(), "agents.title.model")
+	h.Require.NotContains(h.Stderr.String(), "agents.title.model")
 	h.Require.NotContains(h.Stderr.String(), " provider.baseten-harness")
 
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--config-dir", dir, "--yes"))
@@ -3926,9 +3926,10 @@ func harnessSetupRoutes(t *testing.T, root string) map[string][2]string {
 	h := map[string][2]string{"claude": {claude["model"].(string), env["ANTHROPIC_SMALL_FAST_MODEL"].(string)}}
 	if path := filepath.Join(root, "opencode", "opencode.json"); fileExists(path) {
 		openCode := readHarnessSettings(t, "opencode", path)
+		background, _ := openCode["small_model"].(string)
 		h["opencode"] = [2]string{
 			strings.TrimPrefix(openCode["model"].(string), "baseten-harness/"),
-			strings.TrimPrefix(openCode["small_model"].(string), "baseten-harness/"),
+			strings.TrimPrefix(background, "baseten-harness/"),
 		}
 	}
 	if path := filepath.Join(root, "codex", "config.toml"); fileExists(path) {
@@ -4116,7 +4117,7 @@ func Test_Grid_Setup_NoDefaults(t *testing.T) {
 			}
 			h.Require.Equal(map[string][2]string{
 				"claude":   {"acme/primary", "acme/primary"},
-				"opencode": {"acme/primary", "acme/primary"},
+				"opencode": {"acme/primary", ""},
 				"codex":    {"acme/primary", ""},
 			}, harnessSetupRoutes(t, root))
 		})

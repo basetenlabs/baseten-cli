@@ -301,10 +301,10 @@ func (codexHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([
 		provider["experimental_bearer_token"] = ""
 	}
 	values := []setting{
-		desired([]string{"model"}, s.Primary),
+		desired([]string{"model"}, string(s.Primary)),
 		desired([]string{"model_provider"}, providerID),
 		desired([]string{"model_catalog_json"}, catalogPath(path)),
-		desired([]string{"review_model"}, s.Primary),
+		desired([]string{"review_model"}, string(s.Primary)),
 		desired([]string{"model_providers", providerID}, provider),
 	}
 	// Blocking ChatGPT login keeps a ChatGPT workspace's default model from
@@ -333,7 +333,7 @@ func (codexHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([
 		low, _ := reasoningBounds(efforts)
 		// Codex requires every field.
 		models = append(models, map[string]any{
-			"slug":                         r.Name,
+			"slug":                         string(r.Name),
 			"display_name":                 r.DisplayName,
 			"description":                  "Baseten route",
 			"base_instructions":            "",
