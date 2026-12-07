@@ -32,10 +32,10 @@ type Record struct {
 	TeamID           string `json:"team_id"`
 	KeyName          string `json:"key_name,omitempty"`
 	CredentialSource string `json:"credential_source,omitempty"`
-	Route            string `json:"route,omitempty"`
-	BackgroundRoute  string `json:"background_route,omitempty"`
-	SubagentRoute    string `json:"subagent_route,omitempty"`
-	FallbackRoute    string `json:"fallback_route,omitempty"`
+	Route            RouteName `json:"route,omitempty"`
+	BackgroundRoute  RouteName `json:"background_route,omitempty"`
+	SubagentRoute    RouteName `json:"subagent_route,omitempty"`
+	FallbackRoute    RouteName `json:"fallback_route,omitempty"`
 	// CodexRestartPending records that the codex app-server daemon still needs
 	// a restart, because the last one was declined or failed. Retried on the
 	// next sync.

@@ -276,7 +276,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 		switch {
 		case err == nil:
 			routes = append(routes, r)
-		case !forSync && slices.ContainsFunc(targets, func(t gridHarnessTarget) bool { return t.record.Route == l.Name }):
+		case !forSync && slices.ContainsFunc(targets, func(t gridHarnessTarget) bool { return t.record.Route == harness.RouteName(l.Name) }):
 			return nil, cmd.NewErrValidation(err)
 		default:
 			skipped = append(skipped, l.Name)
@@ -308,7 +308,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 			callable := target.Routes(routes)
 			for _, option := range []struct {
 				label  string
-				stored *string
+				stored *harness.RouteName
 			}{
 				{"primary route", &target.record.Route},
 				{"background route", &target.record.BackgroundRoute},
@@ -316,7 +316,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 				{"fallback route", &target.record.FallbackRoute},
 			} {
 				if *option.stored != "" && !slices.ContainsFunc(callable, func(r harness.Route) bool { return r.Name == *option.stored }) {
-					dropped[i] = append(dropped[i], [2]string{option.label, *option.stored})
+					dropped[i] = append(dropped[i], [2]string{option.label, string(*option.stored)})
 					*option.stored = ""
 				}
 			}
@@ -492,7 +492,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		for _, selection := range []struct {
 			flag string
 			id   string
-			name *string
+			name *harness.RouteName
 		}{
 			{"--primary-route-id", f.PrimaryRouteID, &record.Route},
 			{"--background-route-id", f.BackgroundRouteID, &record.BackgroundRoute},
@@ -509,7 +509,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 			if listed[index].Name == "" {
 				return fmt.Errorf("route %q has no name", selection.id)
 			}
-			*selection.name = listed[index].Name
+			*selection.name = harness.RouteName(listed[index].Name)
 		}
 		targets[i] = gridHarnessTarget{gridSelectedHarness: selected[i], record: record}
 	}
@@ -1096,7 +1096,7 @@ const gridHarnessDefaultsTimeout = 5 * time.Second
 // Defaults are optional; only cancellation of setup is fatal.
 func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID string, targets []gridHarnessTarget) (*managementapi.GridHarnessDefaults, error) {
 	needed := slices.ContainsFunc(targets, func(target gridHarnessTarget) bool {
-		return target.record.Route == "" || (target.record.BackgroundRoute == "" && target.BackgroundRoute(harness.Selection{}) != "")
+		return target.record.Route == "" || (target.record.BackgroundRoute == "" && target.HasBackgroundRole())
 	})
 	if !needed {
 		return nil, nil
@@ -1162,7 +1162,7 @@ func gridHarnessRouteSelection(ctx *CommandContext, record harness.Record, choic
 			s.Primary, s.primarySource = name, source
 		}
 	}
-	if s.Background == "" && choice.BackgroundRoute(harness.Selection{}) != "" {
+	if s.Background == "" && choice.HasBackgroundRole() {
 		s.backgroundSource = gridHarnessRouteFromCLI
 		if name, source, ok := gridHarnessDefaultRoute(ctx, choice.Name(), gridHarnessRoleBackground, models, callable); ok {
 			s.Background, s.backgroundSource = name, source
@@ -1171,7 +1171,7 @@ func gridHarnessRouteSelection(ctx *CommandContext, record harness.Record, choic
 	return s
 }
 
-func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, models map[string]*managementapi.GridHarnessModel, callable []harness.Route) (string, string, bool) {
+func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, models map[string]*managementapi.GridHarnessModel, callable []harness.Route) (harness.RouteName, string, bool) {
 	model := models[role]
 	if model == nil {
 		return "", "", false
@@ -1181,8 +1181,9 @@ func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, mode
 		ctx.VerboseLogf("Unknown source %q for the %s %s default\n", model.Source, harnessName, role)
 		source = gridHarnessRouteFromDefault
 	}
-	if slices.ContainsFunc(callable, func(r harness.Route) bool { return r.Name == model.Route.Name }) {
-		return model.Route.Name, source, true
+	name := harness.RouteName(model.Route.Name)
+	if slices.ContainsFunc(callable, func(r harness.Route) bool { return r.Name == name }) {
+		return name, source, true
 	}
 	// The API also labels auto-selected defaults as "team", without checking
 	// API compatibility. Skip incompatible defaults without a user-facing warning.
@@ -1203,7 +1204,7 @@ func commandGridStatus(ctx *CommandContext, f *cmd.GridStatusFlags) error {
 		}
 		routes := make([]cmd.GridHarnessRoute, 0, len(r.Routes))
 		for _, route := range r.Routes {
-			routes = append(routes, cmd.GridHarnessRoute{Name: route.Name, DisplayName: route.DisplayName})
+			routes = append(routes, cmd.GridHarnessRoute{Name: string(route.Name), DisplayName: route.DisplayName})
 		}
 		results = append(results, cmd.GridHarnessStatus{
 			Harness:            r.Name,
@@ -1211,8 +1212,8 @@ func commandGridStatus(ctx *CommandContext, f *cmd.GridStatusFlags) error {
 			Installed:          r.Installed,
 			Installs:           gridHarnessInstalls(r.Detection),
 			State:              r.State,
-			DefaultRoute:       r.DefaultRoute,
-			BackgroundRoute:    r.BackgroundRoute,
+			DefaultRoute:       string(r.DefaultRoute),
+			BackgroundRoute:    string(r.BackgroundRoute),
 			Routes:             routes,
 			ManagedSettings:    r.Managed,
 			NameColumnOverride: r.NameColumnOverride,
@@ -1239,7 +1240,7 @@ func commandGridStatus(ctx *CommandContext, f *cmd.GridStatusFlags) error {
 		ctx.OutputLine("")
 		rows := make([]harness.Route, 0, len(r.Routes))
 		for _, route := range r.Routes {
-			rows = append(rows, harness.Route{Name: route.Name, DisplayName: route.DisplayName})
+			rows = append(rows, harness.Route{Name: harness.RouteName(route.Name), DisplayName: route.DisplayName})
 		}
 		nameColumn := "NAME"
 		if r.NameColumnOverride != nil {
@@ -1398,7 +1399,7 @@ func gridHarnessRouteTable(ctx *CommandContext, title, nameColumn string, routes
 	}
 	rows := make([][]string, 0, len(routes))
 	for _, route := range routes {
-		rows = append(rows, []string{route.Name, route.DisplayName})
+		rows = append(rows, []string{string(route.Name), route.DisplayName})
 	}
 	ctx.OutputTable(TableOutput{Headers: []string{nameColumn, "DISPLAY NAME"}, Rows: rows})
 }
@@ -1417,15 +1418,15 @@ func gridHarnessVerboseSetupSummary(ctx *CommandContext, team *managementapi.Tea
 		s := choice.selection
 		ctx.Outputf("\n%s\n", heading.Render(choice.Name()))
 		ctx.Outputf("  Config            %s\n", gridHarnessDisplayPath(choice.detection.Path))
-		ctx.Outputf("  Primary route     %s (%s)\n", accent.Render(s.Primary), s.primarySource)
-		if background := choice.BackgroundRoute(s.Selection); background != "" {
-			ctx.Outputf("  Background route  %s (%s)\n", accent.Render(background), s.backgroundSource)
+		ctx.Outputf("  Primary route     %s (%s)\n", accent.Render(string(s.Primary)), s.primarySource)
+		if choice.HasBackgroundRole() {
+			ctx.Outputf("  Background route  %s (%s)\n", accent.Render(string(choice.BackgroundRoute(s.Selection))), s.backgroundSource)
 		}
 		if s.Subagent != "" {
-			ctx.Outputf("  Subagent route    %s\n", accent.Render(s.Subagent))
+			ctx.Outputf("  Subagent route    %s\n", accent.Render(string(s.Subagent)))
 		}
 		if choice.Name() == harness.Claude {
-			ctx.Outputf("  Fallback route    %s\n", accent.Render(cmp.Or(s.Fallback, s.Primary)))
+			ctx.Outputf("  Fallback route    %s\n", accent.Render(string(cmp.Or(s.Fallback, s.Primary))))
 		}
 		result := "Already configured"
 		for _, p := range plans {
@@ -1805,7 +1806,7 @@ func outputGridTeamSettings(ctx *CommandContext, settings *managementapi.GridTea
 		rows = append(rows, []string{
 			h.Name(),
 			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRolePrimary], true),
-			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRoleBackground], h.BackgroundRoute(harness.Selection{}) != ""),
+			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRoleBackground], h.HasBackgroundRole()),
 		})
 	}
 	ctx.OutputTable(TableOutput{Headers: []string{"HARNESS", "PRIMARY", "BACKGROUND"}, Rows: rows})

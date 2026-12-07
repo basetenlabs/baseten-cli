@@ -48,7 +48,7 @@ func TestClaudeWideContextRoutesMintWindowAliases(t *testing.T) {
 		map[string]any{"model": "acme/huge[1m]", "label": "Huge"},
 		map[string]any{"model": "acme/mid", "label": "Mid"},
 	}, get(d, []string{"modelPicker", "options"}).Data)
-	require.Equal(t, []any{"acme/huge[1m]", "acme/mid", defaultBackgroundRoute}, d["availableModels"])
+	require.Equal(t, []any{"acme/huge[1m]", "acme/mid"}, d["availableModels"])
 	require.Equal(t, map[string]any{"acme/huge[1m]": "acme/huge"}, d["modelOverrides"])
 	require.Equal(t, map[string]any{
 		"acme/huge[1m]": map[string]any{"maxEffortLevel": "xhigh"},
@@ -71,12 +71,12 @@ func TestClaudeAllowsRouteAliases(t *testing.T) {
 	// Grid gives each Anthropic route on the team an ALIAS for Claude Code's built-in model ID.
 	fable := testRoute("anthropic/claude-fable-5-2--anthropic", "Fable")
 	fable.ContextWindow = 1000000
-	fable.Aliases = []string{"claude-fable-5-2"}
+	fable.Aliases = []RouteName{"claude-fable-5-2"}
 	fableAgain := testRoute("acme/fable", "Fable again")
-	fableAgain.Aliases = []string{"claude-fable-5-2", "acme/glm"}
+	fableAgain.Aliases = []RouteName{"claude-fable-5-2", "acme/glm"}
 	desktopOnly := testRoute("anthropic/claude-opus-5-5--bedrock", "Opus on Bedrock")
 	glm := testRoute("acme/glm", "GLM")
-	glm.Aliases = []string{"claude-haiku-5-5"}
+	glm.Aliases = []RouteName{"claude-haiku-5-5"}
 	routes := []Route{fable, fableAgain, desktopOnly, glm}
 	path := settingsPath(t, claudeHarness{})
 	setup(t, claudeHarness{}, path, routes, Selection{Background: glm.Name})
@@ -339,7 +339,7 @@ func TestNewRoute(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &Cost{Input: 0.3, Output: 1.2}, r.Cost, "a long-context price without output is dropped")
 	require.Equal(t, "claude-desktop-from-api", r.ClaudeDesktopAlias)
-	require.Equal(t, []string{"claude-primary-1", "claude-primary-2"}, r.Aliases)
+	require.Equal(t, []RouteName{"claude-primary-1", "claude-primary-2"}, r.Aliases)
 }
 
 func TestRouteTargetComesFromConnections(t *testing.T) {

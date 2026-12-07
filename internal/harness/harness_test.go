@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,7 @@ var chatCompletionsFormats = []managementapi.GridRouteMetadataApiFormats{managem
 
 func testRoute(name, displayName string) Route {
 	return Route{
-		Name: name, DisplayName: displayName, ClaudeDesktopAlias: "claude-desktop-" + name,
+		Name: RouteName(name), DisplayName: displayName, ClaudeDesktopAlias: "claude-desktop-" + name,
 		ContextWindow: 128000, OutputLimit: 4096, InputModalities: []string{"text"}, Tools: true, Responses: true,
 		TargetAPI: TargetAPIChatCompletions,
 	}
@@ -671,18 +672,16 @@ func TestOptionalSubagentCleanup(t *testing.T) {
 	}
 }
 
-func TestBackgroundRouteDefaultAndOverride(t *testing.T) {
-	for _, background := range []string{"", "acme/background"} {
-		want := background
-		if want == "" {
-			want = defaultBackgroundRoute
-		}
+func TestBackgroundRouteDefaultsToPrimaryRoute(t *testing.T) {
+	for _, background := range []RouteName{"", "acme/background"} {
+		want := string(cmp.Or(background, "acme/primary"))
 		t.Run(ClaudeCode+"/"+want, func(t *testing.T) {
 			path := settingsPath(t, claudeHarness{})
 			setup(t, claudeHarness{}, path, testRoutes(), Selection{Background: background})
 			d := load(t, path)
 			require.Equal(t, want, get(d, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"}).Data)
 			require.Contains(t, d["availableModels"], want)
+			requireOnlyRouteNames(t, path)
 		})
 		t.Run(OpenCode+"/"+want, func(t *testing.T) {
 			path := settingsPath(t, openCodeHarness{})
@@ -690,8 +689,18 @@ func TestBackgroundRouteDefaultAndOverride(t *testing.T) {
 			d := load(t, path)
 			require.Equal(t, providerID+"/"+want, d["small_model"])
 			require.True(t, get(d, []string{"provider", providerID, "models", want}).Exists)
+			requireOnlyRouteNames(t, path)
 		})
 	}
+}
+
+// requireOnlyRouteNames fails if the settings file names the Model API slug that
+// setup once wrote as the default background model, which grid hosts do not serve.
+func requireOnlyRouteNames(t *testing.T, path string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "deepseek-ai/DeepSeek-V4.1-Flash")
 }
 
 func TestClaudeAnthropicModelEnvIsManaged(t *testing.T) {
@@ -1076,7 +1085,7 @@ func TestOpenCodeV2Settings(t *testing.T) {
 	d := load(t, path)
 
 	require.Equal(t, providerID+"/acme/primary", d["model"])
-	require.Equal(t, providerID+"/"+defaultBackgroundRoute, get(d, openCodeV2BackgroundPath).Data)
+	require.Equal(t, providerID+"/acme/primary", get(d, openCodeV2BackgroundPath).Data)
 	for _, key := range openCodeV2SubagentPaths {
 		require.Equal(t, providerID+"/acme/subagent", get(d, key).Data)
 	}
@@ -1094,7 +1103,7 @@ func TestOpenCodeV2Settings(t *testing.T) {
 	require.NotContains(t, provider, "options")
 
 	models := provider["models"].(map[string]any)
-	require.Len(t, models, 6)
+	require.Len(t, models, 5)
 	primary := models["acme/primary"].(map[string]any)
 	require.Equal(t, map[string]any{
 		"name":         "Primary",
@@ -1131,8 +1140,8 @@ func TestOpenCodeV2Settings(t *testing.T) {
 	status, err := openCodeHarness{}.Inspect(Detection{Name: OpenCode, Path: path})
 	require.NoError(t, err)
 	require.Equal(t, StateConfigured, status.State)
-	require.Equal(t, "acme/primary", status.DefaultRoute)
-	require.Equal(t, defaultBackgroundRoute, status.BackgroundRoute)
+	require.Equal(t, RouteName("acme/primary"), status.DefaultRoute)
+	require.Equal(t, RouteName("acme/primary"), status.BackgroundRoute)
 	require.Len(t, status.Routes, 5)
 	require.Contains(t, status.Managed, "providers."+providerID)
 	require.Contains(t, status.Managed, "agents.title.model")
@@ -1197,7 +1206,7 @@ func TestOpenCodeTeardownSweepsBothFormats(t *testing.T) {
 	status, err := openCodeHarness{}.Inspect(Detection{Name: OpenCode, Path: path})
 	require.NoError(t, err)
 	require.Equal(t, StateConfigured, status.State)
-	require.Equal(t, "acme/background", status.BackgroundRoute, "the native format is preferred")
+	require.Equal(t, RouteName("acme/background"), status.BackgroundRoute, "the native format is preferred")
 	teardown(t, openCodeHarness{}, path)
 	require.Equal(t, map[string]any{
 		"theme":     "dark",

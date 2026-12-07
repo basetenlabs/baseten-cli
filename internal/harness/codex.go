@@ -239,7 +239,9 @@ func RestartCodexDaemon(ctx context.Context, execer Execer, dir string) (int, er
 	return int(pid), nil
 }
 
-func (codexHarness) BackgroundRoute(Selection) string { return "" }
+func (codexHarness) HasBackgroundRole() bool { return false }
+
+func (codexHarness) BackgroundRoute(Selection) RouteName { return "" }
 
 var codexCredentialPath = []string{"model_providers", providerID, "experimental_bearer_token"}
 

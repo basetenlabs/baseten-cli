@@ -151,8 +151,11 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 	return d, nil
 }
 
-func (claudeHarness) BackgroundRoute(s Selection) string {
-	return cmp.Or(s.Background, defaultBackgroundRoute)
+func (claudeHarness) HasBackgroundRole() bool { return true }
+
+func (claudeHarness) BackgroundRoute(s Selection) RouteName {
+	// An intelligent route sends side requests to its own background target (SEG classifies them).
+	return cmp.Or(s.Background, s.Primary)
 }
 
 // Routes keeps the routes that serve the Anthropic Messages API, which Claude
@@ -192,14 +195,14 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	if err != nil {
 		return nil, err
 	}
-	background := cmp.Or(s.Background, defaultBackgroundRoute)
+	background := claudeHarness{}.BackgroundRoute(s)
 	// Claude Code sizes the context window from the model ID, and
 	// modelOverrides sends the plain route name.
-	modelID := func(name string) string {
+	modelID := func(name RouteName) string {
 		if r, ok := routeByName(routes, name); ok && r.ContextWindow >= extendedContextWindow {
-			return name + "[1m]"
+			return string(name) + "[1m]"
 		}
-		return name
+		return string(name)
 	}
 	options := []any{}
 	allowed := []any{}
@@ -217,10 +220,10 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 		// Claude Code checks a tier alias such as fable against the allowlist by its
 		// built-in model ID, which the gateway serves through a route alias.
 		for _, alias := range r.Aliases {
-			allow(alias)
+			allow(string(alias))
 		}
-		if id != r.Name {
-			overrides[id] = r.Name
+		if id != string(r.Name) {
+			overrides[id] = string(r.Name)
 		}
 		// Only the ceiling: a default effort would override Claude Code's own.
 		if _, high := reasoningBounds(r.ReasoningLevels); high != nil {
@@ -321,9 +324,9 @@ func claudeIntelligentRouteFlagValues(routes []Route) []string {
 	for _, r := range routes {
 		switch {
 		case r.IntelligentRoute && r.DisplayName != "":
-			values = append(values, r.Name+"="+r.DisplayName)
+			values = append(values, string(r.Name)+"="+r.DisplayName)
 		case r.IntelligentRoute:
-			values = append(values, r.Name)
+			values = append(values, string(r.Name))
 		}
 	}
 	return values
@@ -625,7 +628,8 @@ func (claudeHarness) Inspect(d Detection) (Status, error) {
 		if _, ok := claudeHooksSetting(claudeSessionStartHooksPath, claudeSessionStartOwned, data, nil); ok {
 			r.Managed = append(r.Managed, pathKey(claudeSessionStartHooksPath))
 		}
-		r.BackgroundRoute, _ = get(data, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"}).Data.(string)
+		background, _ := get(data, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"}).Data.(string)
+		r.BackgroundRoute = RouteName(background)
 		r.addRoutes(claudeRoutes(data))
 	}
 	// Claude Desktop's files belong to the same harness; they describe it when

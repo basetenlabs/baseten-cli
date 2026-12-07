@@ -54,7 +54,9 @@ func (h piHarness) Detect(ctx context.Context, execer Execer, dir string) (Detec
 	return detect(ctx, execer, h.Name(), []candidate{cliCandidate("pi")}, filepath.Join(dir, "models.json"))
 }
 
-func (piHarness) BackgroundRoute(Selection) string { return "" }
+func (piHarness) HasBackgroundRole() bool { return false }
+
+func (piHarness) BackgroundRoute(Selection) RouteName { return "" }
 
 // Routes returns every route, since Pi picks each route's API per model.
 func (piHarness) Routes(routes []Route) []Route { return routes }
@@ -153,7 +155,7 @@ func piServedModelIntelligentRoutes(routes []Route) map[string]string {
 	intelligentRoutes := map[string]string{}
 	for _, r := range routes {
 		if r.IntelligentRoute {
-			intelligentRoutes[r.Name] = cmp.Or(r.DisplayName, r.Name)
+			intelligentRoutes[string(r.Name)] = cmp.Or(r.DisplayName, string(r.Name))
 		}
 	}
 	return intelligentRoutes
@@ -299,7 +301,8 @@ func (piHarness) Inspect(d Detection) (Status, error) {
 	if err != nil {
 		return r, err
 	}
-	r.DefaultRoute, _ = settings["defaultModel"].(string)
+	defaultModel, _ := settings["defaultModel"].(string)
+	r.DefaultRoute = RouteName(defaultModel)
 	r.managed(models, [][]string{piProviderPath})
 	r.managed(settings, piSettingsTeardownPaths(settings))
 	switch {
