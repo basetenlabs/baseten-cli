@@ -3197,7 +3197,8 @@ func Test_Grid_OpenCodeServedModel_RealOpenCode2(t *testing.T) {
 	for _, part := range toast {
 		h.Require.Contains(screen, part, "the TUI toasts the router route and the model that served the final response")
 	}
-	h.Require.Equal([]string{"acme/auto", "acme/auto"}, slices.DeleteFunc(models, func(model string) bool { return model != "acme/auto" }))
+	// Without a background route, OpenCode titles the session with the primary route too.
+	h.Require.Equal([]string{"acme/auto", "acme/auto", "acme/auto"}, slices.DeleteFunc(models, func(model string) bool { return model != "acme/auto" }))
 
 	screen, models = tui(auto, "BASETEN_OPENCODE_SERVED_MODEL=0")
 	h.Require.NotContains(screen, "Served model", "BASETEN_OPENCODE_SERVED_MODEL=0 turns the display off")

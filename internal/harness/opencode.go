@@ -249,7 +249,7 @@ func (openCodeHarness) Prepare(path string, routes []Route, opts PrepareOptions)
 		}
 		if explicitSubagent {
 			for _, path := range subagentPaths {
-				values = append(values, desired(path, providerID+"/"+s.Subagent))
+				values = append(values, desired(path, providerID+"/"+string(s.Subagent)))
 			}
 		} else {
 			// A refresh may retire the route an earlier --subagent-route-id selected.
