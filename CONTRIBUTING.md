@@ -1,5 +1,11 @@
 # Contributing
 
+## Contribution policy
+
+We only accept contributions from users of the Baseten CLI (in practice, Baseten users) whose changes come from their own use of the project. Given the cost of review and maintenance, we don't accept unsolicited contributions from non-users, such as changes found by scanning the codebase with AI or other tools. We may ask how you use the Baseten CLI and close pull requests that don't meet this policy.
+
+Report security issues through our [vulnerability disclosure policy](https://www.baseten.co/security/vdp/), not GitHub issues or pull requests.
+
 ## Authoring commands
 
 - Files: `command.<name>.go` where `<name>` is the top-level subcommand (`command.api.go` covers all `api` subcommands); split only when a group grows large.
