@@ -135,19 +135,7 @@ func Test_Drive_Describe_Text(t *testing.T) {
 func Test_Drive_Describe_AmbiguousTeam(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)
-	m.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []map[string]any{
-		{"id": "team-a", "name": "Engineering"}, {"id": "team-b", "name": "Research"},
-	}})
-	// Drive routes mark the error ambiguous without listing the teams.
-	m.SetRouteFunc("GET", "/v1/drives/instances/drv", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if !r.URL.Query().Has("team_id") {
-			w.WriteHeader(400)
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": "INVALID_REQUEST", "message": "Multiple teams are available. Provide team_id to select a team.", "details": map[string]any{"reason": "AMBIGUOUS_TEAM"}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(driveTestRecord("DEPLOYED"))
-	})
+	sandboxTestAmbiguousTeamRoute(m, "GET", "/v1/drives/instances/drv", 200, driveTestRecord("DEPLOYED"))
 
 	// Off a terminal, the error says to pass --team without listing teams.
 	h.Require.Error(h.Execute("drive", "describe", "--name", "drv", "--output", "json"))
@@ -160,11 +148,7 @@ func Test_Drive_Describe_AmbiguousTeam(t *testing.T) {
 	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
 	h.Require.NoError(h.Execute("drive", "describe", "--name", "drv"))
 	h.Require.Len(sandboxTestCalls(m, "GET", "/v1/teams"), 1)
-	var teamIDs []string
-	for _, c := range sandboxTestCalls(m, "GET", "/v1/drives/instances/drv") {
-		teamIDs = append(teamIDs, c.Query().Get("team_id"))
-	}
-	h.Require.Equal([]string{"", "", "team-b"}, teamIDs)
+	h.Require.Equal([]string{"", "", "team-b"}, sandboxTestTeamIDs(m, "GET", "/v1/drives/instances/drv"))
 	h.Require.Contains(h.Stdout.String(), "Name:         drv\n")
 }
 

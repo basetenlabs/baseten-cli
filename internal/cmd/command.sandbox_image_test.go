@@ -248,22 +248,10 @@ func Test_Sandbox_Image_Logs_OldestFirst(t *testing.T) {
 func Test_Sandbox_Image_Logs_AmbiguousTeam(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)
-	m.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []map[string]any{
-		{"id": "team-a", "name": "Engineering"}, {"id": "team-b", "name": "Research"},
+	// The sandbox client returns the error as its own type.
+	sandboxTestAmbiguousTeamRoute(m, "GET", "/v1/sandboxes/images/img/logs", 200, map[string]any{"total_count": 1, "logs": []any{
+		map[string]any{"timestamp": sandboxTestTime, "severity": 9, "message": "first"},
 	}})
-	// Sandbox routes mark the error ambiguous without listing the teams, and
-	// the sandbox client returns it as its own error type.
-	m.SetRouteFunc("GET", "/v1/sandboxes/images/img/logs", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if !r.URL.Query().Has("team_id") {
-			w.WriteHeader(400)
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": "INVALID_REQUEST", "message": "Multiple teams are available. Provide team_id to select a team.", "details": map[string]any{"reason": "AMBIGUOUS_TEAM"}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "logs": []any{
-			map[string]any{"timestamp": sandboxTestTime, "severity": 9, "message": "first"},
-		}})
-	})
 
 	// Off a terminal, the error says to pass --team without listing teams.
 	h.Require.Error(h.Execute("sandbox", "image", "logs", "--name", "img"))
@@ -275,12 +263,29 @@ func Test_Sandbox_Image_Logs_AmbiguousTeam(t *testing.T) {
 	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
 	h.Require.NoError(h.Execute("sandbox", "image", "logs", "--name", "img"))
 	h.Require.Len(sandboxTestCalls(m, "GET", "/v1/teams"), 1)
-	var teamIDs []string
-	for _, c := range sandboxTestCalls(m, "GET", "/v1/sandboxes/images/img/logs") {
-		teamIDs = append(teamIDs, c.Query().Get("team_id"))
-	}
-	h.Require.Equal([]string{"", "", "team-b"}, teamIDs)
+	h.Require.Equal([]string{"", "", "team-b"}, sandboxTestTeamIDs(m, "GET", "/v1/sandboxes/images/img/logs"))
 	h.Require.Equal("2026-09-30T22:00:00Z first\n", h.Stdout.String())
+}
+
+func Test_Sandbox_Image_Push_AmbiguousTeam(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	sandboxTestPushRoutes(m, "BUILT")
+	sandboxTestAmbiguousTeamRoute(m, "POST", "/v1/sandboxes/images", 202, map[string]any{"name": "img", "status": "UPLOADING", "upload_url": m.URL + "/upload"})
+	dir := sandboxTestDir(t, map[string]string{"Dockerfile": "FROM debian\n"})
+
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+	h.Require.NoError(h.Execute("sandbox", "image", "push", "--name", "img", "--dir", dir, "--wait"))
+	h.Require.Equal([]string{"", "team-b"}, sandboxTestTeamIDs(m, "POST", "/v1/sandboxes/images"))
+	// The rejected push uploads nothing, and the wait and the describe after
+	// the retry stay in the picked team.
+	h.Require.Len(sandboxTestCalls(m, "PUT", "/upload"), 1)
+	getTeamIDs := sandboxTestTeamIDs(m, "GET", "/v1/sandboxes/images/img")
+	h.Require.GreaterOrEqual(len(getTeamIDs), 2)
+	for _, teamID := range getTeamIDs {
+		h.Require.Equal("team-b", teamID)
+	}
+	h.Require.Contains(h.Stdout.String(), "Status:         BUILT")
 }
 
 func Test_Sandbox_Image_ListTags(t *testing.T) {

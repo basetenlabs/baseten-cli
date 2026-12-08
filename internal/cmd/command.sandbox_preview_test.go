@@ -2,6 +2,8 @@ package cmd_test
 
 import (
 	"testing"
+
+	internalcmd "github.com/basetenlabs/baseten-cli/internal/cmd"
 )
 
 const sandboxTestPreviewsPath = "/v1/sandboxes/instances/sbx-1/previews"
@@ -156,6 +158,23 @@ func Test_Sandbox_Preview_Token_Create_PrintsURL(t *testing.T) {
 	h.Require.NoError(h.Execute("sandbox", "preview", "token", "create", "--name", "sbx-1", "--preview-name", "web",
 		"--expires-at", "2026-11-01T12:00:00Z", "--output", "json"))
 	h.Require.Len(sandboxTestCalls(m, "GET", sandboxTestPreviewsPath+"/web"), 1)
+}
+
+func Test_Sandbox_Preview_Token_Create_AmbiguousTeam(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	sandboxTestAmbiguousTeamRoute(m, "POST", sandboxTestPreviewsPath+"/web/tokens", 201, map[string]any{
+		"name": "t1", "token": "tok+1", "expires_at": sandboxTestTime, "expired": false,
+	})
+	m.SetRoute("GET", sandboxTestPreviewsPath+"/web", 200, sandboxTestPreview(false))
+
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+	h.Require.NoError(h.Execute("sandbox", "preview", "token", "create", "--name", "sbx-1", "--preview-name", "web",
+		"--expires-at", "2026-11-01T12:00:00Z"))
+	h.Require.Equal([]string{"", "team-b"}, sandboxTestTeamIDs(m, "POST", sandboxTestPreviewsPath+"/web/tokens"))
+	// The preview's URL is got in the picked team.
+	h.Require.Equal([]string{"team-b"}, sandboxTestTeamIDs(m, "GET", sandboxTestPreviewsPath+"/web"))
+	h.Require.Contains(h.Stdout.String(), "URL:      https://p.example?preview_token=tok%2B1\n")
 }
 
 func Test_Sandbox_Preview_Token_Create_RequiresExpiresAt(t *testing.T) {
