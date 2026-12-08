@@ -1363,7 +1363,7 @@ func Test_Grid_Setup_IntelligentRouteInPickers(t *testing.T) {
 	h.Require.Equal(map[string]any{"acme/primary": nil, "acme/auto": "anthropic-messages"}, pi)
 
 	h.Require.Equal("acme/auto", readHarnessSettings(t, "codex", filepath.Join(root, "codex", "config.toml"))["model"])
-	h.Require.Equal([]string{"acme/primary", "acme/auto"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
+	h.Require.Equal([]string{"acme/auto", "acme/primary"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
 }
 
 func serveServedModelRoutes(api *MockManagementAPI, intelligentRoutes ...string) {
@@ -3298,6 +3298,19 @@ func Test_Grid_Setup_OpenCodeFirstPartyRoutes(t *testing.T) {
 	connections := api.FindCall("GET", "/v1/grid/connections")
 	h.Require.NotNil(connections)
 	h.Require.Contains(connections.RawQuery, "team_id=team-a")
+}
+
+func Test_Grid_Setup_PickerGroupsByProvider(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	serveFirstPartyRoutes(api)
+	dir := t.TempDir()
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "pi", "--config-dir", dir, "--yes"))
+	var ids []string
+	for _, m := range readHarnessSettings(t, "pi", harnessSettingsFile("pi", dir))["providers"].(map[string]any)["baseten-harness"].(map[string]any)["models"].([]any) {
+		ids = append(ids, m.(map[string]any)["id"].(string))
+	}
+	h.Require.Equal([]string{"acme/open", "acme/claude", "acme/gpt", "acme/orphan"}, ids, "Baseten, then Anthropic, then OpenAI, then a route whose provider is unknown")
 }
 
 func Test_Grid_Setup_GitContext(t *testing.T) {
