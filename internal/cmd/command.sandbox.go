@@ -37,11 +37,7 @@ func commandSandboxList(ctx *CommandContext, flags *cmd.SandboxListFlags) error 
 	if flags.ExternalID != "" && len(flags.Status) > 0 {
 		return cmd.NewErrUsagef("--external-id and --status cannot be combined")
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	params := managementapi.ListSandboxesParams{TeamId: teamID}
+	params := managementapi.ListSandboxesParams{}
 	if flags.Query != "" {
 		params.Q = &flags.Query
 	}
@@ -55,13 +51,18 @@ func commandSandboxList(ctx *CommandContext, flags *cmd.SandboxListFlags) error 
 		}
 		params.Status = &statuses
 	}
-	items, truncated, err := sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.Sandbox, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := client.API().ListSandboxes(ctx, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	var truncated bool
+	items, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (items []managementapi.Sandbox, err error) {
+		params.TeamId = teamID
+		items, truncated, err = sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.Sandbox, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := client.API().ListSandboxes(ctx, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing sandboxes: %w", err)
@@ -130,11 +131,9 @@ func sandboxCollectPages[T any](limit int, fetch func(cursor *string, pageLimit 
 }
 
 func commandSandboxDescribe(ctx *CommandContext, flags *cmd.SandboxDescribeFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	record, err := client.API().GetSandbox(ctx, flags.Name, managementapi.GetSandboxParams{TeamId: teamID})
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().GetSandbox(ctx, flags.Name, managementapi.GetSandboxParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("describing sandbox %s: %w", flags.Name, err)
 	}
@@ -156,10 +155,6 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 		return err
 	}
 	lifecycle, err := sandboxLifecycle(flags.SandboxLifecycleFlags)
-	if err != nil {
-		return err
-	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
 	if err != nil {
 		return err
 	}
@@ -202,7 +197,9 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 		sandboxLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &sandboxLabels
 	}
-	record, err := client.API().CreateSandbox(ctx, managementapi.CreateSandboxParams{TeamId: teamID}, request)
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().CreateSandbox(ctx, managementapi.CreateSandboxParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("creating sandbox: %w", err)
 	}
@@ -239,16 +236,14 @@ func commandSandboxUpdate(ctx *CommandContext, flags *cmd.SandboxUpdateFlags) er
 		}
 		lifecycle.ExpirationPolicies = &[]managementapi.SandboxExpirationPolicy{}
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
 	request := managementapi.UpdateSandboxRequest{Envs: envs, Lifecycle: lifecycle, ExternalId: sandboxOptionalString(flags.ExternalID)}
 	if labels != nil {
 		sandboxLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &sandboxLabels
 	}
-	record, err := client.API().UpdateSandbox(ctx, flags.Name, managementapi.UpdateSandboxParams{TeamId: teamID}, request)
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().UpdateSandbox(ctx, flags.Name, managementapi.UpdateSandboxParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("updating sandbox %s: %w", flags.Name, err)
 	}
@@ -262,11 +257,9 @@ func commandSandboxDelete(ctx *CommandContext, flags *cmd.SandboxDeleteFlags) er
 			return err
 		}
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	record, err := client.API().DeleteSandbox(ctx, flags.Name, managementapi.DeleteSandboxParams{TeamId: teamID})
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().DeleteSandbox(ctx, flags.Name, managementapi.DeleteSandboxParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("deleting sandbox %s: %w", flags.Name, err)
 	}
@@ -472,15 +465,33 @@ func commandSandboxConnect(ctx *CommandContext, flags *cmd.SandboxConnectFlags) 
 
 // sandboxInstance gets a handle to work in a sandbox.
 func sandboxInstance(ctx *CommandContext, ref cmd.SandboxRefFlags) (*sandbox.Sandbox, error) {
-	client, _, err := ctx.NewSandboxClient(ref.Team)
-	if err != nil {
-		return nil, err
-	}
-	instance, err := client.Get(ctx, sandbox.GetOptions{Name: ref.Name})
+	instance, err := sandboxCallWithTeam(ctx, ref.Team, func(client *sandbox.Client, _ *string) (*sandbox.Sandbox, error) {
+		return client.Get(ctx, sandbox.GetOptions{Name: ref.Name})
+	})
 	if err != nil {
 		return nil, fmt.Errorf("getting sandbox %s: %w", ref.Name, err)
 	}
 	return instance, nil
+}
+
+// sandboxCallWithTeam is [CallWithTeam] for sandbox commands, giving call a
+// sandbox client for the team as well as its ID.
+func sandboxCallWithTeam[T any](ctx *CommandContext, team string, call func(client *sandbox.Client, teamID *string) (T, error)) (T, error) {
+	management, err := ctx.NewManagementClient()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	// The client is made for each try, since it acts in the team it is made
+	// for.
+	return CallWithTeam(ctx, management.API(), team, func(teamID *string) (T, error) {
+		client, err := ctx.NewSandboxClient(management, teamID)
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		return call(client, teamID)
+	})
 }
 
 // sandboxTokenExpiryLeeway is how long before its stated expiry a cached token

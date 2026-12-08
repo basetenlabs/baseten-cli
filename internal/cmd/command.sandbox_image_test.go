@@ -10,6 +10,8 @@ import (
 	"slices"
 	"testing"
 
+	public "github.com/basetenlabs/baseten-cli/cmd"
+	internalcmd "github.com/basetenlabs/baseten-cli/internal/cmd"
 	"github.com/basetenlabs/baseten-go/sandbox"
 	"github.com/moby/patternmatcher"
 	"github.com/stretchr/testify/require"
@@ -241,6 +243,44 @@ func Test_Sandbox_Image_Logs_OldestFirst(t *testing.T) {
 
 	h.Require.NoError(h.Execute("sandbox", "image", "logs", "--name", "img", "--jq", ".message"))
 	h.Require.Equal("\"first\"\n\"second\"\n", h.Stdout.String())
+}
+
+func Test_Sandbox_Image_Logs_AmbiguousTeam(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []map[string]any{
+		{"id": "team-a", "name": "Engineering"}, {"id": "team-b", "name": "Research"},
+	}})
+	// Sandbox routes mark the error ambiguous without listing the teams, and
+	// the sandbox client returns it as its own error type.
+	m.SetRouteFunc("GET", "/v1/sandboxes/images/img/logs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !r.URL.Query().Has("team_id") {
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": "INVALID_REQUEST", "message": "Multiple teams are available. Provide team_id to select a team.", "details": map[string]any{"reason": "AMBIGUOUS_TEAM"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "logs": []any{
+			map[string]any{"timestamp": sandboxTestTime, "severity": 9, "message": "first"},
+		}})
+	})
+
+	// Off a terminal, the error says to pass --team without listing teams.
+	h.Require.Error(h.Execute("sandbox", "image", "logs", "--name", "img"))
+	h.Require.Equal(int(public.ExitValidation), h.ExitCode)
+	h.Require.Contains(h.Stderr.String(), "you belong to multiple teams; pass --team")
+	h.Require.Empty(sandboxTestCalls(m, "GET", "/v1/teams"))
+
+	// On a terminal, the teams are listed for the pick and the call runs again with it.
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+	h.Require.NoError(h.Execute("sandbox", "image", "logs", "--name", "img"))
+	h.Require.Len(sandboxTestCalls(m, "GET", "/v1/teams"), 1)
+	var teamIDs []string
+	for _, c := range sandboxTestCalls(m, "GET", "/v1/sandboxes/images/img/logs") {
+		teamIDs = append(teamIDs, c.Query().Get("team_id"))
+	}
+	h.Require.Equal([]string{"", "", "team-b"}, teamIDs)
+	h.Require.Equal("2026-09-30T22:00:00Z first\n", h.Stdout.String())
 }
 
 func Test_Sandbox_Image_ListTags(t *testing.T) {
