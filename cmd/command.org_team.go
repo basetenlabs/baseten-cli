@@ -4,10 +4,8 @@ import (
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
-const orgTeamPrereleaseNotice = "PRE-RELEASE: team management commands are not GA yet. " +
+const orgTeamUserPrereleaseNotice = "PRE-RELEASE: team user commands are not GA yet. " +
 	"Their arguments, flags, and output may change.\n\n"
-
-const orgTeamUnavailable = "Organizations without team management get not found."
 
 const orgTeamRoleTemporary = "Temporary; may be removed once fine-grained access control is available."
 
@@ -24,12 +22,11 @@ var commandOrgTeam = Command{
 	Children: []Command{
 		{
 			Name:    "create",
-			Summary: "Create a team (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
-				"Create a team. Requires an organization admin, who has access to the new team " +
-				"without being added to it. Creating a team isn't idempotent: if the command fails " +
-				"with a timeout, run 'baseten org team describe --team <name>' before retrying. " +
-				orgTeamUnavailable,
+			Summary: "Create a team",
+			Description: "Create a team. Requires an organization admin, who has access to the new team " +
+				"without being added to it. Fails when the organization doesn't have teams enabled; " +
+				"contact support to enable them. Creating a team isn't idempotent: if the command fails " +
+				"with a timeout, run 'baseten org team describe --team <name>' before retrying.",
 			Flags: OrgTeamCreateFlags{},
 			Output: &CommandOutput[managementapi.Team]{
 				TextDescription: "Prints the new team's ID on stdout, and \"Created team <name>\" on stderr.",
@@ -51,13 +48,12 @@ var commandOrgTeam = Command{
 		},
 		{
 			Name:    "delete",
-			Summary: "Delete a team (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
-				"Delete a team, its inactive models, chains and training projects, its secrets and " +
+			Summary: "Delete a team",
+			Description: "Delete a team, its inactive models, chains and training projects, its secrets and " +
 				"service accounts, and revoke its team API keys. This can't be undone. Deactivate the " +
 				"team's deployments and stop its training jobs first. The default team can't be " +
 				"deleted. Requires an organization admin. Asks you to type the team's name to confirm " +
-				"unless --yes is passed. " + orgTeamUnavailable,
+				"unless --yes is passed.",
 			Flags: OrgTeamDeleteFlags{},
 			Output: &CommandOutput[managementapi.TeamTombstone]{
 				TextDescription: "Prints \"Deleted team <name> (<id>)\" to stderr; no stdout output.",
@@ -118,10 +114,9 @@ var commandOrgTeam = Command{
 		},
 		{
 			Name:    "update",
-			Summary: "Update a team (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
-				"Rename a team or change its icon. Renaming a team keeps its ID. Requires an " +
-				"organization admin. " + orgTeamUnavailable,
+			Summary: "Update a team",
+			Description: "Rename a team or change its icon. Renaming a team keeps its ID. Requires an " +
+				"organization admin.",
 			Flags: OrgTeamUpdateFlags{},
 			Output: &CommandOutput[managementapi.Team]{
 				TextDescription: "Prints \"Updated team <name>\" to stderr; no stdout output.",
@@ -144,17 +139,17 @@ var commandOrgTeam = Command{
 		{
 			Name:    "user",
 			Summary: "Manage a team's users (PRE-RELEASE)",
-			Description: orgTeamPrereleaseNotice +
+			Description: orgTeamUserPrereleaseNotice +
 				"List a team's users and give, change or remove their team roles.",
 			Children: []Command{
 				{
 					Name:    "add",
 					Summary: "Add a user to a team (PRE-RELEASE)",
-					Description: orgTeamPrereleaseNotice +
+					Description: orgTeamUserPrereleaseNotice +
 						"Give a user a team role. Fails when the user already has a team role on the team; " +
 						"run 'baseten org team user update' to change it. Organization admins have access to " +
 						"every team and can't be given a team role. Requires an organization admin. " +
-						orgTeamRoleTemporary + " " + orgTeamUnavailable,
+						orgTeamRoleTemporary,
 					Flags: OrgTeamUserAddFlags{},
 					Output: &CommandOutput[managementapi.TeamUser]{
 						TextDescription: "Prints \"Added <user> to team <team> as <team role>\" to stderr; no stdout output.",
@@ -176,9 +171,9 @@ var commandOrgTeam = Command{
 				{
 					Name:    "describe",
 					Summary: "Describe a user's team roles (PRE-RELEASE)",
-					Description: orgTeamPrereleaseNotice +
+					Description: orgTeamUserPrereleaseNotice +
 						"Describe the team role a user was given and the one that applies to them. Fails " +
-						"when the user has no access to the team. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
+						"when the user has no access to the team. " + orgTeamUserReadsDeprecation,
 					Flags: OrgTeamUserDescribeFlags{},
 					Output: &CommandOutput[managementapi.TeamUser]{
 						TextDescription: "Field-per-line summary of the user's team roles. " + orgTeamRoleColumnsTemporary,
@@ -197,10 +192,10 @@ var commandOrgTeam = Command{
 				{
 					Name:    "list",
 					Summary: "List a team's users (PRE-RELEASE)",
-					Description: orgTeamPrereleaseNotice +
+					Description: orgTeamUserPrereleaseNotice +
 						"List the users with access to a team and their team roles, including users whose " +
 						"access comes only from a directory group or from being an organization admin. " +
-						"Service accounts and invited users aren't listed. " + orgTeamUserReadsDeprecation + " " + orgTeamUnavailable,
+						"Service accounts and invited users aren't listed. " + orgTeamUserReadsDeprecation,
 					Flags: OrgTeamUserListFlags{},
 					Output: &CommandOutput[OrgTeamUserList]{
 						TextDescription: "Table with columns: USER ID, EMAIL, NAME, DIRECT TEAM ROLE (the team " +
@@ -226,12 +221,12 @@ var commandOrgTeam = Command{
 				{
 					Name:    "remove",
 					Summary: "Remove a user from a team (PRE-RELEASE)",
-					Description: orgTeamPrereleaseNotice +
+					Description: orgTeamUserPrereleaseNotice +
 						"Remove the team role a user was given, which removes them from the team, and " +
 						"reassign their models, chains and training projects in the team to an organization " +
 						"admin. Access through a directory group or from being an organization admin remains. " +
 						"Fails when the user wasn't given a team role. Users can't be removed from the default " +
-						"team. Requires an organization admin. " + orgTeamRoleTemporary + " " + orgTeamUnavailable,
+						"team. Requires an organization admin. " + orgTeamRoleTemporary,
 					Flags: OrgTeamUserRemoveFlags{},
 					Output: &CommandOutput[managementapi.TeamUserTombstone]{
 						TextDescription: "Prints \"Removed <user> from team <team>\" to stderr; no stdout output.",
@@ -250,10 +245,10 @@ var commandOrgTeam = Command{
 				{
 					Name:    "update",
 					Summary: "Change a user's team role (PRE-RELEASE)",
-					Description: orgTeamPrereleaseNotice +
+					Description: orgTeamUserPrereleaseNotice +
 						"Replace the team role a user was given. Fails when the user wasn't given a team " +
 						"role; run 'baseten org team user add' to give them one. Requires an organization " +
-						"admin. " + orgTeamRoleTemporary + " " + orgTeamUnavailable,
+						"admin. " + orgTeamRoleTemporary,
 					Flags: OrgTeamUserUpdateFlags{},
 					Output: &CommandOutput[managementapi.TeamUser]{
 						TextDescription: "Prints \"Set <user>'s team role in team <team> to <team role>\" to stderr; no stdout output.",
