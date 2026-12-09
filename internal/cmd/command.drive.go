@@ -23,11 +23,11 @@ func init() {
 }
 
 func commandDriveList(ctx *CommandContext, flags *cmd.DriveListFlags) error {
-	drives, teamID, err := ctx.NewDriveClient(flags.Team)
+	management, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}
-	params := managementapi.ListDrivesParams{TeamId: teamID}
+	params := managementapi.ListDrivesParams{}
 	if flags.Query != "" {
 		params.Q = &flags.Query
 	}
@@ -38,13 +38,18 @@ func commandDriveList(ctx *CommandContext, flags *cmd.DriveListFlags) error {
 		}
 		params.Status = &statuses
 	}
-	items, truncated, err := sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.Drive, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := drives.API().ListDrives(ctx, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	var truncated bool
+	items, err := CallWithTeam(ctx, management.API(), flags.Team, func(teamID *string) (items []managementapi.Drive, err error) {
+		params.TeamId = teamID
+		items, truncated, err = sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.Drive, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := management.Drives().API().ListDrives(ctx, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing drives: %w", err)
@@ -78,11 +83,13 @@ func commandDriveList(ctx *CommandContext, flags *cmd.DriveListFlags) error {
 }
 
 func commandDriveDescribe(ctx *CommandContext, flags *cmd.DriveDescribeFlags) error {
-	drives, teamID, err := ctx.NewDriveClient(flags.Team)
+	management, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}
-	drive, err := drives.API().GetDrive(ctx, flags.Name, managementapi.GetDriveParams{TeamId: teamID})
+	drive, err := CallWithTeam(ctx, management.API(), flags.Team, func(teamID *string) (*managementapi.Drive, error) {
+		return management.Drives().API().GetDrive(ctx, flags.Name, managementapi.GetDriveParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("describing drive %s: %w", flags.Name, err)
 	}
@@ -106,11 +113,13 @@ func commandDriveCreate(ctx *CommandContext, flags *cmd.DriveCreateFlags) error 
 		driveLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &driveLabels
 	}
-	drives, teamID, err := ctx.NewDriveClient(flags.Team)
+	management, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}
-	drive, err := drives.API().CreateDrive(ctx, managementapi.CreateDriveParams{TeamId: teamID}, request)
+	drive, err := CallWithTeam(ctx, management.API(), flags.Team, func(teamID *string) (*managementapi.Drive, error) {
+		return management.Drives().API().CreateDrive(ctx, managementapi.CreateDriveParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("creating drive: %w", err)
 	}
@@ -135,11 +144,13 @@ func commandDriveUpdate(ctx *CommandContext, flags *cmd.DriveUpdateFlags) error 
 		driveLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &driveLabels
 	}
-	drives, teamID, err := ctx.NewDriveClient(flags.Team)
+	management, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}
-	drive, err := drives.API().UpdateDrive(ctx, flags.Name, managementapi.UpdateDriveParams{TeamId: teamID}, request)
+	drive, err := CallWithTeam(ctx, management.API(), flags.Team, func(teamID *string) (*managementapi.Drive, error) {
+		return management.Drives().API().UpdateDrive(ctx, flags.Name, managementapi.UpdateDriveParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("updating drive %s: %w", flags.Name, err)
 	}
@@ -153,11 +164,13 @@ func commandDriveDelete(ctx *CommandContext, flags *cmd.DriveDeleteFlags) error 
 			return err
 		}
 	}
-	drives, teamID, err := ctx.NewDriveClient(flags.Team)
+	management, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}
-	drive, err := drives.API().DeleteDrive(ctx, flags.Name, managementapi.DeleteDriveParams{TeamId: teamID})
+	drive, err := CallWithTeam(ctx, management.API(), flags.Team, func(teamID *string) (*managementapi.Drive, error) {
+		return management.Drives().API().DeleteDrive(ctx, flags.Name, managementapi.DeleteDriveParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("deleting drive %s: %w", flags.Name, err)
 	}
