@@ -145,7 +145,9 @@ var commandSandboxImage = Command{
 			Summary: "List a sandbox image's tags (PRE-RELEASE)",
 			Description: sandboxPreRelease +
 				"Lists every tag of an image, one per pushed version. Create a sandbox from a " +
-				"specific version with --image <name>:<tag>.",
+				"specific version with --image <name>:<tag>.\n\n" +
+				"The listing is eventually consistent, so right after a push it may briefly be " +
+				"missing tags that 'baseten sandbox image describe' already counts.",
 			Flags: SandboxImageRefCommandFlags{},
 			Output: &CommandOutput[SandboxImageTagList]{
 				TextDescription: "Table with columns: TAG, SIZE, CREATED. Prints \"No tags found.\" to " +
