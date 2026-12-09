@@ -22,6 +22,7 @@ func volumeSyncPayload(id, status string) map[string]any {
 			"include": []string{}, "exclude": []string{},
 		},
 		"destination":       map[string]any{"ref": "bdn:weights/model:prod"},
+		"hosting":           "BASETEN_CLOUD",
 		"volume_version_id": nil,
 		"version_ref":       nil,
 		"content_digest":    nil,
@@ -395,11 +396,14 @@ func Test_Volume_Sync_Start_WaitInterrupted(t *testing.T) {
 func Test_Volume_Sync_DescribeAndCancel(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
-	m.SetRoute("GET", "/v1/volumes/syncs/vsync-5", 200, volumeSyncPayload("vsync-5", "SYNCING"))
+	syncing := volumeSyncPayload("vsync-5", "SYNCING")
+	syncing["hosting"] = "SINGLE_TENANT"
+	m.SetRoute("GET", "/v1/volumes/syncs/vsync-5", 200, syncing)
 	m.SetRoute("POST", "/v1/volumes/syncs/vsync-5/cancel", 200, volumeSyncPayload("vsync-5", "CANCELED"))
 
 	h.Require.NoError(h.Execute("volume", "sync", "describe", "--sync-id", "vsync-5"))
 	h.Require.Contains(h.Stdout.String(), "Status:      SYNCING")
+	h.Require.Contains(h.Stdout.String(), "Hosting:     single-tenant")
 	h.Require.NoError(h.Execute("volume", "sync", "cancel", "--sync-id", "vsync-5"))
 	h.Require.Contains(h.Stdout.String(), "Status:      CANCELED")
 }
@@ -437,12 +441,28 @@ func Test_Volume_Sync_ListFollowsPagination(t *testing.T) {
 	})
 
 	err := h.Execute("volume", "sync", "list",
-		"--dest", "bdn:weights/model:prod", "--output", "json")
+		"--dest", "bdn:weights/model:prod", "--hosting", "single-tenant", "--output", "json")
 	h.Require.NoError(err)
 	h.Require.Contains(h.Stdout.String(), `"sync_id": "vsync-6"`)
 	h.Require.Contains(h.Stdout.String(), `"sync_id": "vsync-7"`)
 	h.Require.Len(m.Calls(), 2)
 	h.Require.Empty(m.Calls()[0].Query().Get("limit"))
 	h.Require.Equal("bdn:weights/model:prod", m.Calls()[0].Query().Get("ref"))
+	h.Require.Equal("SINGLE_TENANT", m.Calls()[0].Query().Get("hosting"))
 	h.Require.Equal("next", m.Calls()[1].Query().Get("cursor"))
+	h.Require.Equal("SINGLE_TENANT", m.Calls()[1].Query().Get("hosting"))
+}
+
+func Test_Volume_Sync_ListShowsHosting(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/volumes/syncs", http.StatusOK, map[string]any{
+		"items":      []any{volumeSyncPayload("vsync-8", "READY")},
+		"pagination": map[string]any{"has_more": false, "cursor": nil},
+	})
+
+	h.Require.NoError(h.Execute("volume", "sync", "list"))
+	h.Require.Contains(h.Stdout.String(), "HOSTING")
+	h.Require.Contains(h.Stdout.String(), "baseten-cloud")
+	h.Require.Empty(m.Calls()[0].Query().Get("hosting"))
 }

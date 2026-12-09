@@ -9,6 +9,7 @@ import (
 
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
+	"github.com/basetenlabs/baseten-go/sandbox"
 )
 
 func init() {
@@ -20,11 +21,7 @@ func init() {
 }
 
 func commandSandboxVolumeList(ctx *CommandContext, flags *cmd.SandboxVolumeListFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	params := managementapi.ListSandboxVolumesParams{TeamId: teamID}
+	params := managementapi.ListSandboxVolumesParams{}
 	if flags.Query != "" {
 		params.Q = &flags.Query
 	}
@@ -35,13 +32,18 @@ func commandSandboxVolumeList(ctx *CommandContext, flags *cmd.SandboxVolumeListF
 		}
 		params.Status = &statuses
 	}
-	items, truncated, err := sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.SandboxVolume, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := client.API().ListSandboxVolumes(ctx, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	var truncated bool
+	items, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (items []managementapi.SandboxVolume, err error) {
+		params.TeamId = teamID
+		items, truncated, err = sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.SandboxVolume, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := client.API().ListSandboxVolumes(ctx, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing sandbox volumes: %w", err)
@@ -82,11 +84,9 @@ func commandSandboxVolumeList(ctx *CommandContext, flags *cmd.SandboxVolumeListF
 }
 
 func commandSandboxVolumeDescribe(ctx *CommandContext, flags *cmd.SandboxVolumeRefCommandFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	volume, err := client.API().GetSandboxVolume(ctx, flags.Name, managementapi.GetSandboxVolumeParams{TeamId: teamID})
+	volume, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxVolume, error) {
+		return client.API().GetSandboxVolume(ctx, flags.Name, managementapi.GetSandboxVolumeParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("describing sandbox volume %s: %w", flags.Name, err)
 	}
@@ -118,11 +118,9 @@ func commandSandboxVolumeCreate(ctx *CommandContext, flags *cmd.SandboxVolumeCre
 		volumeLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &volumeLabels
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	volume, err := client.API().CreateSandboxVolume(ctx, managementapi.CreateSandboxVolumeParams{TeamId: teamID}, request)
+	volume, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxVolume, error) {
+		return client.API().CreateSandboxVolume(ctx, managementapi.CreateSandboxVolumeParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("creating sandbox volume: %w", err)
 	}
@@ -158,11 +156,9 @@ func commandSandboxVolumeUpdate(ctx *CommandContext, flags *cmd.SandboxVolumeUpd
 		volumeLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &volumeLabels
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	volume, err := client.API().UpdateSandboxVolume(ctx, flags.Name, managementapi.UpdateSandboxVolumeParams{TeamId: teamID}, request)
+	volume, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxVolume, error) {
+		return client.API().UpdateSandboxVolume(ctx, flags.Name, managementapi.UpdateSandboxVolumeParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("updating sandbox volume %s: %w", flags.Name, err)
 	}
@@ -176,11 +172,9 @@ func commandSandboxVolumeDelete(ctx *CommandContext, flags *cmd.SandboxVolumeDel
 			return err
 		}
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	volume, err := client.API().DeleteSandboxVolume(ctx, flags.Name, managementapi.DeleteSandboxVolumeParams{TeamId: teamID})
+	volume, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxVolume, error) {
+		return client.API().DeleteSandboxVolume(ctx, flags.Name, managementapi.DeleteSandboxVolumeParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("deleting sandbox volume %s: %w", flags.Name, err)
 	}

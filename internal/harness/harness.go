@@ -369,7 +369,31 @@ const (
 	ProviderBaseten   = "BASETEN_MODEL_API"
 	ProviderBedrock   = "BEDROCK"
 	ProviderVertex    = "VERTEX"
+	ProviderAzure     = "AZURE"
+	ProviderXAI       = "XAI"
 )
+
+var providerOrder = []string{ProviderBaseten, ProviderAnthropic, ProviderOpenAI, ProviderAzure, ProviderXAI, ProviderVertex, ProviderBedrock}
+
+// routeGroupRank puts intelligent routes first, then routes by provider in
+// providerOrder, then routes whose provider is unknown.
+func routeGroupRank(r Route) int {
+	if r.IntelligentRoute {
+		return 0
+	}
+	if i := slices.Index(providerOrder, r.Provider); i >= 0 {
+		return 1 + i
+	}
+	return 1 + len(providerOrder)
+}
+
+// SortRoutesByProvider returns routes grouped as harness pickers list them,
+// keeping the routes API's newest-first order within each group.
+func SortRoutesByProvider(routes []Route) []Route {
+	sorted := slices.Clone(routes)
+	slices.SortStableFunc(sorted, func(a, b Route) int { return cmp.Compare(routeGroupRank(a), routeGroupRank(b)) })
+	return sorted
+}
 
 // routeTarget resolves the upstream provider and, for connections, the model ID.
 func routeTarget(api managementapi.GridRoute, providers Providers) (string, string) {

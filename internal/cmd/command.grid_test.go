@@ -121,6 +121,7 @@ func gridAPI(t *testing.T, invokeURL string) (*CommandHarness, *MockManagementAP
 	// A profile session, so setup installs the token helper. Tests of an
 	// ephemeral session set BASETEN_API_KEY themselves.
 	t.Setenv("BASETEN_API_KEY", "")
+	t.Setenv("BASETEN_GRID_CLI_WRAPPER", "")
 	// Claude Desktop's config has no environment override, so it follows HOME.
 	t.Setenv("HOME", t.TempDir())
 	h.Require.NoError(configDirStore(t).SetAPIKeyProfile(t.Context(), "alice", api.URL, "test-key", true, nil))
@@ -434,6 +435,38 @@ func Test_Grid_Setup_TextSummary(t *testing.T) {
 	}
 	h.Require.NotContains(h.Stdout.String(), "Available routes")
 	h.Require.NotContains(h.Stderr.String(), "Created Grid API key")
+}
+
+func Test_Grid_Setup_Sync_CLIWrapper(t *testing.T) {
+	skipUnlessSupported(t)
+	for _, tc := range []struct{ name, helper string }{
+		{"fully qualified path", "/tools/baseten-internal"},
+		{"path with space", "/tools/my baseten-internal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := fakeGridAPI(t)
+			// Without a wrapper, this different baseten on PATH causes a warning.
+			bin := t.TempDir()
+			h.Require.NoError(os.WriteFile(filepath.Join(bin, "baseten"), []byte("#!/bin/sh\n"), 0o755))
+			t.Setenv("PATH", bin)
+			t.Setenv("BASETEN_GRID_CLI_WRAPPER", tc.helper)
+			dir := t.TempDir()
+			path := harnessSettingsFile("claude", dir)
+			want := "'" + tc.helper + "' grid token --harness claude-code --profile 'alice'"
+
+			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes"))
+			settings := readHarnessSettings(t, "claude", path)
+			h.Require.Equal(want, settings["apiKeyHelper"])
+			h.Require.NotContains(h.Stderr.String(), "not the baseten on your PATH")
+
+			settings["apiKeyHelper"] = "stale"
+			raw, err := json.Marshal(settings)
+			h.Require.NoError(err)
+			h.Require.NoError(os.WriteFile(path, raw, 0o600))
+			h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+			h.Require.Equal(want, readHarnessSettings(t, "claude", path)["apiKeyHelper"])
+		})
+	}
 }
 
 func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
@@ -1330,7 +1363,7 @@ func Test_Grid_Setup_IntelligentRouteInPickers(t *testing.T) {
 	h.Require.Equal(map[string]any{"acme/primary": nil, "acme/auto": "anthropic-messages"}, pi)
 
 	h.Require.Equal("acme/auto", readHarnessSettings(t, "codex", filepath.Join(root, "codex", "config.toml"))["model"])
-	h.Require.Equal([]string{"acme/primary", "acme/auto"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
+	h.Require.Equal([]string{"acme/auto", "acme/primary"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
 }
 
 func serveServedModelRoutes(api *MockManagementAPI, intelligentRoutes ...string) {
@@ -3265,6 +3298,19 @@ func Test_Grid_Setup_OpenCodeFirstPartyRoutes(t *testing.T) {
 	connections := api.FindCall("GET", "/v1/grid/connections")
 	h.Require.NotNil(connections)
 	h.Require.Contains(connections.RawQuery, "team_id=team-a")
+}
+
+func Test_Grid_Setup_PickerGroupsByProvider(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	serveFirstPartyRoutes(api)
+	dir := t.TempDir()
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "pi", "--config-dir", dir, "--yes"))
+	var ids []string
+	for _, m := range readHarnessSettings(t, "pi", harnessSettingsFile("pi", dir))["providers"].(map[string]any)["baseten-harness"].(map[string]any)["models"].([]any) {
+		ids = append(ids, m.(map[string]any)["id"].(string))
+	}
+	h.Require.Equal([]string{"acme/open", "acme/claude", "acme/gpt", "acme/orphan"}, ids, "Baseten, then Anthropic, then OpenAI, then a route whose provider is unknown")
 }
 
 func Test_Grid_Setup_GitContext(t *testing.T) {
@@ -5466,6 +5512,11 @@ func Test_Grid_Token(t *testing.T) {
 	_, stderr, err = run()
 	h.Require.Error(err)
 	h.Require.Contains(stderr, "run `baseten auth login`")
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+	_, stderr, err = run()
+	h.Require.Error(err)
+	h.Require.Equal("creating a Grid token: not logged in; run `baseten-internal grid login`\n", stderr)
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "")
 
 	// A cached token with time left is printed without an API call.
 	store := configDirStore(t)
@@ -5519,4 +5570,39 @@ func Test_Grid_Token(t *testing.T) {
 		h.Require.NoError(err)
 		h.Require.Nil(token, "%s forgets the cached tokens", command[1])
 	}
+}
+
+func Test_Grid_Setup_RejectsWorkloadIdentity(t *testing.T) {
+	skipUnlessSupported(t)
+	h := NewCommandHarness(t)
+	setWorkloadIdentityEnv(t)
+
+	h.Require.Error(h.Execute("grid", "setup", "--harness", "codex", "--yes"))
+	h.Require.Contains(h.Stderr.String(), "workload identity credentials are short-lived and cannot be installed in a harness")
+}
+
+func Test_Grid_Token_WorkloadIdentityNotCached(t *testing.T) {
+	skipUnlessSupported(t)
+	h := newAuthHarness(t)
+	setWorkloadIdentityEnv(t)
+	serveTokenExchange(h, false)
+	api := h.MockManagementAPI()
+	api.SetRoute("POST", "/v1/grid/token", 200, map[string]any{"token": "grid-new", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "team_id": "team-a"})
+	saveHarnessRecordFile(t, harness.RecordFile{Harnesses: map[string]harness.Record{
+		"codex": {Config: "/x/config.toml", ManagementURL: api.URL, TeamID: "team-a", CredentialSource: harness.CredentialSourceHelper},
+	}})
+	session, err := auth.ResolveSession("", "")
+	h.Require.NoError(err)
+	scope := auth.GridTokenScope{ManagementURL: api.URL, Identity: session.CacheIdentity()}
+	store := configDirStore(t)
+	h.Require.NoError(store.SetGridToken(t.Context(), scope, "team-a", auth.GridToken{Token: "grid-seeded", ExpiresAt: time.Now().Add(time.Hour)}, nil))
+
+	for range 2 {
+		h.Require.NoError(h.Execute("grid", "token", "--harness", "codex"))
+		h.Require.Equal("grid-new\n", h.Stdout.String())
+	}
+	h.Require.Equal(2, countCalls(api, "POST", "/v1/grid/token"))
+	token, err := store.GetGridToken(t.Context(), scope, "team-a")
+	h.Require.NoError(err)
+	h.Require.Equal("grid-seeded", token.Token)
 }

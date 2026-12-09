@@ -38,12 +38,14 @@ type Options struct {
 // pieces we used (manpages, signal notify, version, error styling) but
 // drop fang's own helpFn so we can render --help-output.
 //
-// --help-output implies --help: it triggers help-mode rendering and appends
-// the Output section. Passed alone (without --help) we inject --help into
-// the args so leaf commands surface help instead of running.
+// --help-output and --help-tree imply --help: they trigger help-mode rendering
+// and append the Output section and command tree respectively. Passed alone
+// (without --help) we inject --help into the args so leaf commands surface
+// help instead of running.
 func Execute(ctx context.Context, root *cobra.Command, opts Options) error {
 	args := opts.Args
-	if hasFlag(args, HelpOutputFlag) && !hasFlag(args, "help") {
+	helpTreeSet := hasFlag(args, HelpTreeFlag)
+	if (hasFlag(args, HelpOutputFlag) || helpTreeSet) && !hasFlag(args, "help") {
 		args = append(args, "--help")
 	}
 	root.SetArgs(args)
@@ -52,14 +54,11 @@ func Execute(ctx context.Context, root *cobra.Command, opts Options) error {
 	helpOutputSet := hasFlag(args, HelpOutputFlag)
 	tree := opts.Tree
 	helpFunc := func(c *cobra.Command, _ []string) {
-		w := colorprofile.NewWriter(c.OutOrStdout(), os.Environ())
 		segments := strings.Fields(c.CommandPath())
 		def, _ := resolveCommand(tree, segments[1:])
+		w := colorprofile.NewWriter(c.OutOrStdout(), os.Environ())
 		examples := composeExamples(def.Output)
-		var extra string
-		if helpOutputSet {
-			extra = renderOutputSection(segments, tree, styles)
-		}
+		extra := renderHelpExtra(segments, tree, def, styles, helpOutputSet, helpTreeSet)
 		render(c, w, styles, examples, extra)
 	}
 
@@ -68,6 +67,10 @@ func Execute(ctx context.Context, root *cobra.Command, opts Options) error {
 	root.SetHelpFunc(helpFunc)
 	root.PersistentFlags().Bool(HelpOutputFlag, false, "Show help with appended Output section")
 	if f := root.PersistentFlags().Lookup(HelpOutputFlag); f != nil {
+		f.Hidden = true
+	}
+	root.PersistentFlags().Bool(HelpTreeFlag, false, "Show the command tree instead of help")
+	if f := root.PersistentFlags().Lookup(HelpTreeFlag); f != nil {
 		f.Hidden = true
 	}
 
@@ -104,6 +107,26 @@ func Execute(ctx context.Context, root *cobra.Command, opts Options) error {
 		return err
 	}
 	return nil
+}
+
+// renderHelpExtra produces the sections appended to help text: the Output
+// section when output is set, then the command tree when cmdTree is set.
+func renderHelpExtra(
+	segments []string,
+	tree cmd.Command,
+	def cmd.Command,
+	styles fang.Styles,
+	output bool,
+	cmdTree bool,
+) string {
+	var b strings.Builder
+	if output {
+		b.WriteString(renderOutputSection(segments, tree, styles))
+	}
+	if cmdTree {
+		b.WriteString(renderTreeSection(strings.Join(segments, " "), def, styles))
+	}
+	return b.String()
 }
 
 // hasFlag reports whether `--name` (or `--name=...`) appears in args. We

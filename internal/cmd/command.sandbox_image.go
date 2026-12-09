@@ -29,18 +29,18 @@ func init() {
 }
 
 func commandSandboxImageList(ctx *CommandContext, flags *cmd.SandboxImageListFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	params := managementapi.ListImagesParams{TeamId: teamID}
-	items, truncated, err := sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.SandboxImage, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := client.API().ListImages(ctx, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	var truncated bool
+	items, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (items []managementapi.SandboxImage, err error) {
+		params := managementapi.ListImagesParams{TeamId: teamID}
+		items, truncated, err = sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.SandboxImage, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := client.API().ListImages(ctx, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing sandbox images: %w", err)
@@ -77,11 +77,9 @@ func commandSandboxImageList(ctx *CommandContext, flags *cmd.SandboxImageListFla
 }
 
 func commandSandboxImageDescribe(ctx *CommandContext, flags *cmd.SandboxImageRefCommandFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	image, err := client.API().GetImage(ctx, flags.Name, managementapi.GetImageParams{TeamId: teamID})
+	image, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxImage, error) {
+		return client.API().GetImage(ctx, flags.Name, managementapi.GetImageParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("describing sandbox image %s: %w", flags.Name, err)
 	}
@@ -136,11 +134,15 @@ func commandSandboxImagePush(ctx *CommandContext, flags *cmd.SandboxImagePushFla
 	}
 	// 0 is not sent, so the server's defaults apply.
 	options.Memory, options.Volume = flags.Memory, flags.Volume
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	if _, err := client.Images().Push(ctx, options); err != nil {
+	// The client and team the push was made with, which after a pick are the
+	// chosen team's, also wait for and describe the image. A push the team
+	// was ambiguous for is rejected before its source is uploaded.
+	var client *sandbox.Client
+	var teamID *string
+	if _, err := sandboxCallWithTeam(ctx, flags.Team, func(c *sandbox.Client, id *string) (*sandbox.ImageInfo, error) {
+		client, teamID = c, id
+		return c.Images().Push(ctx, options)
+	}); err != nil {
 		if ctx.Err() != nil {
 			return cmd.NewErrInterrupted(fmt.Errorf("stopped before the push of sandbox image %s finished, so nothing was built", flags.Name))
 		}
@@ -173,11 +175,9 @@ func commandSandboxImageDelete(ctx *CommandContext, flags *cmd.SandboxImageDelet
 			return err
 		}
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	image, err := client.API().DeleteImage(ctx, flags.Name, managementapi.DeleteImageParams{TeamId: teamID})
+	image, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxImage, error) {
+		return client.API().DeleteImage(ctx, flags.Name, managementapi.DeleteImageParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("deleting sandbox image %s: %w", flags.Name, err)
 	}
@@ -190,11 +190,9 @@ func commandSandboxImageDelete(ctx *CommandContext, flags *cmd.SandboxImageDelet
 }
 
 func commandSandboxImageLogs(ctx *CommandContext, flags *cmd.SandboxImageLogsFlags) error {
-	client, _, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	lines, err := client.Images().Logs(ctx, sandbox.ImageLogsOptions{Name: flags.Name, StartTime: flags.Start, EndTime: flags.End})
+	lines, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, _ *string) ([]sandbox.ImageLogLine, error) {
+		return client.Images().Logs(ctx, sandbox.ImageLogsOptions{Name: flags.Name, StartTime: flags.Start, EndTime: flags.End})
+	})
 	if err != nil {
 		return fmt.Errorf("getting build logs of sandbox image %s: %w", flags.Name, err)
 	}
@@ -217,18 +215,17 @@ func commandSandboxImageLogs(ctx *CommandContext, flags *cmd.SandboxImageLogsFla
 }
 
 func commandSandboxImageListTags(ctx *CommandContext, flags *cmd.SandboxImageRefCommandFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	params := managementapi.ListImageTagsParams{TeamId: teamID}
-	items, _, err := sandboxCollectPages(0, func(cursor *string, pageLimit int) ([]managementapi.SandboxImageTag, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := client.API().ListImageTags(ctx, flags.Name, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	items, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) ([]managementapi.SandboxImageTag, error) {
+		params := managementapi.ListImageTagsParams{TeamId: teamID}
+		items, _, err := sandboxCollectPages(0, func(cursor *string, pageLimit int) ([]managementapi.SandboxImageTag, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := client.API().ListImageTags(ctx, flags.Name, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing tags of sandbox image %s: %w", flags.Name, err)
@@ -258,7 +255,12 @@ func commandSandboxImageListTags(ctx *CommandContext, flags *cmd.SandboxImageRef
 }
 
 func commandSandboxImageListLibrary(ctx *CommandContext, _ *cmd.SandboxImageListLibraryFlags) error {
-	client, _, err := ctx.NewSandboxClient("")
+	management, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	// Starter images take no team, so the client is given none.
+	client, err := ctx.NewSandboxClient(management, nil)
 	if err != nil {
 		return err
 	}

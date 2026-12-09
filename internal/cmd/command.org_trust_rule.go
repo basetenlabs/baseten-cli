@@ -14,6 +14,7 @@ func init() {
 	Register("org trust-rule list", commandOrgTrustRuleList)
 	Register("org trust-rule describe", commandOrgTrustRuleDescribe)
 	Register("org trust-rule update", commandOrgTrustRuleUpdate)
+	Register("org trust-rule verify", commandOrgTrustRuleVerify)
 	Register("org trust-rule delete", commandOrgTrustRuleDelete)
 }
 
@@ -257,4 +258,26 @@ func commandOrgTrustRuleDelete(ctx *CommandContext, flags *cmd.OrgTrustRuleDelet
 	}
 	ctx.Logf("Deleted trust rule %s\n", tomb.Id)
 	return nil
+}
+
+func commandOrgTrustRuleVerify(ctx *CommandContext, flags *cmd.OrgTrustRuleVerifyFlags) error {
+	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	req := managementapi.VerifyAccessTrustRuleRequest{
+		IdentityProviderId: flags.IdentityProviderID,
+		Condition:          flags.Condition,
+		Audience:           flags.Audience,
+	}
+	if flags.IdentityProviderName != "" {
+		if req.IdentityProviderId, err = orgIdentityProviderIDByName(ctx, cl.API(), flags.IdentityProviderName); err != nil {
+			return err
+		}
+	}
+	verification, err := cl.API().PostAccessTrustRulesVerify(ctx, req)
+	if err != nil {
+		return fmt.Errorf("verifying trust rule: %w", err)
+	}
+	return outputOrgVerification(ctx, verification, "Trust rule")
 }

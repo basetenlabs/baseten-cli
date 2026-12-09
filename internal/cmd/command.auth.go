@@ -25,6 +25,7 @@ func init() {
 	Register("auth logout", commandAuthLogout)
 	Register("auth switch", commandAuthSwitch)
 	Register("auth status", commandAuthStatus)
+	Register("auth workload-identity-token", commandAuthWorkloadIdentityToken)
 	Register("auth list", commandAuthList)
 	Register("auth config describe", commandAuthConfigDescribe)
 	Register("auth config update", commandAuthConfigUpdate)
@@ -167,7 +168,8 @@ func revokeOAuthSession(ctx *CommandContext, profileName string) error {
 }
 
 // clearCachedTokens forgets the Grid tokens `grid token` cached for a profile,
-// and the sandbox token sandbox commands cached.
+// the sandbox token sandbox commands cached, the drive token drive commands
+// cached, and the volume tokens volume commands cached.
 func clearCachedTokens(ctx *CommandContext, store *auth.Store, profileName string) error {
 	session, err := auth.ResolveSession(profileName, "")
 	if err != nil {
@@ -180,7 +182,13 @@ func clearCachedTokens(ctx *CommandContext, store *auth.Store, profileName strin
 	if err := store.ClearGridTokens(ctx, auth.GridTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()}); err != nil {
 		return err
 	}
-	return store.ClearSandboxToken(ctx, auth.SandboxTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()})
+	if err := store.ClearSandboxToken(ctx, auth.SandboxTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()}); err != nil {
+		return err
+	}
+	if err := store.ClearDriveToken(ctx, auth.DriveTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()}); err != nil {
+		return err
+	}
+	return store.ClearVolumeTokens(ctx, auth.VolumeTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()})
 }
 
 func commandAuthSwitch(ctx *CommandContext, flags *cmd.AuthSwitchFlags) error {
@@ -250,6 +258,33 @@ func commandAuthStatus(ctx *CommandContext, flags *cmd.AuthStatusFlags) error {
 		return err
 	}
 
+	if wi := session.WorkloadIdentity(); wi != nil {
+		remoteURL := session.RemoteURL()
+		if remoteURL == "" {
+			remoteURL = "https://app.baseten.co"
+		}
+		if ctx.JSON {
+			ctx.OutputJSON(cmd.AuthStatusResult{
+				RemoteURL:              remoteURL,
+				AuthType:               "workload_identity",
+				RequireExplicitProfile: af.RequireExplicitProfile,
+				Source:                 "workload_identity",
+				TrustRuleID:            wi.TrustRuleID,
+				IdentityTokenFile:      wi.IdentityTokenFile,
+				IdentityTokenInline:    wi.IdentityToken != "",
+			})
+		} else {
+			// The inline token is a credential, so only where it comes from is shown.
+			tokenLine := "Identity token file: " + wi.IdentityTokenFile
+			if wi.IdentityToken != "" {
+				tokenLine = "Identity token: from " + auth.WorkloadIdentityTokenEnv
+			}
+			ctx.Outputf("Using workload identity\n  Trust rule: %s\n  %s\n  Remote: %s\n",
+				wi.TrustRuleID, tokenLine, hyperlink(ctx.Stdout, remoteURL))
+		}
+		return nil
+	}
+
 	if session.IsEphemeral() {
 		remoteURL := session.RemoteURL()
 		if remoteURL == "" {
@@ -260,6 +295,7 @@ func commandAuthStatus(ctx *CommandContext, flags *cmd.AuthStatusFlags) error {
 				RemoteURL:              remoteURL,
 				AuthType:               string(auth.AuthTypeAPIKey),
 				RequireExplicitProfile: af.RequireExplicitProfile,
+				Source:                 "api_key_env",
 			})
 		} else {
 			ctx.Outputf("Using API key from BASETEN_API_KEY\n  Remote: %s\n", hyperlink(ctx.Stdout, remoteURL))
@@ -286,6 +322,7 @@ func commandAuthStatus(ctx *CommandContext, flags *cmd.AuthStatusFlags) error {
 			RemoteURL:              profile.RemoteURL,
 			AuthType:               string(profile.AuthType),
 			RequireExplicitProfile: af.RequireExplicitProfile,
+			Source:                 "profile",
 		})
 	} else {
 		ctx.Outputf("%s\n  Remote: %s\n  Auth type: %s\n", profileName, hyperlink(ctx.Stdout, profile.RemoteURL), profile.AuthType)
@@ -293,6 +330,38 @@ func commandAuthStatus(ctx *CommandContext, flags *cmd.AuthStatusFlags) error {
 			ctx.OutputLine("  Explicit profile selection: required")
 		}
 	}
+	return nil
+}
+
+// commandAuthWorkloadIdentityToken prints an access token exchanged through
+// workload identity.
+func commandAuthWorkloadIdentityToken(ctx *CommandContext, flags *cmd.AuthWorkloadIdentityTokenFlags) error {
+	session, err := ctx.authInfo.Session()
+	if err != nil {
+		return err
+	}
+	if session.WorkloadIdentity() == nil {
+		return cmd.NewErrUsagef("workload identity is not configured; set %s and %s or %s",
+			auth.WorkloadIdentityTrustRuleIDEnv, auth.WorkloadIdentityTokenFileEnv, auth.WorkloadIdentityTokenEnv)
+	}
+	transport, _, err := ctx.AuthTransport()
+	if err != nil {
+		return err
+	}
+	token, err := transport.AccessToken(ctx)
+	if err != nil {
+		return err
+	}
+	if ctx.JSON {
+		result := cmd.AuthWorkloadIdentityTokenResult{Token: token.Token}
+		if !token.ExpiresAt.IsZero() {
+			expiresAt := token.ExpiresAt.UTC()
+			result.ExpiresAt = &expiresAt
+		}
+		ctx.OutputJSON(result)
+		return nil
+	}
+	ctx.Outputf("%s\n", token.Token)
 	return nil
 }
 

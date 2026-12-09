@@ -197,16 +197,7 @@ func commandVolumePull(ctx *CommandContext, flags *cmd.VolumePullFlags) error {
 			"ref %s names a namespace, and there is no tree to download; name a volume, "+
 				"a version, or a path within one", ref)
 	}
-	transfer, err := ctx.NewVolumeTransfer()
-	if err != nil {
-		return err
-	}
-
-	ctx.Logf("Downloading %s into %s...\n", ref, dir)
-	progress, stopProgress := volumeProgressLogger(ctx)
-	defer stopProgress()
-	started := ctx.Now()
-	result, err := transfer.PullVolume(ctx, client.PullVolumeOptions{
+	result, elapsed, transferDuration, err := volumePull(ctx, client.PullVolumeOptions{
 		Ref:          ref,
 		Hosting:      volumeHosting(flags.VolumeHostingFlags),
 		DestDir:      dir,
@@ -214,22 +205,10 @@ func commandVolumePull(ctx *CommandContext, flags *cmd.VolumePullFlags) error {
 		Include:      flags.Include,
 		Restart:      flags.Restart,
 		StripRefPath: flags.StripPrefix,
-		Hasher:       volumeHasher,
-		Store:        &volumeObjectStore{ctx: ctx},
-		Progress:     progress,
 		Concurrency:  volumeConcurrency(flags.VolumeTransferFlags, 0),
 	})
-	elapsed := ctx.Now().Sub(started)
-	transferDuration := stopProgress()
 	if err != nil {
-		// The SDK exposes no typed error for a non-empty destination. Match
-		// its specific diagnostic until it provides one, without rewriting
-		// arbitrary occurrences of option names in paths or other errors.
-		const overwriteHint = " is not empty; set Overwrite to write into it"
-		if strings.HasSuffix(err.Error(), overwriteHint) {
-			return cmd.NewErrGeneric(fmt.Errorf("downloading %s: %s is not empty; use --overwrite to write into it, or choose an empty directory", ref, strings.TrimSuffix(err.Error(), overwriteHint)))
-		}
-		return fmt.Errorf("downloading %s: %w", ref, err)
+		return err
 	}
 
 	// Containment findings a volume published before the containment rule can
@@ -269,6 +248,38 @@ func commandVolumePull(ctx *CommandContext, flags *cmd.VolumePullFlags) error {
 		ctx.Outputf("Selected:    %d of %d files\n", result.SelectedFiles, result.TotalFiles)
 	}
 	return nil
+}
+
+// volumePull runs a pull with the hasher, store and progress every pull
+// shares, timing it. opts carries what the caller chose: the ref, the
+// destination, and how to write into it.
+func volumePull(ctx *CommandContext, opts client.PullVolumeOptions) (result *client.PullVolumeResult, elapsed, transferDuration time.Duration, err error) {
+	transfer, err := ctx.NewVolumeTransfer()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+
+	ctx.Logf("Downloading %s into %s...\n", opts.Ref, opts.DestDir)
+	progress, stopProgress := volumeProgressLogger(ctx)
+	defer stopProgress()
+	opts.Hasher = volumeHasher
+	opts.Store = &volumeObjectStore{ctx: ctx}
+	opts.Progress = progress
+	started := ctx.Now()
+	result, err = transfer.PullVolume(ctx, opts)
+	elapsed = ctx.Now().Sub(started)
+	transferDuration = stopProgress()
+	if err != nil {
+		// The SDK exposes no typed error for a non-empty destination. Match
+		// its specific diagnostic until it provides one, without rewriting
+		// arbitrary occurrences of option names in paths or other errors.
+		const overwriteHint = " is not empty; set Overwrite to write into it"
+		if strings.HasSuffix(err.Error(), overwriteHint) {
+			return nil, 0, 0, cmd.NewErrGeneric(fmt.Errorf("downloading %s: %s is not empty; use --overwrite to write into it, or choose an empty directory", opts.Ref, strings.TrimSuffix(err.Error(), overwriteHint)))
+		}
+		return nil, 0, 0, fmt.Errorf("downloading %s: %w", opts.Ref, err)
+	}
+	return result, elapsed, transferDuration, nil
 }
 
 // volumeHasher is the hash the content addressing is defined in terms of: an

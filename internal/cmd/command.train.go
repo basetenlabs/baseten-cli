@@ -998,6 +998,7 @@ func commandTrainPush(ctx *CommandContext, flags *cmd.TrainPushFlags) error {
 	args = trussArg(args, "entrypoint", flags.Entrypoint)
 	args = trussIntArg(args, "priority", flags.Priority)
 	args = trussBoolArg(args, "spot", flags.Spot)
+	args = trussBoolArg(args, "runtime-oidc", flags.RuntimeOIDC)
 	// Interactive triggers are hyphenated in this CLI and underscored downstream,
 	// like every other multi-word value.
 	args = trussArg(args, "interactive", strings.ReplaceAll(flags.Interactive, "-", "_"))

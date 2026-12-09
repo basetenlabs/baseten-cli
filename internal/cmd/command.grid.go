@@ -230,11 +230,14 @@ func gridLoadHarnessSetupRoutes(ctx *CommandContext, api *managementapi.Client, 
 	return team, listed, nil
 }
 
-// gridHelperPath returns the CLI the harnesses run for a credential: the baseten on PATH
-// when it is this binary, else this binary with a warning. The PATH entry is
-// kept unresolved so a Homebrew upgrade, which moves the symlink target, does
-// not break the helper.
+// gridHelperPath returns the fully qualified path in BASETEN_GRID_CLI_WRAPPER unchanged
+// when set. Otherwise, it returns the baseten on PATH when it is this binary,
+// else this binary with a warning. The PATH entry is kept unresolved so a
+// Homebrew upgrade, which moves the symlink target, does not break the helper.
 func gridHelperPath() (helper, warning string, err error) {
+	if wrapper := os.Getenv("BASETEN_GRID_CLI_WRAPPER"); wrapper != "" {
+		return wrapper, "", nil
+	}
 	if helper, err = os.Executable(); err != nil {
 		return "", "", err
 	}
@@ -367,7 +370,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 			targetHelper = &harness.Helper{Path: helper, Profile: target.record.Profile}
 		}
 		noOpenCodeServedModel := target.record.NoOpenCodeServedModel || !harness.HasOpenCode2(target.detection)
-		current, err := target.Prepare(target.detection.Path, callable, harness.PrepareOptions{Selection: selection.Selection, Endpoint: endpoint, Helper: targetHelper, CLI: helper, Installs: target.detection.Installs, NoClaudeServedModel: target.record.NoClaudeServedModel, NoPiServedModel: target.record.NoPiServedModel, NoOpenCodeServedModel: noOpenCodeServedModel, GitContext: target.record.GitContext, ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache, KeepChatGPTLogin: target.record.KeepChatGPTLogin})
+		current, err := target.Prepare(target.detection.Path, harness.SortRoutesByProvider(callable), harness.PrepareOptions{Selection: selection.Selection, Endpoint: endpoint, Helper: targetHelper, CLI: helper, Installs: target.detection.Installs, NoClaudeServedModel: target.record.NoClaudeServedModel, NoPiServedModel: target.record.NoPiServedModel, NoOpenCodeServedModel: noOpenCodeServedModel, GitContext: target.record.GitContext, ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache, KeepChatGPTLogin: target.record.KeepChatGPTLogin})
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target.Name(), err)
 		}
@@ -393,6 +396,12 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 	session, err := ctx.authInfo.Session()
 	if err != nil {
 		return err
+	}
+	// Workload identity has neither a profile the helper could resolve inside
+	// the harness nor a long-lived key to install.
+	if session.WorkloadIdentity() != nil {
+		return cmd.NewErrUsagef("harness setup needs a stored profile or an API key; workload identity " +
+			"credentials are short-lived and cannot be installed in a harness")
 	}
 	// With no current profile, sign in here instead of sending the user to
 	// auth login. The new profile becomes the current one, as auth login's
@@ -1972,23 +1981,28 @@ func commandGridToken(ctx *CommandContext, flags *cmd.GridTokenFlags) error {
 		return err
 	}
 	scope := auth.GridTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()}
-	token, err := store.GetGridToken(ctx, scope, teamID)
-	if err != nil {
-		return err
-	}
-	if token != nil && time.Until(token.ExpiresAt) > gridTokenMinimumLeft {
-		ctx.Output(token.Token + "\n")
-		return nil
+	persist := session.CachesCapabilityTokens()
+	if persist {
+		token, err := store.GetGridToken(ctx, scope, teamID)
+		if err != nil {
+			return err
+		}
+		if token != nil && time.Until(token.ExpiresAt) > gridTokenMinimumLeft {
+			ctx.Output(token.Token + "\n")
+			return nil
+		}
 	}
 	minted, err := cl.API().PostGridToken(ctx, managementapi.CreateGridTokenRequest{TeamId: &teamID})
 	if err != nil {
 		return fmt.Errorf("creating a Grid token: %w", err)
 	}
-	token = &auth.GridToken{Token: minted.Token, ExpiresAt: minted.ExpiresAt}
-	if err := store.SetGridToken(ctx, scope, teamID, *token, ctx.Warn); err != nil {
-		return err
+	if persist {
+		token := auth.GridToken{Token: minted.Token, ExpiresAt: minted.ExpiresAt}
+		if err := store.SetGridToken(ctx, scope, teamID, token, ctx.Warn); err != nil {
+			return err
+		}
 	}
-	ctx.Output(token.Token + "\n")
+	ctx.Output(minted.Token + "\n")
 	return nil
 }
 

@@ -169,3 +169,29 @@ func Test_Org_TrustRule_Delete_ByName(t *testing.T) {
 	h.Require.NoError(h.Execute("org", "trust-rule", "delete", "--name", "models-main-deploy", "--jq", ".id"))
 	h.Require.Equal("\"tr1\"\n", h.Stdout.String())
 }
+
+func Test_Org_TrustRule_Verify_ResolvesProviderName(t *testing.T) {
+	h := NewCommandHarness(t)
+	orgIdentityProviderRoutes(h)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/access/trust_rules/verify", 200, map[string]any{"valid": true})
+
+	h.Require.NoError(h.Execute("org", "trust-rule", "verify", "--identity-provider-name", "github-actions",
+		"--condition", "claims.sub == 'repo:acme/models:ref:refs/heads/main'", "--audience", "https://api.baseten.co"))
+	h.Require.Equal(map[string]any{
+		"identity_provider_id": "idp1",
+		"condition":            "claims.sub == 'repo:acme/models:ref:refs/heads/main'",
+		"audience":             "https://api.baseten.co",
+	}, m.FindCall("POST", "/v1/access/trust_rules/verify").BodyJSON(t))
+	h.Require.Contains(h.Stderr.String(), "Trust rule is valid")
+}
+
+func Test_Org_TrustRule_Verify_Invalid(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetRoute("POST", "/v1/access/trust_rules/verify", 200,
+		map[string]any{"valid": false, "error": "condition must pin claims.repository_owner_id"})
+
+	err := h.Execute("org", "trust-rule", "verify", "--identity-provider-id", "idp1",
+		"--condition", "claims.sub == 'x'", "--audience", "https://api.baseten.co")
+	h.Require.ErrorContains(err, "Trust rule isn't valid: condition must pin claims.repository_owner_id")
+}

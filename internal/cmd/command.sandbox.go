@@ -34,13 +34,15 @@ func init() {
 }
 
 func commandSandboxList(ctx *CommandContext, flags *cmd.SandboxListFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
+	if flags.ExternalID != "" && len(flags.Status) > 0 {
+		return cmd.NewErrUsagef("--external-id and --status cannot be combined")
 	}
-	params := managementapi.ListSandboxesParams{TeamId: teamID}
+	params := managementapi.ListSandboxesParams{}
 	if flags.Query != "" {
 		params.Q = &flags.Query
+	}
+	if flags.ExternalID != "" {
+		params.ExternalId = &flags.ExternalID
 	}
 	if len(flags.Status) > 0 {
 		statuses := make([]string, 0, len(flags.Status))
@@ -49,13 +51,18 @@ func commandSandboxList(ctx *CommandContext, flags *cmd.SandboxListFlags) error 
 		}
 		params.Status = &statuses
 	}
-	items, truncated, err := sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.Sandbox, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := client.API().ListSandboxes(ctx, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	var truncated bool
+	items, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (items []managementapi.Sandbox, err error) {
+		params.TeamId = teamID
+		items, truncated, err = sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.Sandbox, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := client.API().ListSandboxes(ctx, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing sandboxes: %w", err)
@@ -124,11 +131,9 @@ func sandboxCollectPages[T any](limit int, fetch func(cursor *string, pageLimit 
 }
 
 func commandSandboxDescribe(ctx *CommandContext, flags *cmd.SandboxDescribeFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	record, err := client.API().GetSandbox(ctx, flags.Name, managementapi.GetSandboxParams{TeamId: teamID})
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().GetSandbox(ctx, flags.Name, managementapi.GetSandboxParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("describing sandbox %s: %w", flags.Name, err)
 	}
@@ -153,17 +158,14 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 	if err != nil {
 		return err
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
 	request := managementapi.CreateSandboxRequest{
-		Volumes:   volumes,
-		Name:      sandboxOptionalString(flags.Name),
-		Region:    sandboxOptionalString(flags.Region),
-		Image:     sandboxOptionalString(flags.Image),
-		Envs:      envs,
-		Lifecycle: lifecycle,
+		Volumes:    volumes,
+		Name:       sandboxOptionalString(flags.Name),
+		Region:     sandboxOptionalString(flags.Region),
+		Image:      sandboxOptionalString(flags.Image),
+		ExternalId: sandboxOptionalString(flags.ExternalID),
+		Envs:       envs,
+		Lifecycle:  lifecycle,
 	}
 	if flags.IfNotExists {
 		request.CreateIfNotExists = &flags.IfNotExists
@@ -195,7 +197,9 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 		sandboxLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &sandboxLabels
 	}
-	record, err := client.API().CreateSandbox(ctx, managementapi.CreateSandboxParams{TeamId: teamID}, request)
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().CreateSandbox(ctx, managementapi.CreateSandboxParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("creating sandbox: %w", err)
 	}
@@ -206,6 +210,9 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 func commandSandboxUpdate(ctx *CommandContext, flags *cmd.SandboxUpdateFlags) error {
 	if flags.ClearLabels && len(flags.Label) > 0 {
 		return cmd.NewErrUsagef("--label and --clear-labels cannot be combined")
+	}
+	if flags.ClearExpiration && slices.ContainsFunc([]string{"idle-ttl", "max-age", "expires-at"}, ctx.Command.Flags().Changed) {
+		return cmd.NewErrUsagef("--clear-expiration cannot be combined with --idle-ttl, --max-age, or --expires-at")
 	}
 	envs, err := sandboxParseEnvs(flags.SandboxEnvFlags)
 	if err != nil {
@@ -223,16 +230,20 @@ func commandSandboxUpdate(ctx *CommandContext, flags *cmd.SandboxUpdateFlags) er
 	if err != nil {
 		return err
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
+	if flags.ClearExpiration {
+		if lifecycle == nil {
+			lifecycle = &managementapi.SandboxLifecycle{}
+		}
+		lifecycle.ExpirationPolicies = &[]managementapi.SandboxExpirationPolicy{}
 	}
-	request := managementapi.UpdateSandboxRequest{Envs: envs, Lifecycle: lifecycle}
+	request := managementapi.UpdateSandboxRequest{Envs: envs, Lifecycle: lifecycle, ExternalId: sandboxOptionalString(flags.ExternalID)}
 	if labels != nil {
 		sandboxLabels := managementapi.SandboxMetadataLabels(labels)
 		request.Labels = &sandboxLabels
 	}
-	record, err := client.API().UpdateSandbox(ctx, flags.Name, managementapi.UpdateSandboxParams{TeamId: teamID}, request)
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().UpdateSandbox(ctx, flags.Name, managementapi.UpdateSandboxParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("updating sandbox %s: %w", flags.Name, err)
 	}
@@ -246,11 +257,9 @@ func commandSandboxDelete(ctx *CommandContext, flags *cmd.SandboxDeleteFlags) er
 			return err
 		}
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	record, err := client.API().DeleteSandbox(ctx, flags.Name, managementapi.DeleteSandboxParams{TeamId: teamID})
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.Sandbox, error) {
+		return client.API().DeleteSandbox(ctx, flags.Name, managementapi.DeleteSandboxParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("deleting sandbox %s: %w", flags.Name, err)
 	}
@@ -456,15 +465,33 @@ func commandSandboxConnect(ctx *CommandContext, flags *cmd.SandboxConnectFlags) 
 
 // sandboxInstance gets a handle to work in a sandbox.
 func sandboxInstance(ctx *CommandContext, ref cmd.SandboxRefFlags) (*sandbox.Sandbox, error) {
-	client, _, err := ctx.NewSandboxClient(ref.Team)
-	if err != nil {
-		return nil, err
-	}
-	instance, err := client.Get(ctx, sandbox.GetOptions{Name: ref.Name})
+	instance, err := sandboxCallWithTeam(ctx, ref.Team, func(client *sandbox.Client, _ *string) (*sandbox.Sandbox, error) {
+		return client.Get(ctx, sandbox.GetOptions{Name: ref.Name})
+	})
 	if err != nil {
 		return nil, fmt.Errorf("getting sandbox %s: %w", ref.Name, err)
 	}
 	return instance, nil
+}
+
+// sandboxCallWithTeam is [CallWithTeam] for sandbox commands, giving call a
+// sandbox client for the team as well as its ID.
+func sandboxCallWithTeam[T any](ctx *CommandContext, team string, call func(client *sandbox.Client, teamID *string) (T, error)) (T, error) {
+	management, err := ctx.NewManagementClient()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	// The client is made for each try, since it acts in the team it is made
+	// for.
+	return CallWithTeam(ctx, management.API(), team, func(teamID *string) (T, error) {
+		client, err := ctx.NewSandboxClient(management, teamID)
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		return call(client, teamID)
+	})
 }
 
 // sandboxTokenExpiryLeeway is how long before its stated expiry a cached token
@@ -472,8 +499,9 @@ func sandboxInstance(ctx *CommandContext, ref cmd.SandboxRefFlags) (*sandbox.San
 const sandboxTokenExpiryLeeway = 60 * time.Second
 
 // sandboxTokenProvider returns a provider of sandbox tokens minted through
-// managementClient. A token is cached in memory for this process and in the
-// auth store across invocations, so each command does not wait on a mint.
+// managementClient. A token is cached in memory for this process and, unless
+// the session rules it out, in the auth store across invocations, so each
+// command does not wait on a mint.
 // Temporary, until the sandbox APIs accept other credentials.
 func sandboxTokenProvider(ctx *CommandContext, managementClient *client.ManagementClient) (sandbox.TokenProvider, error) {
 	remote, err := ctx.authInfo.Remote()
@@ -489,6 +517,7 @@ func sandboxTokenProvider(ctx *CommandContext, managementClient *client.Manageme
 		return nil, err
 	}
 	scope := auth.SandboxTokenScope{ManagementURL: remote.ManagementURL(), Identity: session.CacheIdentity()}
+	persist := session.CachesCapabilityTokens()
 	var mu sync.Mutex
 	var current *auth.SandboxToken
 	return func(tokenCtx context.Context, opts sandbox.TokenProviderOptions) (string, error) {
@@ -503,13 +532,15 @@ func sandboxTokenProvider(ctx *CommandContext, managementClient *client.Manageme
 		if usable(current) {
 			return current.Token, nil
 		}
-		stored, err := store.GetSandboxToken(tokenCtx, scope)
-		if err != nil {
-			return "", err
-		}
-		if usable(stored) {
-			current = stored
-			return current.Token, nil
+		if persist {
+			stored, err := store.GetSandboxToken(tokenCtx, scope)
+			if err != nil {
+				return "", err
+			}
+			if usable(stored) {
+				current = stored
+				return current.Token, nil
+			}
 		}
 		minted, err := managementClient.API().PostToken(tokenCtx, managementapi.CreateTokenRequest{
 			Scopes: []managementapi.TokenScope{managementapi.TokenScope_sandboxes},
@@ -518,6 +549,9 @@ func sandboxTokenProvider(ctx *CommandContext, managementClient *client.Manageme
 			return "", err
 		}
 		current = &auth.SandboxToken{Token: minted.Token, ExpiresAt: minted.ExpiresAt}
+		if !persist {
+			return current.Token, nil
+		}
 		if err := store.SetSandboxToken(tokenCtx, scope, *current); err != nil {
 			return "", err
 		}

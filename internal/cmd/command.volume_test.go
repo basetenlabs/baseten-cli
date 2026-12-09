@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/basetenlabs/baseten-cli/internal/cmd"
 	"github.com/basetenlabs/baseten-go/client"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
+	"github.com/zalando/go-keyring"
 )
 
 // volumeTestTime is what every fixture records, so a test asserting on output
@@ -2076,4 +2080,162 @@ func Test_Volume_Hosting_RefusesAnUnknownValue(t *testing.T) {
 	h := NewCommandHarness(t)
 	err := h.Execute("volume", "ls", "--hosting", "private")
 	h.Require.ErrorContains(err, "baseten-cloud")
+}
+
+// volumeTokenAPI fakes both sides of a volume token: the management API's
+// exchange, which mints numbered tokens, and the volume API, which records the
+// token each request carries and refuses the ones marked refused. Every other
+// volume API request answers not found, so commands fail once they have sent
+// their token, which is all these tests look at.
+type volumeTokenAPI struct {
+	t *testing.T
+
+	mu      sync.Mutex
+	ttl     time.Duration
+	minted  []string
+	sent    []string
+	refused map[string]bool
+}
+
+func newVolumeTokenAPI(h *CommandHarness) *volumeTokenAPI {
+	// Each Execute is a separate invocation sharing this keyring, which is
+	// where the cache carries tokens from one to the next.
+	keyring.MockInit()
+	h.T.Cleanup(keyring.MockInit)
+	api := &volumeTokenAPI{t: h.T, ttl: time.Hour, refused: map[string]bool{}}
+
+	volumes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		api.mu.Lock()
+		if ok {
+			api.sent = append(api.sent, token)
+		}
+		refused := api.refused[token]
+		api.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !ok || refused {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"UNAUTHENTICATED","message":"token refused"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"NOT_FOUND","message":"no such volume"}}`))
+	}))
+	h.T.Cleanup(volumes.Close)
+
+	h.MockManagementAPI().SetRouteFunc("POST", "/v1/volumes/token", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Scopes     []string `json:"scopes"`
+			Namespaces []string `json:"namespaces"`
+			Volumes    []string `json:"volumes"`
+			Hosting    string   `json:"hosting"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		api.mu.Lock()
+		token := fmt.Sprintf("vt-%d", len(api.minted)+1)
+		api.minted = append(api.minted, token)
+		ttl := api.ttl
+		api.mu.Unlock()
+		hosting := req.Hosting
+		if hosting == "" {
+			hosting = "BASETEN_CLOUD"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":        token,
+			"bdn_endpoint": volumes.URL,
+			"expires_at":   time.Now().Add(ttl).UTC().Format(time.RFC3339),
+			"scopes":       req.Scopes,
+			"namespaces":   req.Namespaces,
+			"volumes":      req.Volumes,
+			"hosting":      hosting,
+		})
+	})
+	return api
+}
+
+// run executes one invocation, which is expected to fail at the volume API,
+// and returns the distinct tokens it sent there, in order.
+func (a *volumeTokenAPI) run(h *CommandHarness, args ...string) []string {
+	a.t.Helper()
+	h.Require.Error(h.Execute(args...))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sent := slices.Compact(a.sent)
+	a.sent = nil
+	return sent
+}
+
+func (a *volumeTokenAPI) mintedTokens() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.minted)
+}
+
+func (a *volumeTokenAPI) refuse(token string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refused[token] = true
+}
+
+func Test_Volume_Ls_ReusesCachedToken(t *testing.T) {
+	h := NewCommandHarness(t)
+	api := newVolumeTokenAPI(h)
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-1"}, api.mintedTokens())
+}
+
+func Test_Volume_Ls_ReusesPushToken(t *testing.T) {
+	// A push's token also carries PULL, which covers a read.
+	h := NewCommandHarness(t)
+	api := newVolumeTokenAPI(h)
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "push", t.TempDir(), "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-1"}, api.mintedTokens())
+}
+
+func Test_Volume_Push_DoesNotReuseReadToken(t *testing.T) {
+	h := NewCommandHarness(t)
+	api := newVolumeTokenAPI(h)
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-2"}, api.run(h, "volume", "push", t.TempDir(), "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-1", "vt-2"}, api.mintedTokens())
+}
+
+func Test_Volume_Ls_DoesNotReuseTokenForOtherTarget(t *testing.T) {
+	h := NewCommandHarness(t)
+	api := newVolumeTokenAPI(h)
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-2"}, api.run(h, "volume", "ls", "bdn:models/llama", "--hosting", "single-tenant"))
+	h.Require.Equal([]string{"vt-3"}, api.run(h, "volume", "ls", "bdn:models/mistral"))
+	h.Require.Equal([]string{"vt-4"}, api.run(h, "volume", "ls", "bdn:other/llama"))
+	// Each is still cached for its own target.
+	h.Require.Equal([]string{"vt-2"}, api.run(h, "volume", "ls", "bdn:models/llama", "--hosting", "single-tenant"))
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+}
+
+func Test_Volume_Ls_DoesNotReuseTokenNearExpiry(t *testing.T) {
+	// Inside the CLI's reuse margin, but outside the SDK's refresh margin, so
+	// the run that minted it still uses it.
+	h := NewCommandHarness(t)
+	api := newVolumeTokenAPI(h)
+	api.ttl = 150 * time.Second
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-2"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+}
+
+func Test_Volume_Ls_ForgetsRefusedToken(t *testing.T) {
+	h := NewCommandHarness(t)
+	api := newVolumeTokenAPI(h)
+	h.Require.Equal([]string{"vt-1"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	api.refuse("vt-1")
+	// The cached token is tried, refused, and replaced within the run.
+	h.Require.Equal([]string{"vt-1", "vt-2"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	// The next run goes straight to the replacement.
+	h.Require.Equal([]string{"vt-2"}, api.run(h, "volume", "ls", "bdn:models/llama"))
+	h.Require.Equal([]string{"vt-1", "vt-2"}, api.mintedTokens())
 }

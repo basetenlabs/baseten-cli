@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -49,6 +50,9 @@ type CommandHarness struct {
 // Tests can override any of these with a subsequent t.Setenv before Execute.
 func NewCommandHarness(t *testing.T) *CommandHarness {
 	t.Setenv("BASETEN_API_KEY", "test-key")
+	t.Setenv("BASETEN_WORKLOAD_IDENTITY_TOKEN_FILE", "")
+	t.Setenv("BASETEN_WORKLOAD_IDENTITY_TOKEN", "")
+	t.Setenv("BASETEN_WORKLOAD_IDENTITY_TRUST_RULE_ID", "")
 	t.Setenv("BASETEN_REMOTE_URL", "http://127.0.0.1:1")
 	t.Setenv("BASETEN_MANAGEMENT_API_URL_OVERRIDE", "http://127.0.0.1:1")
 	t.Setenv("BASETEN_CONFIG_DIR", t.TempDir())
@@ -259,6 +263,47 @@ func TestHelpFooterMentionsHelpOutput(t *testing.T) {
 	h := NewCommandHarness(t)
 	h.Require.NoError(h.Execute("model", "push", "--help"))
 	h.Require.Contains(h.Stdout.String(), "--help-output")
+}
+
+func TestHelpFooterMentionsHelpTreeOnlyAtRoot(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("--help"))
+	h.Require.Contains(h.Stdout.String(), "--help-tree")
+
+	h = NewCommandHarness(t)
+	h.Require.NoError(h.Execute("model", "push", "--help"))
+	h.Require.NotContains(h.Stdout.String(), "--help-tree")
+}
+
+func TestHelpTreeRoot(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("--help-tree"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "COMMANDS")
+	h.Require.Contains(out, "COMMAND TREE")
+	// Match structure without depending on sibling order or position.
+	h.Require.Regexp(`(?m)^ +[├└]── auth: .*\blogin\b`, out)
+	h.Require.Regexp(`(?m)^ +│   [├└]── config: .*\bdescribe\b`, out)
+	// Hidden commands are left out.
+	h.Require.NotContains(out, "claude-served-model")
+}
+
+func TestHelpTreeSubtree(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("model", "deployment", "--help-tree"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "baseten model deployment: activate, config,")
+	h.Require.Contains(out, "└── replica: terminate")
+	h.Require.NotContains(out, "environment:")
+}
+
+func TestHelpTreeWithHelpOutput(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("--help-output", "--help-tree"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "EXIT CODES")
+	h.Require.Contains(out, "COMMAND TREE")
+	h.Require.Less(strings.Index(out, "EXIT CODES"), strings.Index(out, "COMMAND TREE"))
 }
 
 func TestParentWithHoistedRequiredFlagShowsHelp(t *testing.T) {
