@@ -1058,6 +1058,7 @@ func Test_Train_Push_ForwardsFlags(t *testing.T) {
 		"--entrypoint", "./run.sh",
 		"--priority", "10",
 		"--spot",
+		"--runtime-oidc",
 		"--interactive", "on-failure",
 		"--interactive-timeout", "90m",
 	))
@@ -1071,6 +1072,7 @@ func Test_Train_Push_ForwardsFlags(t *testing.T) {
 		"--entrypoint", "./run.sh",
 		"--priority", "10",
 		"--spot",
+		"--runtime-oidc",
 		// Hyphenated here, underscored downstream, and a duration in whole minutes.
 		"--interactive", "on_failure",
 		"--interactive-timeout-minutes", "90",
