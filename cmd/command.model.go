@@ -26,9 +26,7 @@ var commandModel = Command{
 				"--instance-type, the autoscaling flags, --request-backpressure-policy, " +
 				"--autoscaling-schedule-update-json and the --override-* promotion flags all " +
 				"require --environment: they apply through the promotion into that environment, " +
-				"so they cannot be used with --develop or --watch either. The first three " +
-				"configure the new deployment, and the environment keeps them once the promotion " +
-				"completes. The --override-* flags apply to this promotion only.",
+				"so they cannot be used with --develop, --watch or --deactivated either.",
 			Flags: ModelPushFlags{},
 			Output: &CommandOutput[ModelPushResult]{
 				TextDescription: "Narrative summary on stdout: success banner, deployment status, " +

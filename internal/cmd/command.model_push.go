@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -72,21 +71,22 @@ func commandModelPush(ctx *CommandContext, flags *cmd.ModelPushFlags) error {
 	if flags.InstanceType != "" && flags.PreserveEnvInstanceType {
 		return cmd.NewErrUsagef("--instance-type cannot be combined with --preserve-env-instance-type")
 	}
-	// The API rejects every push-time setting without an environment, so say so
-	// before the archive is built and upload credentials are requested.
+	// The API rejects every push-time setting without an environment. Name the
+	// flags rather than the API fields it reports.
 	if flags.Environment == "" {
 		var set []string
-		if flags.InstanceType != "" {
-			set = append(set, "--instance-type")
+		for _, name := range []string{
+			"instance-type", "request-backpressure-policy", "autoscaling-schedule-update-json",
+			"min-replica", "max-replica", "autoscaling-window", "scale-down-delay", "concurrency-target",
+			"target-utilization-percentage", "target-in-flight-tokens", "max-scale-down-rate",
+			"override-redeploy-on-promotion", "override-rolling-deploy", "override-promotion-cleanup-strategy",
+			"override-rolling-deploy-strategy", "override-max-surge-percent", "override-max-unavailable-percent",
+			"override-stabilization-time-seconds", "override-replica-overhead-percent",
+		} {
+			if ctx.Command.Flags().Changed(name) {
+				set = append(set, "--"+name)
+			}
 		}
-		if flags.RequestBackpressurePolicy.IsSet() {
-			set = append(set, "--request-backpressure-policy")
-		}
-		if flags.AutoscalingScheduleUpdateJSON.IsSet() {
-			set = append(set, "--autoscaling-schedule-update-json")
-		}
-		set = append(set, setOptionalFlagNames(flags.AutoscalingSettingsFlags)...)
-		set = append(set, setOptionalFlagNames(flags.PromotionSettingsOverrideFlags)...)
 		if len(set) > 0 {
 			return cmd.NewErrUsagef("%s can only be used with --environment", strings.Join(set, ", "))
 		}
@@ -482,9 +482,7 @@ func runModelPushGit(ctx context.Context, dir string, args ...string) (string, b
 }
 
 // applyModelPushSettings maps the deployment and promotion settings flags onto
-// the push, sending only the groups whose flags were passed. Which of them need
-// --environment is the server's call, so a push without it gets the server's
-// error rather than a CLI one.
+// the push, sending only the groups whose flags were passed.
 func applyModelPushSettings(opts *client.PushModelOptions, flags *cmd.ModelPushFlags) error {
 	opts.BasePayload.AutoscalingSettings = deploymentSettingsGroupOrNil(autoscalingSettingsFromFlags(flags.AutoscalingSettingsFlags))
 	if flags.RequestBackpressurePolicy.IsSet() {
@@ -500,19 +498,6 @@ func applyModelPushSettings(opts *client.PushModelOptions, flags *cmd.ModelPushF
 	}
 	opts.BasePayload.PromotionSettingsOverride = deploymentSettingsGroupOrNil(promotionSettingsOverrideFromFlags(flags.PromotionSettingsOverrideFlags))
 	return nil
-}
-
-// setOptionalFlagNames lists, as "--name", the OptionalFlag fields of a flag
-// group that were passed on the command line.
-func setOptionalFlagNames(group any) []string {
-	val := reflect.ValueOf(group)
-	var names []string
-	for i := range val.NumField() {
-		if f, ok := val.Field(i).Interface().(interface{ IsSet() bool }); ok && f.IsSet() {
-			names = append(names, "--"+val.Type().Field(i).Tag.Get("flag"))
-		}
-	}
-	return names
 }
 
 // announceModelPush prints the pre-push narrative to stderr.

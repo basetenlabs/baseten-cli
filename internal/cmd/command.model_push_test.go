@@ -949,6 +949,7 @@ func Test_Model_Push_SettingsWithoutEnvironmentIsUsageError(t *testing.T) {
 		"autoscaling_schedule": {[]string{"--autoscaling-schedule-update-json", `{"delete_schedules":["s-1"]}`}, "--autoscaling-schedule-update-json can only be used with --environment"},
 		"promotion_override":   {[]string{"--override-rolling-deploy", "true"}, "--override-rolling-deploy can only be used with --environment"},
 		"develop":              {[]string{"--develop", "--max-replica", "2"}, "--max-replica can only be used with --environment"},
+		"deactivated":          {[]string{"--deactivated", "--min-replica", "1"}, "--min-replica can only be used with --environment"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newModelPushHarness(t)
