@@ -31,6 +31,34 @@ func Test_Sandbox_Process_Start_SendsBackgroundOptions(t *testing.T) {
 		"--wait-for-port")
 }
 
+func Test_Sandbox_Process_Start_TimeoutZeroMeansNoLimit(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+	m.SetRoute("POST", "/process", 200, sandboxTestProcess("9", "running", 0))
+
+	for i, tc := range []struct {
+		args    []string
+		timeout any
+	}{
+		{nil, nil},
+		{[]string{"--timeout", "0s"}, float64(0)},
+		{[]string{"--timeout", "2m"}, float64(120)},
+		{[]string{"--timeout", "1500ms"}, float64(2)},
+	} {
+		args := append([]string{"sandbox", "process", "start", "--name", "sbx-1", "--keep-alive"}, tc.args...)
+		h.Require.NoError(h.Execute(append(args, "--", "sleep", "900")...))
+		body := sandboxTestCalls(m, "POST", "/process")[i].BodyJSON(t)
+		_, sent := body["timeout"]
+		h.Require.Equal(tc.timeout != nil, sent, "args %v", tc.args)
+		h.Require.Equal(tc.timeout, body["timeout"], "args %v", tc.args)
+	}
+
+	h.Require.ErrorContains(h.Execute("sandbox", "process", "start", "--name", "sbx-1", "--timeout=-1s", "--", "x"),
+		"--timeout must not be negative")
+	h.Require.Len(sandboxTestCalls(m, "POST", "/process"), 4)
+}
+
 func Test_Sandbox_Process_List_JSONIsAPIRecord(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)
