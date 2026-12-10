@@ -21,6 +21,7 @@ type Remote struct {
 	inferenceBaseURL      string
 	inferenceHostSuffix   string
 	inferenceModelAPIHost string
+	modelAPIInferenceURL  string
 }
 
 // NewRemote resolves the remote URL (flag arg, then BASETEN_REMOTE_URL, then
@@ -77,6 +78,9 @@ func NewRemote(remoteURL string) (*Remote, error) {
 	if v := os.Getenv("BASETEN_INFERENCE_BASE_URL_OVERRIDE"); v != "" {
 		r.inferenceBaseURL = v
 	}
+	if v := os.Getenv("BASETEN_MODEL_API_INFERENCE_URL_OVERRIDE"); v != "" {
+		r.modelAPIInferenceURL = strings.TrimRight(v, "/")
+	}
 	return r, nil
 }
 
@@ -99,6 +103,9 @@ func (r *Remote) ManagementURL() string {
 // inference on this remote, e.g. https://inference.baseten.co. OpenAI-shaped
 // routes (e.g. /v1/chat/completions) live underneath it.
 func (r *Remote) ModelAPIInferenceURL() string {
+	if r.modelAPIInferenceURL != "" {
+		return r.modelAPIInferenceURL
+	}
 	return r.scheme + "://" + r.inferenceModelAPIHost
 }
 
