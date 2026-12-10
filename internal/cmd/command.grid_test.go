@@ -430,7 +430,7 @@ func Test_Grid_Setup_TextSummary(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "Grid is set up. Restart Claude Code to load the changes.\n")
 	h.Require.Contains(h.Stderr.String(), "Undo with: baseten grid teardown --harness claude --config-dir '"+dir+"'", "a custom --config-dir needs its own teardown command")
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--verbose"))
-	for _, want := range []string{"Team: Engineering", "Primary route     acme/primary", "Background route  deepseek-ai/DeepSeek-V4.1-Flash", "Already configured"} {
+	for _, want := range []string{"Team: Engineering", "Primary route     acme/primary", "Background route  acme/primary", "Already configured"} {
 		h.Require.Contains(h.Stdout.String(), want)
 	}
 	h.Require.NotContains(h.Stdout.String(), "Available routes")
@@ -614,17 +614,17 @@ func Test_Grid_Setup_OpenCodeFormatFollowsTheFile(t *testing.T) {
 	h.Require.Contains(settings["providers"], "baseten-harness")
 	h.Require.NotContains(settings, "provider")
 	h.Require.NotContains(settings, "small_model")
-	h.Require.Equal("baseten-harness/deepseek-ai/DeepSeek-V4.1-Flash", settings["agents"].(map[string]any)["title"].(map[string]any)["model"])
+	h.Require.NotContains(settings, "agents", "no title model without a chosen background route")
 
 	h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--output", "json"))
 	var statuses public.GridStatusList
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &statuses))
 	h.Require.Equal("configured", statuses.Items[0].State)
 	h.Require.Equal("acme/primary", statuses.Items[0].DefaultRoute)
-	h.Require.Equal("deepseek-ai/DeepSeek-V4.1-Flash", statuses.Items[0].BackgroundRoute)
+	h.Require.Empty(statuses.Items[0].BackgroundRoute)
 	h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--verbose"))
 	h.Require.Contains(h.Stderr.String(), "providers.baseten-harness")
-	h.Require.Contains(h.Stderr.String(), "agents.title.model")
+	h.Require.NotContains(h.Stderr.String(), "agents.title.model")
 	h.Require.NotContains(h.Stderr.String(), " provider.baseten-harness")
 
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--config-dir", dir, "--yes"))
@@ -873,14 +873,14 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			wantBackground: "acme/background",
 		},
 		{
-			name:        "server background missing from routes falls back to the default",
+			name:        "server background missing from routes falls back to the primary route",
 			harnessName: "claude",
 			endpoint: func(api *MockManagementAPI) {
 				api.SetRoute("GET", "/v1/grid/team_settings", 200, claudeHarnessDefaultsBody("acme/server", "acme/missing"))
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/server",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/server",
 		},
 		{
 			name:        "server defaults without a primary still seed the background",
@@ -908,14 +908,14 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:           "an unrouted routes settings endpoint falls back to positional",
 			harnessName:    "claude",
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:        "a routes settings error falls back to positional",
@@ -925,7 +925,7 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:        "a malformed routes settings response falls back to positional",
@@ -935,7 +935,7 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:        "both route flags set skip the fetch",
@@ -3197,7 +3197,8 @@ func Test_Grid_OpenCodeServedModel_RealOpenCode2(t *testing.T) {
 	for _, part := range toast {
 		h.Require.Contains(screen, part, "the TUI toasts the router route and the model that served the final response")
 	}
-	h.Require.Equal([]string{"acme/auto", "acme/auto"}, slices.DeleteFunc(models, func(model string) bool { return model != "acme/auto" }))
+	// Without a background route, OpenCode titles the session with the primary route too.
+	h.Require.Equal([]string{"acme/auto", "acme/auto", "acme/auto"}, slices.DeleteFunc(models, func(model string) bool { return model != "acme/auto" }))
 
 	screen, models = tui(auto, "BASETEN_OPENCODE_SERVED_MODEL=0")
 	h.Require.NotContains(screen, "Served model", "BASETEN_OPENCODE_SERVED_MODEL=0 turns the display off")
@@ -3563,7 +3564,7 @@ func Test_Grid_Setup_RoutesByAPIFormat(t *testing.T) {
 
 	claude := readHarnessSettings(t, "claude", filepath.Join(root, "claude", "settings.json"))
 	h.Require.Equal("acme/claude", claude["model"])
-	h.Require.Equal([]any{"acme/claude", "acme/open", "deepseek-ai/DeepSeek-V4.1-Flash"}, claude["availableModels"])
+	h.Require.Equal([]any{"acme/claude", "acme/open"}, claude["availableModels"])
 	h.Require.Equal("acme/gpt", readHarnessSettings(t, "codex", filepath.Join(root, "codex", "config.toml"))["model"])
 	h.Require.Equal([]string{"acme/gpt", "acme/open"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
 	h.Require.Contains(h.Stderr.String(), "Skipping routes without usable model metadata: acme/new, acme/future")
@@ -3926,9 +3927,10 @@ func harnessSetupRoutes(t *testing.T, root string) map[string][2]string {
 	h := map[string][2]string{"claude": {claude["model"].(string), env["ANTHROPIC_SMALL_FAST_MODEL"].(string)}}
 	if path := filepath.Join(root, "opencode", "opencode.json"); fileExists(path) {
 		openCode := readHarnessSettings(t, "opencode", path)
+		background, _ := openCode["small_model"].(string)
 		h["opencode"] = [2]string{
 			strings.TrimPrefix(openCode["model"].(string), "baseten-harness/"),
-			strings.TrimPrefix(openCode["small_model"].(string), "baseten-harness/"),
+			strings.TrimPrefix(background, "baseten-harness/"),
 		}
 	}
 	if path := filepath.Join(root, "codex", "config.toml"); fileExists(path) {
@@ -4027,7 +4029,7 @@ func Test_Grid_Setup_DefaultsSetupCannotUse(t *testing.T) {
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--yes"))
 	h.Require.NotContains(h.Stderr.String(), "warning")
 	// Skipped roles keep the CLI's defaults.
-	h.Require.Equal([2]string{"acme/primary", "deepseek-ai/DeepSeek-V4.1-Flash"}, harnessSetupRoutes(t, root)["claude"])
+	h.Require.Equal([2]string{"acme/primary", "acme/primary"}, harnessSetupRoutes(t, root)["claude"])
 
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--verbose", "--dry-run"))
 	for _, role := range []string{"primary", "background"} {
@@ -4107,7 +4109,7 @@ func Test_Grid_Setup_NoDefaults(t *testing.T) {
 			respond(api)
 			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--harness", "opencode", "--harness", "codex", "--dry-run"))
 			h.Require.Contains(h.Stdout.String(), "Primary route     acme/primary (CLI default)")
-			h.Require.Contains(h.Stdout.String(), "Background route  deepseek-ai/DeepSeek-V4.1-Flash (CLI default)")
+			h.Require.Contains(h.Stdout.String(), "Background route  acme/primary (CLI default)")
 			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--harness", "opencode", "--harness", "codex", "--yes"))
 			if name == "failing" {
 				h.Require.Contains(h.Stderr.String(), "warning: could not read harness defaults, using CLI defaults")
@@ -4115,8 +4117,8 @@ func Test_Grid_Setup_NoDefaults(t *testing.T) {
 				h.Require.NotContains(h.Stderr.String(), "warning")
 			}
 			h.Require.Equal(map[string][2]string{
-				"claude":   {"acme/primary", "deepseek-ai/DeepSeek-V4.1-Flash"},
-				"opencode": {"acme/primary", "deepseek-ai/DeepSeek-V4.1-Flash"},
+				"claude":   {"acme/primary", "acme/primary"},
+				"opencode": {"acme/primary", ""},
 				"codex":    {"acme/primary", ""},
 			}, harnessSetupRoutes(t, root))
 		})
@@ -4195,8 +4197,8 @@ func Test_Grid_Setup_RecordsSyncOptions(t *testing.T) {
 	h.Require.Equal(api.URL, record.ManagementURL)
 	h.Require.Equal("team-b", record.TeamID)
 	h.Require.Equal(harness.CredentialSourceHelper, record.CredentialSource)
-	h.Require.Equal("acme/primary", record.Route)
-	h.Require.Equal("acme/second", record.BackgroundRoute)
+	h.Require.Equal(harness.RouteName("acme/primary"), record.Route)
+	h.Require.Equal(harness.RouteName("acme/second"), record.BackgroundRoute)
 	h.Require.Empty(record.SubagentRoute, "unset flags stay empty so sync follows defaults")
 	h.Require.Equal("alice", record.Profile)
 
@@ -4275,12 +4277,12 @@ func Test_Grid_Sync_FallsBackWhenRouteVanishes(t *testing.T) {
 	settings := readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))
 	h.Require.Equal("acme/bg", settings["env"].(map[string]any)["ANTHROPIC_SMALL_FAST_MODEL"])
 
-	// The team removes acme/bg; sync falls back to the default and records it.
+	// The team removes acme/bg; sync falls back to the primary route and records it.
 	setHarnessRoutes(api, "acme/primary")
 	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
-	h.Require.Contains(h.Stderr.String(), `warning: claude: background route "acme/bg" no longer exists; using "deepseek-ai/DeepSeek-V4.1-Flash"`)
+	h.Require.Contains(h.Stderr.String(), `warning: claude: background route "acme/bg" no longer exists; using "acme/primary"`)
 	settings = readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))
-	h.Require.Equal("deepseek-ai/DeepSeek-V4.1-Flash", settings["env"].(map[string]any)["ANTHROPIC_SMALL_FAST_MODEL"])
+	h.Require.Equal("acme/primary", settings["env"].(map[string]any)["ANTHROPIC_SMALL_FAST_MODEL"])
 	h.Require.Empty(harnessRecordFile(t).Harnesses["claude"].BackgroundRoute, "the fallback is recorded for the next sync")
 
 	// The next sync is up to date and does not warn again.
@@ -4349,7 +4351,7 @@ func Test_Grid_Sync_ServerDefaults(t *testing.T) {
 			setDefaults("claude", "claude")
 			setHarnessRoutes(api, "acme/claude")
 			h.Require.NoError(h.Execute("grid", "sync", "--dry-run"))
-			h.Require.Equal("acme/primary", harnessRecordFile(t).Harnesses[tc.name].Route)
+			h.Require.Equal(harness.RouteName("acme/primary"), harnessRecordFile(t).Harnesses[tc.name].Route)
 			h.Require.Equal(modelID("primary"), primaryModel())
 			h.Require.NoError(h.Execute("grid", "sync", "--yes"))
 			h.Require.Greater(countCalls(api, "GET", harnessDefaultsPath), calls)
@@ -4385,7 +4387,7 @@ func Test_Grid_Sync_DryRun(t *testing.T) {
 		h.Require.True(item.Changed)
 	}
 	h.Require.Len(readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))["modelPicker"].(map[string]any)["options"], 1, "no files changed")
-	h.Require.Equal("acme/primary", harnessRecordFile(t).Harnesses["claude"].BackgroundRoute, "no record changes")
+	h.Require.Equal(harness.RouteName("acme/primary"), harnessRecordFile(t).Harnesses["claude"].BackgroundRoute, "no record changes")
 	h.Require.Equal(keys, countCalls(api, "POST", "/v1/teams/team-a/api_keys"), "no key created")
 }
 
@@ -4879,7 +4881,7 @@ func Test_Grid_Setup_ServerResolvedTeamAcrossPagesAndSync(t *testing.T) {
 	h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-b/api_keys"))
 	h.Require.Equal(0, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
 	h.Require.Equal("team-b", harnessRecordFile(t).Harnesses["opencode"].TeamID)
-	h.Require.Equal("acme/second", harnessRecordFile(t).Harnesses["opencode"].Route)
+	h.Require.Equal(harness.RouteName("acme/second"), harnessRecordFile(t).Harnesses["opencode"].Route)
 
 	// Sync stays with the saved team even after the caller joins another team.
 	api.SetRoute("GET", "/v1/teams", 200, gridTwoTeams)
@@ -4892,7 +4894,7 @@ func Test_Grid_Setup_ServerResolvedTeamAcrossPagesAndSync(t *testing.T) {
 	}
 	h.Require.Contains(h.Stderr.String(), "All configured harnesses are up to date")
 	h.Require.Equal("team-b", harnessRecordFile(t).Harnesses["opencode"].TeamID)
-	h.Require.Equal("acme/second", harnessRecordFile(t).Harnesses["opencode"].Route)
+	h.Require.Equal(harness.RouteName("acme/second"), harnessRecordFile(t).Harnesses["opencode"].Route)
 }
 
 func Test_Grid_Setup_ServerTeamResolutionFailureHasNoSideEffects(t *testing.T) {
@@ -5454,10 +5456,10 @@ func Test_Grid_Setup_RouteIDsConfigureNamesAndSync(t *testing.T) {
 	h.Require.Equal("acme/subagent", env["CLAUDE_CODE_SUBAGENT_MODEL"])
 	h.Require.Equal([]any{"acme/fallback"}, settings["fallbackModel"])
 	record := harnessRecordFile(t).Harnesses["claude"]
-	h.Require.Equal("acme/primary", record.Route)
-	h.Require.Equal("acme/background", record.BackgroundRoute)
-	h.Require.Equal("acme/subagent", record.SubagentRoute)
-	h.Require.Equal("acme/fallback", record.FallbackRoute)
+	h.Require.Equal(harness.RouteName("acme/primary"), record.Route)
+	h.Require.Equal(harness.RouteName("acme/background"), record.BackgroundRoute)
+	h.Require.Equal(harness.RouteName("acme/subagent"), record.SubagentRoute)
+	h.Require.Equal(harness.RouteName("acme/fallback"), record.FallbackRoute)
 	h.Require.Equal(1, countCalls(api, "GET", "/v1/grid/routes"))
 	for _, call := range api.Calls() {
 		h.Require.False(strings.HasPrefix(call.Path, "/v1/grid/routes/"), "resolve IDs from the fetched route list")

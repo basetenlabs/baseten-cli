@@ -192,8 +192,19 @@ func desktopOpenCodeBinaries() []string {
 	return nil
 }
 
-func (openCodeHarness) BackgroundRoute(s Selection) string {
-	return cmp.Or(s.Background, defaultBackgroundRoute)
+func (openCodeHarness) HasBackgroundRole() bool { return true }
+
+func (openCodeHarness) BackgroundRoute(s Selection) RouteName {
+	// Unset, OpenCode titles with the primary model; on an intelligent route SEG sends those side requests to its background target.
+	return cmp.Or(s.Background, s.Primary)
+}
+
+// openCodeBackgroundSetting leaves the title model to OpenCode unless a background route was chosen.
+func openCodeBackgroundSetting(path []string, s Selection) setting {
+	if s.Background == "" {
+		return setting{Path: path}
+	}
+	return desired(path, providerID+"/"+string(s.Background))
 }
 
 // Routes returns every route, since OpenCode picks each route's API by its target.
@@ -238,14 +249,14 @@ func (openCodeHarness) Prepare(path string, routes []Route, opts PrepareOptions)
 		}
 		if explicitSubagent {
 			for _, path := range subagentPaths {
-				values = append(values, desired(path, providerID+"/"+s.Subagent))
+				values = append(values, desired(path, providerID+"/"+string(s.Subagent)))
 			}
 		} else {
 			// A refresh may retire the route an earlier --subagent-route-id selected.
 			for _, key := range subagentPaths {
 				model, _ := get(current, key).Data.(string)
 				route, ours := strings.CutPrefix(model, providerID+"/")
-				if ours && !slices.ContainsFunc(routes, func(r Route) bool { return r.Name == route }) {
+				if ours && !slices.ContainsFunc(routes, func(r Route) bool { return r.Name == RouteName(route) }) {
 					values = append(values, setting{Path: key})
 				}
 			}
@@ -333,7 +344,7 @@ func openCodeIntelligentRouteLabels(routes []Route) map[string]string {
 	labels := map[string]string{}
 	for _, r := range routes {
 		if r.IntelligentRoute {
-			labels[r.Name] = cmp.Or(r.DisplayName, r.Name)
+			labels[string(r.Name)] = cmp.Or(r.DisplayName, string(r.Name))
 		}
 	}
 	return labels
@@ -366,10 +377,6 @@ func openCodeGeminiBaseURL(endpoint string) string {
 // openCodeV1Settings builds the original settings format.
 func openCodeV1Settings(routes []Route, s Selection, endpoint, bearer string) []setting {
 	models := map[string]any{}
-	if s.Background == "" {
-		s.Background = defaultBackgroundRoute
-		models[defaultBackgroundRoute] = map[string]any{"name": "DeepSeek V4.1 Flash"}
-	}
 	for _, r := range routes {
 		variants := map[string]any{}
 		for _, level := range xhighReasoningLevels(r.ReasoningLevels) {
@@ -397,11 +404,11 @@ func openCodeV1Settings(routes []Route, s Selection, endpoint, bearer string) []
 			}
 			model["provider"] = provider
 		}
-		models[r.Name] = model
+		models[string(r.Name)] = model
 	}
 	return []setting{
-		desired([]string{"model"}, providerID+"/"+s.Primary),
-		desired(openCodeV1BackgroundPath, providerID+"/"+s.Background),
+		desired([]string{"model"}, providerID+"/"+string(s.Primary)),
+		openCodeBackgroundSetting(openCodeV1BackgroundPath, s),
 		desired(openCodeV1ProviderPath, map[string]any{
 			"npm":  "@ai-sdk/openai-compatible",
 			"name": "Baseten",
@@ -418,10 +425,6 @@ func openCodeV1Settings(routes []Route, s Selection, endpoint, bearer string) []
 // openCodeV2Settings builds OpenCode 2's native settings format.
 func openCodeV2Settings(routes []Route, s Selection, endpoint, bearer string) []setting {
 	models := map[string]any{}
-	if s.Background == "" {
-		s.Background = defaultBackgroundRoute
-		models[defaultBackgroundRoute] = map[string]any{"name": "DeepSeek V4.1 Flash"}
-	}
 	for _, r := range routes {
 		variants := []any{}
 		for _, level := range xhighReasoningLevels(r.ReasoningLevels) {
@@ -444,11 +447,11 @@ func openCodeV2Settings(routes []Route, s Selection, endpoint, bearer string) []
 				model["settings"] = map[string]any{"baseURL": openCodeGeminiBaseURL(endpoint)}
 			}
 		}
-		models[r.Name] = model
+		models[string(r.Name)] = model
 	}
 	return []setting{
-		desired([]string{"model"}, providerID+"/"+s.Primary),
-		desired(openCodeV2BackgroundPath, providerID+"/"+s.Background),
+		desired([]string{"model"}, providerID+"/"+string(s.Primary)),
+		openCodeBackgroundSetting(openCodeV2BackgroundPath, s),
 		desired(openCodeV2ProviderPath, map[string]any{
 			"name":     "Baseten",
 			"package":  openCodeV2Packages["@ai-sdk/openai-compatible"],
@@ -586,17 +589,16 @@ func (openCodeHarness) Inspect(d Detection) (Status, error) {
 	}
 	if !get(data, providerPath).Exists {
 		r.State = StateIncomplete
-	} else if !strings.HasPrefix(r.DefaultRoute, providerID+"/") {
+	} else if !strings.HasPrefix(string(r.DefaultRoute), providerID+"/") {
 		r.State = StateInactive
 	}
-	r.DefaultRoute = strings.TrimPrefix(r.DefaultRoute, providerID+"/")
+	r.DefaultRoute = RouteName(strings.TrimPrefix(string(r.DefaultRoute), providerID+"/"))
 	small, _ := get(data, backgroundPath).Data.(string)
-	r.BackgroundRoute = strings.TrimPrefix(small, providerID+"/")
+	r.BackgroundRoute = RouteName(strings.TrimPrefix(small, providerID+"/"))
 	labels := map[string]string{}
 	models, _ := get(data, append(slices.Clone(providerPath), "models")).Data.(map[string]any)
 	for name, model := range models {
-		// The default background model is not a route, so it is not listed.
-		if row, ok := model.(map[string]any); ok && name != defaultBackgroundRoute {
+		if row, ok := model.(map[string]any); ok {
 			labels[name], _ = row["name"].(string)
 		}
 	}
