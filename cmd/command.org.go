@@ -9,7 +9,7 @@ import (
 var commandOrg = Command{
 	Name:        "org",
 	Summary:     "Manage organization resources",
-	Description: "Manage API keys, secrets, billing, and workload identity federation for the active organization.",
+	Description: "Manage API keys, secrets, billing, telemetry exports, and workload identity federation for the active organization.",
 	Children: []Command{
 		{
 			Name:    "access-check",
@@ -455,6 +455,7 @@ var commandOrg = Command{
 		commandOrgRoleAssignment,
 		commandOrgServiceAccount,
 		commandOrgTeam,
+		commandOrgTelemetryExport,
 		commandOrgTrustRule,
 	},
 }
