@@ -85,7 +85,7 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 	if len(profiles) == 1 {
 		ctx.Logf("Connections use profile %q by default.\n", profiles[0])
 	} else if len(profiles) > 1 {
-		ctx.Logf("Connections try profiles %q in order by default.\n", profiles)
+		ctx.Logf("Connections try profiles %s in order by default.\n", strings.Join(profiles, ", "))
 	}
 	ctx.LogLine("Connect with:")
 	ctx.Logf("   deployment:    %s\n", inlineCodeStyle.Render("ssh model-<model-id>-<deployment-id>.ssh.baseten.co"))
@@ -100,7 +100,6 @@ func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
 	// profile fails is the connection refused, with each profile's reason.
 	candidates := sshProfileCandidates(ctx, flags.DefaultProfile)
 	var failures []string
-	var errs []error
 	for i, profile := range candidates {
 		if i > 0 {
 			ctx.authInfo.Reset()
@@ -120,20 +119,10 @@ func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
 			}
 			return nil
 		}
-		errs = append(errs, err)
+		if len(candidates) == 1 {
+			return err
+		}
 		failures = append(failures, fmt.Sprintf("  profile %q: %v", profile, err))
-	}
-	if len(errs) == 1 {
-		return errs[0]
-	}
-	// A failure that does not depend on the profile (a bad hostname, a missing
-	// keypair) repeats for each one, so report it once.
-	same := true
-	for _, err := range errs[1:] {
-		same = same && err.Error() == errs[0].Error()
-	}
-	if same {
-		return fmt.Errorf("%w (tried profiles %q)", errs[0], candidates)
 	}
 	return fmt.Errorf("no configured profile could sign for %s:\n%s", ctx.Args[0], strings.Join(failures, "\n"))
 }
