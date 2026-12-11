@@ -22,9 +22,10 @@ var commandSSH = Command{
 				"    ssh model-<model-id>-<deployment-id>.ssh.baseten.co\n" +
 				"    ssh training-job-<job-id>-<node>.ssh.baseten.co\n\n" +
 				"The connection is authenticated with the profile selected at setup time " +
-				"(--profile or the current profile). Run setup once per profile to reach workloads " +
-				"on several remotes: each run adds its profile to the ones already configured, and " +
-				"connections try them in that order until one finds the workload. Re-run to refresh " +
+				"(--profile or the current profile); re-running setup replaces it. To reach workloads " +
+				"on several remotes, run setup once per profile with --append-profile: each run adds " +
+				"its profile to the ones already configured, and connections try them in that order " +
+				"until one finds the workload. Re-run to refresh " +
 				"the keypair and config block. Setup fails if ~/.ssh/config already configures these hosts outside the " +
 				"managed block (for example from 'truss ssh setup').",
 			Flags: SSHSetupFlags{},
@@ -44,7 +45,7 @@ var commandSSH = Command{
 					},
 					{
 						Description: "Add a second profile; connections try prod, then staging.",
-						Command:     "baseten ssh setup --profile staging",
+						Command:     "baseten ssh setup --profile staging --append-profile",
 					},
 				},
 				JQExample: CommandExample{
@@ -102,6 +103,8 @@ var commandSSH = Command{
 // SSHSetupFlags configures `baseten ssh setup`.
 type SSHSetupFlags struct {
 	CommandFlags
+
+	AppendProfile bool `flag:"append-profile" desc:"Add this run's profile to the profiles already configured instead of replacing them. Connections try the profiles in the order they were added."`
 }
 
 // SSHSignFlags configures `baseten ssh sign`. The workload hostname is a

@@ -48,12 +48,15 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 		profile = ""
 	}
 
-	// Add to, rather than replace, the profiles earlier runs pinned: workload
-	// hostnames do not name a remote, so a user reaching workloads on several
-	// remotes runs setup once per profile and connections try each in turn.
-	profiles, err := ssh.ConfiguredProfiles()
-	if err != nil {
-		return err
+	// With --append-profile, add to rather than replace the profiles earlier
+	// runs pinned: workload hostnames do not name a remote, so a user reaching
+	// workloads on several remotes runs setup once per profile and connections
+	// try each in turn.
+	var profiles []string
+	if flags.AppendProfile {
+		if profiles, err = ssh.ConfiguredProfiles(); err != nil {
+			return err
+		}
 	}
 	if profile != "" && !slices.Contains(profiles, profile) {
 		profiles = append(profiles, profile)

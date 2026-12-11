@@ -393,8 +393,8 @@ func Test_SSH_Setup_AddsProfilesAcrossRuns(t *testing.T) {
     "dev"
   ]`)
 
-	// A second profile is added after the first rather than replacing it.
-	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod"))
+	// With --append-profile, a second profile is added after the first.
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod", "--append-profile"))
 	h.Require.Contains(h.Stderr.String(), `Connections try profiles "dev", "prod" in order by default.`)
 	cfg, err := os.ReadFile(configPath)
 	h.Require.NoError(err)
@@ -403,10 +403,16 @@ func Test_SSH_Setup_AddsProfilesAcrossRuns(t *testing.T) {
 	h.Require.Equal(1, strings.Count(string(cfg), "# --- baseten-cli-ssh ---"))
 
 	// Re-running for a pinned profile keeps the list and its order.
-	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "dev"))
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "dev", "--append-profile"))
 	again, err := os.ReadFile(configPath)
 	h.Require.NoError(err)
 	h.Require.Equal(string(cfg), string(again))
+
+	// Without --append-profile, the run's profile replaces the list.
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod"))
+	replaced, err := os.ReadFile(configPath)
+	h.Require.NoError(err)
+	h.Require.Contains(string(replaced), "baseten ssh sign --default-profile=prod %n")
 }
 
 func Test_SSH_Setup_AddsToSingleProfileConfig(t *testing.T) {
@@ -420,7 +426,7 @@ func Test_SSH_Setup_AddsToSingleProfileConfig(t *testing.T) {
 		"# --- end baseten-cli-ssh ---\n"
 	h.Require.NoError(os.WriteFile(configPath, []byte(legacy), 0o644))
 
-	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod", "--output", "json"))
+	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod", "--append-profile", "--output", "json"))
 	h.Require.Contains(h.Stdout.String(), `"profile": "prod"`)
 	cfg, err := os.ReadFile(configPath)
 	h.Require.NoError(err)
@@ -434,7 +440,7 @@ func Test_SSH_Setup_UnpinnedRunKeepsPinnedProfiles(t *testing.T) {
 
 	// BASETEN_API_KEY selects no stored profile, so this run pins nothing new.
 	t.Setenv("BASETEN_API_KEY", "ephemeral")
-	h.Require.NoError(h.Execute("ssh", "setup"))
+	h.Require.NoError(h.Execute("ssh", "setup", "--append-profile"))
 	cfg, err := os.ReadFile(configPath)
 	h.Require.NoError(err)
 	h.Require.Contains(string(cfg), "baseten ssh sign --default-profile=dev %n")
