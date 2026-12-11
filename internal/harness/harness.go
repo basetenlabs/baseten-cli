@@ -141,15 +141,35 @@ func (h *Helper) args(name string) []string {
 	return []string{"grid", "token", "--harness", name, "--profile", h.Profile}
 }
 
-func (h *Helper) shellCommand(name string) string {
-	quote := shellQuote
-	if runtime.GOOS == "windows" {
-		quote = cmdQuote
+func (h *Helper) shellCommand(name string) (string, error) {
+	exe, err := QuoteShellArg("Grid helper path", h.Path)
+	if err != nil {
+		return "", err
 	}
-	return quote(h.Path) + " grid token --harness " + name + " --profile " + quote(h.Profile)
+	profile, err := QuoteShellArg("profile name", h.Profile)
+	if err != nil {
+		return "", err
+	}
+	return exe + " grid token --harness " + name + " --profile " + profile, nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func QuoteShellArg(field, value string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return shellQuote(value), nil
+	}
+	if strings.ContainsAny(value, "%!\"\r\n") {
+		return "", fmt.Errorf("%s cannot contain %%, !, double quotes or line breaks on Windows", field)
+	}
+	return cmdQuote(value), nil
+}
+
+var commandContext = exec.CommandContext
+
+func CommandContext(ctx context.Context, binary string, args ...string) *exec.Cmd {
+	return commandContext(ctx, binary, args...)
+}
 
 func cmdQuote(s string) string {
 	parts := strings.Split(s, `"`)
@@ -547,7 +567,7 @@ func commandVersion(ctx context.Context, execer Execer, name string, args ...str
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	command := exec.CommandContext(ctx, name, args...)
+	command := CommandContext(ctx, name, args...)
 	command.Stdout = &out
 	if execer.Exec(command) != nil {
 		return ""

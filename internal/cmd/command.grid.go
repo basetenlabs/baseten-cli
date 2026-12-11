@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -383,6 +382,10 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 }
 
 func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
+	quotedDir, err := harness.QuoteShellArg("--config-dir", f.ConfigDir)
+	if err != nil {
+		return cmd.NewErrUsagef("%s", err)
+	}
 	if f.UseSessionCredential && f.KeyName != "" {
 		return cmd.NewErrUsagef("--key-name is not used with --use-session-credential; the session's API key already exists")
 	}
@@ -609,7 +612,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 	// The notice's plain teardown command misses a custom --config-dir.
 	if f.ConfigDir != "" {
 		for i := range targets {
-			ctx.Logf("Undo with: %s\n", gridFollowupCommand("teardown", targets[i].gridSelectedHarness, f.ConfigDir))
+			ctx.Logf("Undo with: baseten grid teardown --harness %s --config-dir %s\n", targets[i].Name(), quotedDir)
 		}
 	}
 	return nil
@@ -1355,18 +1358,6 @@ func commandGridTeardown(ctx *CommandContext, f *cmd.GridTeardownFlags) error {
 		outputGridPlansJSON(ctx, plans, deleted)
 	}
 	return nil
-}
-
-func gridFollowupCommand(action string, h gridSelectedHarness, configDir string) string {
-	command := "baseten grid " + action + " --harness " + h.Name()
-	if configDir != "" {
-		if runtime.GOOS == "windows" {
-			command += ` --config-dir "` + strings.ReplaceAll(configDir, `"`, `\"`) + `"`
-		} else {
-			command += " --config-dir '" + strings.ReplaceAll(configDir, "'", `'\''`) + "'"
-		}
-	}
-	return command
 }
 
 func outputGridPlansJSON(ctx *CommandContext, plans []*harness.Plan, deletedKeys []string) {

@@ -451,6 +451,9 @@ func Test_Grid_Setup_TextSummary(t *testing.T) {
 	h, _ := fakeGridAPI(t)
 	t.Setenv("BASETEN_GRID_CLI_WRAPPER", "")
 	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		dir = filepath.Join(dir, "my config") + `\`
+	}
 	bin := t.TempDir()
 	dummy := writeDummyBaseten(t, bin)
 	t.Setenv("PATH", bin)
@@ -460,7 +463,7 @@ func Test_Grid_Setup_TextSummary(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "Grid is set up. Restart Claude Code to load the changes.\n")
 	wantUndo := "Undo with: baseten grid teardown --harness claude --config-dir '" + dir + "'"
 	if runtime.GOOS == "windows" {
-		wantUndo = `Undo with: baseten grid teardown --harness claude --config-dir "` + dir + `"`
+		wantUndo = `Undo with: baseten grid teardown --harness claude --config-dir "` + dir + `\"`
 	}
 	h.Require.Contains(h.Stderr.String(), wantUndo, "a custom --config-dir needs its own teardown command")
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--verbose"))
@@ -1309,19 +1312,14 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 				setup = append(setup, "--use-session-credential")
 			} else {
 				t.Setenv("BASETEN_GRID_CLI_WRAPPER", tc.helper)
-				store := auth.NewStore(auth.StoreOptions{Dir: recordDir(t), InsecureStorage: true})
-				h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "grid-helper-test", api.URL, "test-key", true, nil))
-				session, err := auth.ResolveSession("grid-helper-test", "")
-				h.Require.NoError(err)
-				scope := auth.GridTokenScope{ManagementURL: api.URL, Identity: session.CacheIdentity()}
-				h.Require.NoError(store.SetGridToken(t.Context(), scope, "team-a", auth.GridToken{Token: "grid-helper-token", ExpiresAt: time.Now().Add(time.Hour)}, nil))
+				seedGridHelper(t, api.URL, "grid-helper-test")
 				setup = append(setup, "--profile", "grid-helper-test")
 			}
 			h.Require.NoError(h.Execute(setup...))
 
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
-			run := exec.CommandContext(ctx, binary, tc.args...)
+			run := harness.CommandContext(ctx, binary, tc.args...)
 			run.Dir = t.TempDir()
 			var gitContext string
 			if tc.name != "codex" {
@@ -1382,6 +1380,16 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedGridHelper(t *testing.T, url, profile string) {
+	t.Helper()
+	store := auth.NewStore(auth.StoreOptions{Dir: recordDir(t), InsecureStorage: true})
+	require.NoError(t, store.SetAPIKeyProfile(t.Context(), profile, url, "test-key", true, nil))
+	session, err := auth.ResolveSession(profile, "")
+	require.NoError(t, err)
+	scope := auth.GridTokenScope{ManagementURL: url, Identity: session.CacheIdentity()}
+	require.NoError(t, store.SetGridToken(t.Context(), scope, "team-a", auth.GridToken{Token: "grid-helper-token", ExpiresAt: time.Now().Add(time.Hour)}, nil))
 }
 
 func initHarnessGitRepo(t *testing.T, dir string) string {
@@ -2064,7 +2072,7 @@ func Test_Grid_ClaudeServedModel_RealClaudeCode(t *testing.T) {
 	defer cancel()
 	work, tmp := t.TempDir(), t.TempDir()
 	turn := func(args ...string) {
-		run := exec.CommandContext(ctx, binary, args...)
+		run := harness.CommandContext(ctx, binary, args...)
 		run.Dir = work
 		run.Env = appendWindowsProcessEnv([]string{
 			"HOME=" + root, "USERPROFILE=" + root, "CLAUDE_CONFIG_DIR=" + configDir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + tmp, "DISABLE_AUTOUPDATER=1",
@@ -2518,7 +2526,7 @@ func Test_Grid_PiServedModel_RealPi(t *testing.T) {
 		return command{Type: "set_model", Provider: "baseten-harness", ModelID: model}
 	}
 	session := func(env []string, args []string, commands ...command) {
-		run := exec.CommandContext(ctx, binary, append([]string{"--mode", "rpc"}, args...)...)
+		run := harness.CommandContext(ctx, binary, append([]string{"--mode", "rpc"}, args...)...)
 		run.Dir = work
 		run.Env = environment(env)
 		run.WaitDelay = 5 * time.Second
@@ -3543,7 +3551,7 @@ func Test_Grid_PiGitContext_RealPi(t *testing.T) {
 	prompt := func(dir string) string {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		command := exec.CommandContext(ctx, binary, "--print", "--no-session", "Reply with OK.")
+		command := harness.CommandContext(ctx, binary, "--print", "--no-session", "Reply with OK.")
 		command.Dir = dir
 		command.Env = []string{
 			"HOME=" + root, "PI_CODING_AGENT_DIR=" + configDir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir(), "PI_OFFLINE=1", "PI_TELEMETRY=0",

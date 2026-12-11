@@ -289,7 +289,11 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	}
 	if helper != nil {
 		// Removed, not blanked: a static token overrides the helper.
-		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, helper.shellCommand(ClaudeCode)))
+		command, err := helper.shellCommand(ClaudeCode)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, command))
 	} else {
 		// The helper is removed like teardown removes it; a static token
 		// overrides it anyway.

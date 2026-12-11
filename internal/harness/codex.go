@@ -108,7 +108,7 @@ func codexCommand(ctx context.Context, execer Execer, dir string, args ...string
 		return "", err
 	}
 	var out, errOut bytes.Buffer
-	command := exec.CommandContext(ctx, bin, args...)
+	command := CommandContext(ctx, bin, args...)
 	command.Env = append(os.Environ(), "CODEX_HOME="+dir)
 	command.Stdout, command.Stderr = &out, &errOut
 	if err := execer.Exec(command); err != nil {

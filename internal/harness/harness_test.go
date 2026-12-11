@@ -1888,7 +1888,8 @@ func TestCmdQuote(t *testing.T) {
 
 func TestHelperShellCommand(t *testing.T) {
 	h := &Helper{Path: `/tools/my baseten`, Profile: `alice`}
-	got := h.shellCommand(ClaudeCode)
+	got, err := h.shellCommand(ClaudeCode)
+	require.NoError(t, err)
 	if runtime.GOOS == "windows" {
 		require.Equal(t, `"/tools/my baseten" grid token --harness claude-code --profile "alice"`, got)
 	} else {
