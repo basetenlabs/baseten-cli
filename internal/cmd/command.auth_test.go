@@ -483,8 +483,10 @@ func Test_Auth_Login_RejectsWebAndKeyFlags(t *testing.T) {
 // deviceAuthServer mocks the device flow endpoints plus /v1/users/me.
 type deviceAuthServer struct {
 	*httptest.Server
-	DeviceAuthCalls  int
-	DeviceTokenCalls int
+	DeviceAuthCalls     int
+	DeviceTokenCalls    int
+	DeviceAuthClientID  string
+	DeviceTokenClientID string
 }
 
 func newDeviceAuthServer(t *testing.T) *deviceAuthServer {
@@ -494,6 +496,11 @@ func newDeviceAuthServer(t *testing.T) *deviceAuthServer {
 		switch r.URL.Path {
 		case "/v1/users/auth/device/authorize":
 			s.DeviceAuthCalls++
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s.DeviceAuthClientID = r.Form.Get("client_id")
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"device_code":               "dev-code-xyz",
@@ -508,6 +515,10 @@ func newDeviceAuthServer(t *testing.T) *deviceAuthServer {
 			if err := r.ParseForm(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
+			}
+			s.DeviceTokenClientID = r.Form.Get("client_id")
+			if user, _, ok := r.BasicAuth(); ok && s.DeviceTokenClientID == "" {
+				s.DeviceTokenClientID = user
 			}
 			if r.Form.Get("device_code") != "dev-code-xyz" {
 				http.Error(w, "bad device code", http.StatusBadRequest)
@@ -564,7 +575,9 @@ func Test_Auth_Login_Web_DeviceFlow(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.Equal("access-xyz", cred.AccessToken)
 	h.Require.Equal("refresh-xyz", cred.RefreshToken)
-	h.Require.Equal("baseten-cli-client", cred.ClientID)
+	h.Require.Equal("baseten-cli", cred.ClientID)
+	h.Require.Equal("baseten-cli", srv.DeviceAuthClientID)
+	h.Require.Equal("baseten-cli", srv.DeviceTokenClientID)
 }
 
 func Test_Auth_Login_Web_CancelDuringDeviceAuth(t *testing.T) {

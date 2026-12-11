@@ -23,7 +23,7 @@ func init() {
 }
 
 func commandGridRouteList(ctx *CommandContext, flags *cmd.GridRouteListFlags) error {
-	cl, err := ctx.NewManagementClient()
+	cl, err := ctx.NewGridManagementClient()
 	if err != nil {
 		return err
 	}

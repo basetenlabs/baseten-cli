@@ -418,7 +418,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		}
 		ctx.LogLine("Not logged in; signing in with your browser. To use an API key instead, run `baseten auth login --with-api-key` first.")
 		// Reported on stderr: stdout is for setup's own result.
-		profileName, user, err := loginWebProfile(ctx, store, remote, &cmd.AuthLoginFlags{})
+		profileName, user, err := loginWebProfile(ctx, store, remote, &cmd.AuthLoginFlags{}, gridOAuthClientID, true)
 		if err != nil {
 			return err
 		}
@@ -427,8 +427,37 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		if session, err = ctx.authInfo.Session(); err != nil {
 			return err
 		}
+	} else if session.ProfileName() != "" && !session.IsEphemeral() && !session.UsesAPIKey() && !f.DryRun && ctx.IsInteractive() {
+		// If every stored OAuth credential on the profile has expired, sign in
+		// again into the profile's long-lived Grid slot.
+		transport, _, err := ctx.GridAuthTransport()
+		if err != nil {
+			return err
+		}
+		if _, err := transport.AccessToken(ctx); err != nil {
+			store, err := NewAuthStore(false)
+			if err != nil {
+				return err
+			}
+			remote, err := ctx.authInfo.Remote()
+			if err != nil {
+				return err
+			}
+			ctx.LogLine("Session expired; signing in with your browser.")
+			loginFlags := &cmd.AuthLoginFlags{NoSwitch: true}
+			loginFlags.Profile = session.ProfileName()
+			profileName, user, err := loginWebProfile(ctx, store, remote, loginFlags, gridOAuthClientID, true)
+			if err != nil {
+				return err
+			}
+			ctx.Logf("Logged in as %s (%s), profile %s\n", deref(user.Email), deref(user.WorkspaceName), profileName)
+			ctx.authInfo.Reset()
+			if session, err = ctx.authInfo.Session(); err != nil {
+				return err
+			}
+		}
 	}
-	cl, err := ctx.NewManagementClient()
+	cl, err := ctx.NewGridManagementClient()
 	if err != nil {
 		return err
 	}
@@ -560,7 +589,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 			helperTargets = append(helperTargets, t.gridSelectedHarness)
 		case "":
 			if token == "" {
-				if token, err = gridEnsureHarnessToken(ctx, api, team, f.KeyName); err != nil {
+				if token, err = gridEnsureHarnessToken(ctx, team, f.KeyName); err != nil {
 					return err
 				}
 			}
@@ -712,7 +741,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 	if !harness.Supported() {
 		return errors.New("Grid harness integrations support only macOS and Linux for now")
 	}
-	cl, err := ctx.NewManagementClient()
+	cl, err := ctx.NewGridManagementClient()
 	if err != nil {
 		return err
 	}
@@ -845,7 +874,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 		// The Grid API key is only read or created once the user has confirmed.
 		token := run.token
 		if token == "" && run.targets[0].record.CredentialSource != harness.CredentialSourceHelper {
-			if token, err = gridEnsureHarnessToken(ctx, api, run.team, run.targets[0].record.KeyName); err != nil {
+			if token, err = gridEnsureHarnessToken(ctx, run.team, run.targets[0].record.KeyName); err != nil {
 				return err
 			}
 		}
@@ -1565,8 +1594,14 @@ func gridDefaultHarnessKeyName(hostname string) string {
 
 // gridEnsureHarnessToken returns the Grid API key setup installs: the one saved
 // on this machine for this profile, user, and team while it still exists, or
-// else a new one.
-func gridEnsureHarnessToken(ctx *CommandContext, api *managementapi.Client, team *managementapi.Team, name string) (string, error) {
+// else a new one. Uses the primary client because listing and creating API keys
+// are not allowed on the Grid-only OAuth token.
+func gridEnsureHarnessToken(ctx *CommandContext, team *managementapi.Team, name string) (string, error) {
+	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return "", err
+	}
+	api := cl.API()
 	remote, err := ctx.authInfo.Remote()
 	if err != nil {
 		return "", err
@@ -1702,7 +1737,7 @@ func gridTeamID(ctx *CommandContext, api *managementapi.Client, team string) (*s
 }
 
 func commandGridTeamSettingsDescribe(ctx *CommandContext, f *cmd.GridTeamSettingsDescribeFlags) error {
-	cl, err := ctx.NewManagementClient()
+	cl, err := ctx.NewGridManagementClient()
 	if err != nil {
 		return err
 	}
@@ -1967,7 +2002,7 @@ func commandGridToken(ctx *CommandContext, flags *cmd.GridTokenFlags) error {
 	if err != nil {
 		return err
 	}
-	cl, err := ctx.NewManagementClient()
+	cl, err := ctx.NewGridManagementClient()
 	if err != nil {
 		return err
 	}

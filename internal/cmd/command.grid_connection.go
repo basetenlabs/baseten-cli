@@ -17,7 +17,7 @@ func init() {
 }
 
 func commandGridConnectionList(ctx *CommandContext, f *cmd.GridConnectionListFlags) error {
-	cl, err := ctx.NewManagementClient()
+	cl, err := ctx.NewGridManagementClient()
 	if err != nil {
 		return err
 	}
