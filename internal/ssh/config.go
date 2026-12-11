@@ -98,14 +98,16 @@ func ConfiguredProfiles() ([]string, error) {
 	}
 	// Every Match entry carries the same list, so the first sign line is enough.
 	for _, line := range strings.Split(existing[start:end], "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || !strings.EqualFold(fields[0], "match") || !strings.Contains(line, " ssh sign") {
+		_, rest, ok := strings.Cut(line, " ssh sign")
+		if !ok {
 			continue
 		}
 		var profiles []string
-		for _, f := range fields {
-			f = strings.Trim(f, `"`)
-			if name, ok := strings.CutPrefix(f, "--default-profile="); ok && SafeProfileName(name) {
+		for {
+			if _, rest, ok = strings.Cut(rest, "--default-profile="); !ok {
+				break
+			}
+			if name, _, _ := strings.Cut(rest, " "); SafeProfileName(name) {
 				profiles = append(profiles, name)
 			}
 		}

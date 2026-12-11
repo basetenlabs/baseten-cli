@@ -125,10 +125,8 @@ type SSHProxyFlags struct {
 
 // SSHSetupResult is the JSON output of `baseten ssh setup`.
 type SSHSetupResult struct {
-	KeyPath   string `json:"key_path"`
-	KeyReused bool   `json:"key_reused"`
-	Profile   string `json:"profile,omitempty"`
-	// Profiles lists every pinned profile, including ones pinned by earlier
-	// runs, in the order connections try them.
-	Profiles []string `json:"profiles"`
+	KeyPath   string   `json:"key_path"`
+	KeyReused bool     `json:"key_reused"`
+	Profile   string   `json:"profile,omitempty"`
+	Profiles  []string `json:"profiles,omitempty"`
 }

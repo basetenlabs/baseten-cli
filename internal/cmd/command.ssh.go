@@ -73,7 +73,7 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 
 	if ctx.JSON {
 		ctx.OutputJSON(cmd.SSHSetupResult{
-			KeyPath: keyPath, KeyReused: reused, Profile: profile, Profiles: normalizeJSONSlice(profiles),
+			KeyPath: keyPath, KeyReused: reused, Profile: profile, Profiles: profiles,
 		})
 		return nil
 	}
@@ -83,12 +83,10 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 		ctx.Logf("Generated SSH keypair: %s\n", keyPath)
 	}
 	ctx.LogLine("SSH config updated.")
-	switch len(profiles) {
-	case 0:
-	case 1:
+	if len(profiles) == 1 {
 		ctx.Logf("Connections use profile %q by default.\n", profiles[0])
-	default:
-		ctx.Logf("Connections try profiles %s in order by default.\n", quoteList(profiles))
+	} else if len(profiles) > 1 {
+		ctx.Logf("Connections try profiles %s in order by default.\n", sshQuoteProfiles(profiles))
 	}
 	ctx.LogLine("Connect with:")
 	ctx.Logf("   deployment:    %s\n", inlineCodeStyle.Render("ssh model-<model-id>-<deployment-id>.ssh.baseten.co"))
@@ -110,10 +108,14 @@ func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
 		}
 		ctx.SetDefaultProfile(profile)
 		err := sshSignOnce(ctx)
-		if err == nil && len(candidates) > 1 {
-			err = ssh.SaveProfileChoice(candidates, ctx.Args[0], profile)
-		}
 		if err == nil {
+			// This profile signed, so a failure to record it is not a reason
+			// to try the next one.
+			if len(candidates) > 1 {
+				if err := ssh.SaveProfileChoice(candidates, ctx.Args[0], profile); err != nil {
+					return err
+				}
+			}
 			if ctx.JSON {
 				ctx.OutputJSON(struct{}{})
 			}
@@ -125,8 +127,8 @@ func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
 	if len(errs) == 1 {
 		return errs[0]
 	}
-	if allSameError(errs) {
-		return fmt.Errorf("%w (tried profiles %s)", errs[0], quoteList(candidates))
+	if sshAllSameError(errs) {
+		return fmt.Errorf("%w (tried profiles %s)", errs[0], sshQuoteProfiles(candidates))
 	}
 	return fmt.Errorf("no configured profile could sign for %s:\n%s", ctx.Args[0], strings.Join(failures, "\n"))
 }
@@ -185,7 +187,7 @@ func sshProfileCandidates(ctx *CommandContext, defaults []string) []string {
 	return out
 }
 
-func quoteList(names []string) string {
+func sshQuoteProfiles(names []string) string {
 	quoted := make([]string, len(names))
 	for i, n := range names {
 		quoted[i] = strconv.Quote(n)
@@ -193,9 +195,9 @@ func quoteList(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// allSameError reports whether every error has the same message, as when a
+// sshAllSameError reports whether every error has the same message, as when a
 // failure (a bad hostname, a missing keypair) does not depend on the profile.
-func allSameError(errs []error) bool {
+func sshAllSameError(errs []error) bool {
 	for _, err := range errs[1:] {
 		if err.Error() != errs[0].Error() {
 			return false

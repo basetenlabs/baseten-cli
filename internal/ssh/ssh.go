@@ -166,7 +166,7 @@ func loadJWT(d, cacheIdentity string, h hostname) (jwtCache, bool) {
 // reads or overwrites the choice made for one that uses them.
 func profileChoicePath(d string, candidates []string, hostname string) string {
 	sum := sha256.Sum256([]byte(strings.Join(candidates, "\x00") + "\x00" + hostname))
-	return filepath.Join(d, ".jwt-cache", "profile-choice", hex.EncodeToString(sum[:])+".json")
+	return filepath.Join(d, ".profile-choice", hex.EncodeToString(sum[:])+".json")
 }
 
 // SaveProfileChoice records that profile signed for hostname out of the pinned
