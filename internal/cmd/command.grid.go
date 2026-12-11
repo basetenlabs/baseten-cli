@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,7 +98,7 @@ type gridSyncRun struct {
 // the harness is no longer installed.
 func gridSelectHarnesses(ctx *CommandContext, flags cmd.GridHarnessFlags, setup bool) ([]gridSelectedHarness, error) {
 	if !harness.Supported() {
-		return nil, errors.New("Grid harness integrations support only macOS and Linux for now")
+		return nil, errors.New("Grid harness integrations are not supported on this platform")
 	}
 	explicit := len(flags.Harness) > 0
 	if flags.ConfigDir != "" && len(flags.Harness) != 1 {
@@ -245,13 +246,12 @@ func gridHelperPath() (helper, warning string, err error) {
 	if err != nil {
 		return helper, fmt.Sprintf("baseten is not on your PATH; harnesses will run %s", helper), nil
 	}
-	resolve := func(path string) string {
-		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			return resolved
-		}
-		return path
-	}
-	if resolve(onPath) == resolve(helper) {
+
+	// NB(nikhil): Checks to see whether the version of `baseten` on the PATH is the same one
+	// that is currently running. Extra protection for what we write into harness config files.
+	onPathInfo, onPathErr := os.Stat(onPath)
+	helperInfo, helperErr := os.Stat(helper)
+	if onPathErr == nil && helperErr == nil && os.SameFile(onPathInfo, helperInfo) {
 		return onPath, "", nil
 	}
 	return helper, fmt.Sprintf("harnesses will run %s, not the baseten on your PATH (%s)", helper, onPath), nil
@@ -710,7 +710,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 		return err
 	}
 	if !harness.Supported() {
-		return errors.New("Grid harness integrations support only macOS and Linux for now")
+		return errors.New("Grid harness integrations are not supported on this platform")
 	}
 	cl, err := ctx.NewManagementClient()
 	if err != nil {
@@ -742,7 +742,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 		if err != nil {
 			return err
 		}
-		if d.Path != record.Config {
+		if !harness.SamePath(d.Path, record.Config) {
 			continue
 		}
 		status, err := h.Inspect(d)
@@ -1357,11 +1357,14 @@ func commandGridTeardown(ctx *CommandContext, f *cmd.GridTeardownFlags) error {
 	return nil
 }
 
-// gridFollowupCommand repeats --config-dir so follow-ups target the same files.
 func gridFollowupCommand(action string, h gridSelectedHarness, configDir string) string {
 	command := "baseten grid " + action + " --harness " + h.Name()
 	if configDir != "" {
-		command += " --config-dir '" + strings.ReplaceAll(configDir, "'", `'\''`) + "'"
+		if runtime.GOOS == "windows" {
+			command += ` --config-dir "` + strings.ReplaceAll(configDir, `"`, `\"`) + `"`
+		} else {
+			command += " --config-dir '" + strings.ReplaceAll(configDir, "'", `'\''`) + "'"
+		}
 	}
 	return command
 }
@@ -1478,7 +1481,9 @@ func gridUnusedHarnessKeys(ctx *CommandContext, selected []gridSelectedHarness) 
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(selected, func(s gridSelectedHarness) bool { return s.Name() == h.Name() && s.detection.Path == d.Path }) {
+		if slices.ContainsFunc(selected, func(s gridSelectedHarness) bool {
+			return s.Name() == h.Name() && harness.SamePath(s.detection.Path, d.Path)
+		}) {
 			continue
 		}
 		token, err := h.Credential(d.Path)
@@ -1508,7 +1513,7 @@ func gridProtectedHarnessCredentials(ctx *CommandContext, selected []gridSelecte
 	kept := false
 	for i, s := range selected {
 		record, ok := file.Harnesses[s.Name()]
-		if ok && record.CredentialSource == harness.CredentialSourceSession && record.Config == s.detection.Path {
+		if ok && record.CredentialSource == harness.CredentialSourceSession && harness.SamePath(record.Config, s.detection.Path) {
 			protected[i] = true
 			kept = true
 		}

@@ -141,17 +141,34 @@ func (h *Helper) args(name string) []string {
 	return []string{"grid", "token", "--harness", name, "--profile", h.Profile}
 }
 
-// shellCommand is the credential command as one sh line.
 func (h *Helper) shellCommand(name string) string {
-	return shellQuote(h.Path) + " grid token --harness " + name + " --profile " + shellQuote(h.Profile)
+	quote := shellQuote
+	if runtime.GOOS == "windows" {
+		quote = cmdQuote
+	}
+	return quote(h.Path) + " grid token --harness " + name + " --profile " + quote(h.Profile)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Supported reports whether harness settings locations are verified on this
-// platform.
+func cmdQuote(s string) string {
+	parts := strings.Split(s, `"`)
+	for i, part := range parts {
+		trailing := len(part) - len(strings.TrimRight(part, `\`))
+		parts[i] += strings.Repeat(`\`, trailing)
+	}
+	return `"` + strings.Join(parts, `\"`) + `"`
+}
+
+func SamePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return a == b
+}
+
 func Supported() bool {
-	return runtime.GOOS == "darwin" || runtime.GOOS == "linux"
+	return runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"
 }
 
 // All returns every supported harness.
@@ -508,10 +525,14 @@ func detect(ctx context.Context, execer Execer, name string, candidates []candid
 		if real, err := filepath.EvalSymlinks(bin); err == nil {
 			resolved = real
 		}
-		if seen[resolved] {
+		key := resolved
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(resolved)
+		}
+		if seen[key] {
 			continue
 		}
-		seen[resolved] = true
+		seen[key] = true
 		d.Installs = append(d.Installs, Install{Kind: c.kind, Binary: bin, Version: version(ctx, execer, bin)})
 	}
 	d.Installed = len(d.Installs) > 0

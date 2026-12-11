@@ -6,7 +6,7 @@ import (
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
-const gridPrereleaseNotice = "PRE-RELEASE: Grid commands are not GA yet and support only macOS and Linux for now. " +
+const gridPrereleaseNotice = "PRE-RELEASE: Grid commands are not GA yet. " +
 	"Their arguments, flags, and output may change.\n\n"
 
 var commandGrid = Command{

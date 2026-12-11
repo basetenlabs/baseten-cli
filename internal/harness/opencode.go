@@ -165,13 +165,12 @@ func OpenCodeDesktopLocations() string {
 		return "OpenCode.app or ~/.opencode/bin"
 	case "linux":
 		return filepath.Dir(filepath.Dir(linuxDesktopOpenCode)) + " or ~/.opencode/bin"
+	case "windows":
+		return `%LOCALAPPDATA%\Programs\@opencodedesktop`
 	}
 	return ""
 }
 
-// desktopOpenCodeBinaries lists where OpenCode Desktop bundles the CLI
-// without adding it to PATH. The bundled CLI shares the CLI's settings file.
-// Nothing is listed on Windows, where harness setup is not supported.
 func desktopOpenCodeBinaries() []string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -188,6 +187,14 @@ func desktopOpenCodeBinaries() []string {
 		return binaries
 	case "linux":
 		return []string{linuxDesktopOpenCode}
+	case "windows":
+		if local := windowsLocalAppData(); local != "" {
+			return []string{
+				filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe"),
+				filepath.Join(local, "Programs", "OpenCode", "resources", "opencode-cli.exe"),
+			}
+		}
+		return nil
 	}
 	return nil
 }
@@ -331,8 +338,12 @@ func withOpenCodeServedModel(p *Plan, routes []Route, off bool) ([]*Plan, error)
 }
 
 func openCodeServedModelOwnership(dir string) (free, owned bool) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.Is(err, os.ErrNotExist), false
+	}
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && len(entries) == 0) {
+	if err == nil && len(entries) == 0 {
 		return true, false
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, openCodeServedModelRoutes))
