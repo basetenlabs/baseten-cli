@@ -3,7 +3,7 @@ package cmd
 var commandAPI = Command{
 	Name:    "api",
 	Summary: "Make raw API requests",
-	Description: "Make raw HTTP requests to Baseten management, inference, or sandbox APIs.\n\n" +
+	Description: "Make raw HTTP requests to Baseten management, inference, Model API, or sandbox APIs.\n\n" +
 		"The HTTP method defaults to GET, or POST when --field, --raw-field, or --input is provided. " +
 		"JSON responses are pretty-printed by default; non-JSON responses are streamed raw. " +
 		"Use --jq to filter JSON responses. Use --verbose to write the request URL and response " +
@@ -65,6 +65,46 @@ var commandAPI = Command{
 			},
 		},
 		{
+			Name:    "model-api",
+			Summary: "Make Model API inference requests",
+			Description: "Make raw HTTP requests to the Model API inference endpoint (inference.baseten.co, or " +
+				"the remote's equivalent), authenticated with the active CLI credential.\n\n" +
+				"Paths are relative to the endpoint root, so 'baseten api model-api v1/models' requests " +
+				"/v1/models. The model is selected by the request body, as with any OpenAI-compatible API.",
+			ArgsUsage: "<api-path>",
+			ExactArgs: 1,
+			Flags:     APIModelAPIFlags{},
+			Output: &CommandOutput[JSONUndefined]{
+				TextDescription: "The Model API's response body, passed through verbatim. JSON " +
+					"responses are pretty-printed; non-JSON responses (e.g. streams) are streamed raw.",
+				JSONDescription: "Shape depends on the requested endpoint. See " +
+					"https://docs.baseten.co/inference/model-apis/overview.",
+				Examples: []CommandExample{
+					{
+						Description: "List the Model APIs available to the workspace.",
+						Command:     "baseten api model-api v1/models",
+					},
+					{
+						Description: "POST a chat completions request body from a file.",
+						Command:     "baseten api model-api v1/chat/completions --input request.json",
+					},
+					{
+						Description: "Enable server-side tool execution with a header and pass tools as a JSON field.",
+						CommandLines: []string{
+							`baseten api model-api v1/responses --header "x-baseten-server-tools:true"`,
+							`--field tools='[{"type": "baseten__exa__web_search_exa"}, {"type": "baseten__exa__web_fetch_exa"}]'`,
+							`--raw-field model=zai-org/GLM-5.3`,
+							`--raw-field input="How's the weather in San Francisco?"`,
+						},
+					},
+				},
+				JQExample: CommandExample{
+					Description: "List available model IDs.",
+					Command:     "baseten api model-api v1/models --jq '.data[].id'",
+				},
+			},
+		},
+		{
 			Name:    "sandbox",
 			Summary: "Make sandbox API requests (PRE-RELEASE)",
 			Description: sandboxPreRelease +
@@ -111,6 +151,10 @@ type APIManagementFlags struct {
 type APIInferenceFlags struct {
 	APIFlags
 	InferenceClientFlags
+}
+
+type APIModelAPIFlags struct {
+	APIFlags
 }
 
 type APISandboxFlags struct {
