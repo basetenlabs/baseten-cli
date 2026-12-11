@@ -1,0 +1,147 @@
+package cmd_test
+
+import (
+	"strings"
+	"testing"
+)
+
+// telemetryExportFixture matches the API's TelemetryExportConfigV1 response: metrics_temporality is set for metrics
+// exports only, and the auth header value is never returned.
+func telemetryExportFixture(id, exportType string) map[string]any {
+	fixture := map[string]any{
+		"id":                  id,
+		"export_type":         exportType,
+		"endpoint":            "https://cloud.langfuse.com/api/public/otel/v1/traces",
+		"protocol":            "otlp_http",
+		"metrics_temporality": nil,
+		"auth_header_name":    "Authorization",
+		"additional_headers":  nil,
+		"enabled":             true,
+		"created_at":          "2026-12-01T03:04:05Z",
+	}
+	if exportType == "metrics" {
+		fixture["metrics_temporality"] = "delta"
+	}
+	return fixture
+}
+
+func Test_Org_TelemetryExport_Create_GenAITraces(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/telemetry_export_config", 200, telemetryExportFixture("tec1", "genai_traces"))
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "create",
+		"--type", "genai-traces",
+		"--endpoint", "https://cloud.langfuse.com/api/public/otel/v1/traces",
+		"--auth-header-name", "Authorization",
+		"--auth-header-value", "Basic abc",
+		"--additional-header", "x-langfuse-ingestion-version=4",
+	))
+	h.Require.Equal("tec1\n", h.Stdout.String())
+	h.Require.Contains(h.Stderr.String(), "Created genai-traces telemetry export")
+	h.Require.Equal(map[string]any{
+		"export_type":        "genai_traces",
+		"endpoint":           "https://cloud.langfuse.com/api/public/otel/v1/traces",
+		"auth_header_name":   "Authorization",
+		"auth_header_value":  "Basic abc",
+		"additional_headers": map[string]any{"x-langfuse-ingestion-version": "4"},
+		"enabled":            true,
+	}, m.FindCall("POST", "/v1/telemetry_export_config").BodyJSON(t))
+}
+
+func Test_Org_TelemetryExport_Create_Metrics(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/telemetry_export_config", 200, telemetryExportFixture("tec2", "metrics"))
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "create",
+		"--type", "metrics",
+		"--endpoint", "https://otlp.us5.datadoghq.com/v1/metrics",
+		"--auth-header-name", "DD-API-KEY",
+		"--auth-header-value", "key",
+		"--metrics-temporality", "delta",
+		"--enroll-existing-deployments",
+		"--enabled", "false",
+	))
+	body := m.FindCall("POST", "/v1/telemetry_export_config").BodyJSON(t)
+	h.Require.Equal("metrics", body["export_type"])
+	h.Require.Equal("delta", body["metrics_temporality"])
+	h.Require.Equal(true, body["enroll_existing_deployments"])
+	h.Require.Equal(false, body["enabled"])
+}
+
+func Test_Org_TelemetryExport_Create_BadAdditionalHeader(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+
+	h.Require.Error(h.Execute("org", "telemetry-export", "create",
+		"--endpoint", "https://otel.example.com",
+		"--auth-header-name", "Authorization",
+		"--auth-header-value", "v",
+		"--additional-header", "no-equals-sign",
+	))
+	h.Require.Empty(m.Calls())
+}
+
+func Test_Org_TelemetryExport_Describe_GenAITraces(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/telemetry_export_config", 200, telemetryExportFixture("tec1", "genai_traces"))
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "genai-traces"))
+	h.Require.Equal("genai_traces", m.FindCall("GET", "/v1/telemetry_export_config").Query().Get("export_type"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "tec1")
+	h.Require.Contains(out, "Type:                 genai-traces")
+	h.Require.Contains(out, "Enabled:              yes")
+	h.Require.NotContains(out, "Metrics temporality:")
+}
+
+func Test_Org_TelemetryExport_Describe_DefaultsToLogs(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/telemetry_export_config", 200, telemetryExportFixture("tec3", "logs"))
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "describe"))
+	h.Require.Equal("logs", m.FindCall("GET", "/v1/telemetry_export_config").Query().Get("export_type"))
+}
+
+// The backend returns null when the organization has no export of the requested kind.
+func Test_Org_TelemetryExport_Describe_NotFound(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config", 200, nil)
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "genai-traces"))
+	h.Require.Equal("", h.Stdout.String())
+	h.Require.Contains(h.Stderr.String(), "No genai-traces telemetry export found.")
+}
+
+func Test_Org_TelemetryExport_Describe_NotFound_JSON(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config", 200, nil)
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "genai-traces", "--output", "json"))
+	h.Require.Equal("null", strings.TrimSpace(h.Stdout.String()))
+}
+
+func Test_Org_TelemetryExport_Update_SendsOnlyPassedFields(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("PATCH", "/v1/telemetry_export_config/tec1", 200, telemetryExportFixture("tec1", "genai_traces"))
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "update", "--id", "tec1",
+		"--enabled", "false", "--auth-header-value", "Basic rotated"))
+	h.Require.Equal(`{"auth_header_value":"Basic rotated","enabled":false}`,
+		strings.TrimSpace(m.FindCall("PATCH", "/v1/telemetry_export_config/tec1").Body))
+	h.Require.Contains(h.Stderr.String(), "Updated telemetry export tec1")
+}
+
+func Test_Org_TelemetryExport_Update_NothingToUpdate(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+
+	err := h.Execute("org", "telemetry-export", "update", "--id", "tec1")
+	h.Require.Error(err)
+	h.Require.Contains(err.Error(), "nothing to update")
+	h.Require.Empty(m.Calls())
+}
