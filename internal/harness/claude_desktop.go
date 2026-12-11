@@ -163,7 +163,7 @@ func claudeDesktopDeniedID(name string) bool {
 }
 
 func claudeDesktopModel(r Route, sonnetTier bool) map[string]any {
-	model := map[string]any{"name": r.ClaudeDesktopAlias, "labelOverride": cmp.Or(r.DisplayName, r.Name)}
+	model := map[string]any{"name": r.ClaudeDesktopAlias, "labelOverride": cmp.Or(r.DisplayName, string(r.Name))}
 	if r.Provider == ProviderAnthropic && r.UpstreamModel != "" {
 		model["behavesAs"] = r.UpstreamModel
 	}
@@ -354,7 +354,7 @@ func claudeDesktopInspect(path string) (Status, error) {
 		name, _ := row["name"].(string)
 		labels[name], _ = row["labelOverride"].(string)
 		if i == 0 {
-			r.DefaultRoute = name
+			r.DefaultRoute = RouteName(name)
 		}
 	}
 	r.addRoutes(labels)

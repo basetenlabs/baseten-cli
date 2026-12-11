@@ -30,6 +30,39 @@ func newSandboxTestAPI(h *CommandHarness) *MockManagementAPI {
 	return m
 }
 
+// sandboxTestAmbiguousTeamRoute serves body with status for requests with a
+// team_id, and otherwise the ambiguous-team error sandbox and drive routes
+// send, which does not list the teams. Teams team-a and team-b, in that
+// order, are served for the picker.
+func sandboxTestAmbiguousTeamRoute(m *MockManagementAPI, method, path string, status int, body any) {
+	m.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []map[string]any{
+		{"id": "team-a", "name": "Engineering"}, {"id": "team-b", "name": "Research"},
+	}})
+	m.SetRouteFunc(method, path, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !r.URL.Query().Has("team_id") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": "INVALID_REQUEST", "message": "Multiple teams are available. Provide team_id to select a team.",
+				"details": map[string]any{"reason": "AMBIGUOUS_TEAM"},
+			})
+			return
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	})
+}
+
+// sandboxTestTeamIDs returns the team_id of each call to method and path, in
+// order, empty for calls without one.
+func sandboxTestTeamIDs(m *MockManagementAPI, method, path string) []string {
+	var teamIDs []string
+	for _, c := range sandboxTestCalls(m, method, path) {
+		teamIDs = append(teamIDs, c.Query().Get("team_id"))
+	}
+	return teamIDs
+}
+
 // sandboxTestRecord is a control plane sandbox record, with its URL pointed at
 // the mock so its own API is served there too.
 func sandboxTestRecord(m *MockManagementAPI, name, status string) map[string]any {
@@ -467,6 +500,43 @@ func Test_Sandbox_Exec_JSONPrintsFinalRecord(t *testing.T) {
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &record))
 	h.Require.Equal(float64(3), record["exitCode"])
 	h.Require.Equal("hi\n", record["stdout"])
+}
+
+func Test_Sandbox_Exec_TimeoutZeroMeansNoLimit(t *testing.T) {
+	for _, output := range []string{"text", "json"} {
+		t.Run(output, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			m := newSandboxTestAPI(h)
+			m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+			result, err := json.Marshal(sandboxTestProcess("9", "completed", 0))
+			h.Require.NoError(err)
+			m.SetRouteFunc("POST", "/process", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept") == "application/x-ndjson" {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					_ = json.NewEncoder(w).Encode(map[string]string{"type": "result", "data": string(result)})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(result)
+			})
+
+			for i, tc := range []struct {
+				args    []string
+				timeout any
+			}{
+				{nil, nil},
+				{[]string{"--timeout", "0s"}, float64(0)},
+				{[]string{"--timeout", "1500ms"}, float64(2)},
+			} {
+				args := append([]string{"sandbox", "exec", "--name", "sbx-1", "--output", output}, tc.args...)
+				h.Require.NoError(h.Execute(append(args, "--", "true")...))
+				body := sandboxTestCalls(m, "POST", "/process")[i].BodyJSON(t)
+				_, sent := body["timeout"]
+				h.Require.Equal(tc.timeout != nil, sent, "args %v", tc.args)
+				h.Require.Equal(tc.timeout, body["timeout"], "args %v", tc.args)
+			}
+		})
+	}
 }
 
 func Test_Sandbox_Exec_QuotesArguments(t *testing.T) {

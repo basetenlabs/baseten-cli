@@ -522,6 +522,41 @@ func Test_Model_Push_Validation(t *testing.T) {
 		h.Require.Equal(float64(30), dep["deploy_timeout_minutes"])
 		h.Require.Equal("us-west-2", dep["region"])
 	})
+
+	t.Run("deactivated_success", func(t *testing.T) {
+		h := newModelPushHarness(t)
+		dir := h.WriteModelDir(modelPushMinimalConfig)
+		h.Require.NoError(h.Execute("model", "push", "--dir", dir, "--deactivated"))
+		prep := h.API.FindCall("POST", "/v1/prepare_model_upload")
+		h.Require.NotNil(prep)
+		dep := prep.BodyJSON(h.T)["deployment"].(map[string]any)
+		h.Require.Equal(true, dep["deactivated"])
+
+		commit := h.API.FindCall("POST", "/v1/models")
+		h.Require.NotNil(commit)
+		source := commit.BodyJSON(h.T)["source"].(map[string]any)
+		commitDep := source["deployment"].(map[string]any)
+		h.Require.Equal(true, commitDep["deactivated"])
+	})
+
+	for _, tc := range []struct {
+		name string
+		flag []string
+	}{
+		{"deactivated_with_develop", []string{"--develop"}},
+		{"deactivated_with_watch", []string{"--watch"}},
+		{"deactivated_with_environment", []string{"--environment", "staging"}},
+		{"deactivated_with_wait", []string{"--wait"}},
+		{"deactivated_with_tail", []string{"--tail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newModelPushHarness(t)
+			dir := h.WriteModelDir(modelPushMinimalConfig)
+			args := append([]string{"model", "push", "--dir", dir, "--deactivated"}, tc.flag...)
+			err := h.Execute(args...)
+			h.Require.ErrorContains(err, "--deactivated")
+		})
+	}
 }
 
 // deploymentResponse builds a JSON payload matching managementapi.Deployment
@@ -899,20 +934,31 @@ func Test_Model_Push_SettingsWithEnvironment(t *testing.T) {
 	}, dep["promotion_settings_override"])
 }
 
-// Without --environment the settings still reach the server, which applies
-// the deployment ones and rejects the environment-only ones.
-func Test_Model_Push_SettingsWithoutEnvironment(t *testing.T) {
-	h := newModelPushHarness(t)
-	dir := h.WriteModelDir(modelPushMinimalConfig)
-	h.Require.NoError(h.Execute("model", "push", "--dir", dir,
-		"--min-replica", "1", "--max-replica", "2", "--request-backpressure-policy", "null"))
-
-	prep := h.API.FindCall("POST", "/v1/prepare_model_upload")
-	h.Require.NotNil(prep)
-	dep := prep.BodyJSON(h.T)["deployment"].(map[string]any)
-	h.Require.NotContains(dep, "environment_name")
-	h.Require.Equal(map[string]any{"min_replica": float64(1), "max_replica": float64(2)}, dep["autoscaling_settings"])
-	h.Require.Equal(map[string]any{"policy": nil}, dep["request_backpressure_settings"])
+// The API rejects every push-time setting without environment_name ("Setting
+// `autoscaling_settings` requires `environment_name`."), so the push fails as a
+// usage error naming the flags before anything is sent.
+func Test_Model_Push_SettingsWithoutEnvironmentIsUsageError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"help_example":         {[]string{"--min-replica", "1", "--max-replica", "2"}, "--min-replica, --max-replica can only be used with --environment"},
+		"min_replica_zero":     {[]string{"--min-replica", "0"}, "--min-replica can only be used with --environment"},
+		"instance_type":        {[]string{"--instance-type", "A10Gx4x16"}, "--instance-type can only be used with --environment"},
+		"request_backpressure": {[]string{"--request-backpressure-policy", "null"}, "--request-backpressure-policy can only be used with --environment"},
+		"autoscaling_schedule": {[]string{"--autoscaling-schedule-update-json", `{"delete_schedules":["s-1"]}`}, "--autoscaling-schedule-update-json can only be used with --environment"},
+		"promotion_override":   {[]string{"--override-rolling-deploy", "true"}, "--override-rolling-deploy can only be used with --environment"},
+		"develop":              {[]string{"--develop", "--max-replica", "2"}, "--max-replica can only be used with --environment"},
+		"deactivated":          {[]string{"--deactivated", "--min-replica", "1"}, "--min-replica can only be used with --environment"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newModelPushHarness(t)
+			dir := h.WriteModelDir(modelPushMinimalConfig)
+			err := h.Execute(append([]string{"model", "push", "--dir", dir}, tc.args...)...)
+			h.Require.ErrorContains(err, tc.want)
+			h.Require.Nil(h.API.FindCall("POST", "/v1/prepare_model_upload"))
+		})
+	}
 }
 
 func Test_Model_Push_InstanceTypeWithPreserveIsUsageError(t *testing.T) {

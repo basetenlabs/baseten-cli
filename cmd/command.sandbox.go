@@ -307,14 +307,14 @@ type SandboxCreateFlags struct {
 	Name                     string   `flag:"name" desc:"Unique name of the sandbox. The server generates one when omitted."`
 	Team                     string   `flag:"team" desc:"Team name or ID to create the sandbox in. Defaults to your only team; required if you belong to more than one. Run 'baseten org team list' to see teams."`
 	IfNotExists              bool     `flag:"if-not-exists" desc:"Return the existing sandbox with this name instead of failing, or recreate it if it is failed, terminated, or being deleted."`
-	Region                   string   `flag:"region" desc:"Region to create the sandbox in."`
+	Region                   string   `flag:"region" desc:"Region to create the sandbox in, such as us-pdx-1, or auto. Defaults to auto: the closest region, or the volume's region with --volume."`
 	Memory                   int      `flag:"memory" desc:"Memory in MB. When --cpu is not set, also determines the CPU allocation."`
 	CPU                      int      `flag:"cpu" desc:"Number of vCPUs, from 1 to 32. Defaults to an allocation derived from memory."`
 	FileSystemMaxMemoryUsage string   `flag:"filesystem-max-memory-usage" desc:"Maximum memory the filesystem can use, as a percentage of memory (80%), a size (2Gi), or Mi (2048). Defaults to 80%."`
 	Image                    string   `flag:"image" desc:"Image to create the sandbox from, including its tag, such as my-image:latest."`
 	ExternalID               string   `flag:"external-id" desc:"Your own ID for the sandbox, to find it with 'sandbox list --external-id'. Up to 64 letters, digits, and hyphens."`
 	Label                    []string `flag:"label" desc:"Label as KEY=VALUE. Repeatable."`
-	Volume                   []string `flag:"volume" desc:"Sandbox volume to mount, as NAME:MOUNT_PATH, with :ro appended to mount it read-only, such as data:/data or data:/data:ro. It must be in the sandbox's region and not mounted elsewhere. Repeatable, though at most one is currently supported."`
+	Volume                   []string `flag:"volume" desc:"Sandbox volume to mount, as NAME:MOUNT_PATH, with :ro appended to mount it read-only, such as data:/data or data:/data:ro. It must not be mounted elsewhere, and must be in --region if set. Repeatable, though at most one is currently supported."`
 }
 
 // SandboxUpdateFlags configures 'baseten sandbox update'. Unset flags leave
@@ -342,10 +342,10 @@ type SandboxDeleteFlags struct {
 // SandboxProcessOptionFlags configure a process that 'baseten sandbox exec'
 // or 'baseten sandbox process start' runs.
 type SandboxProcessOptionFlags struct {
-	Env         []string      `flag:"env" desc:"Environment variable for the command as KEY=VALUE, on top of the sandbox's own. Repeatable."`
-	WorkingDir  string        `flag:"working-dir" desc:"Directory to run the command in."`
-	Timeout     time.Duration `flag:"timeout" desc:"Stop the command if it runs longer than this, such as 10m."`
-	ProcessName string        `flag:"process-name" desc:"Name for the process, to find it later with --process-name."`
+	Env         []string                    `flag:"env" desc:"Environment variable for the command as KEY=VALUE, on top of the sandbox's own. Repeatable."`
+	WorkingDir  string                      `flag:"working-dir" desc:"Directory to run the command in."`
+	Timeout     OptionalFlag[time.Duration] `flag:"timeout" desc:"Kill the command if it runs longer than this, such as 10m, or pass 0s for no limit. Without it there is no limit, except that a 'process start --keep-alive' process is killed after 10 minutes."`
+	ProcessName string                      `flag:"process-name" desc:"Name for the process, to find it later with --process-name."`
 }
 
 // SandboxExecFlags configures 'baseten sandbox exec'.

@@ -653,6 +653,7 @@ type TrainPushFlags struct {
 	Entrypoint  string `flag:"entrypoint" desc:"Command the job runs. Overrides the config."`
 	Priority    int    `flag:"priority" desc:"Queue priority. Higher values are dequeued first."`
 	Spot        bool   `flag:"spot" desc:"Run on interruptible spot capacity, overriding the config. Checkpointing your own progress is up to you."`
+	RuntimeOIDC bool   `flag:"runtime-oidc" desc:"Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container, overriding the config."`
 
 	Interactive        string        `flag:"interactive" desc:"Start an interactive session on this trigger." enum:"on-startup,on-failure,on-demand"`
 	InteractiveTimeout time.Duration `flag:"interactive-timeout" desc:"How long an interactive session stays up, as a duration (e.g. '90m', '2h'). Rounded down to whole minutes; must be at least 1m."`

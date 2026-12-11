@@ -74,8 +74,9 @@ const providerID = "baseten-harness"
 // with a harness-specific catalog for claude-code and codex.
 const clientHeader = "X-Baseten-Grid-Client"
 
-// TODO: Make the default background route server-driven.
-const defaultBackgroundRoute = "deepseek-ai/DeepSeek-V4.1-Flash"
+// RouteName is a grid route's model ID, the name a harness sends as `model`.
+// It is distinct from a Model API slug, which grid hosts do not serve as a route.
+type RouteName string
 
 // Harness configures one coding harness. API access, user interaction, and
 // output belong to the calling command.
@@ -93,9 +94,12 @@ type Harness interface {
 	Inspect(d Detection) (Status, error)
 	// Teardown plans removal of the integration settings at path.
 	Teardown(path string) ([]*Plan, error)
+	// HasBackgroundRole reports whether the harness has a setting for
+	// lightweight background tasks.
+	HasBackgroundRole() bool
 	// BackgroundRoute is the route for lightweight background tasks, or "" if
 	// the harness has no such setting.
-	BackgroundRoute(selection Selection) string
+	BackgroundRoute(selection Selection) RouteName
 	// SupportsSubagent reports whether --subagent-route-id applies to this harness.
 	SupportsSubagent() bool
 	// SupportsHelper reports whether the harness can run a [Helper] for its
@@ -188,10 +192,10 @@ type RouteAlias struct {
 // Route is a Baseten route as shown in a harness's model picker, with the model
 // capabilities supplied by the route's own metadata.
 type Route struct {
-	Name               string
+	Name               RouteName
 	DisplayName        string
 	ClaudeDesktopAlias string
-	Aliases            []string
+	Aliases            []RouteName
 	// Provider is the route's upstream provider, such as ProviderAnthropic.
 	// It is "" when unknown, as for an intelligent route that picks a model per request.
 	Provider         string
@@ -239,7 +243,7 @@ func NewProviders(connections []managementapi.GridConnection) Providers {
 // route that reaches one through a team connection. It fails if the route's
 // model metadata is missing or is not enough to configure a harness.
 func NewRoute(api managementapi.GridRoute, providers Providers, aliases ...RouteAlias) (Route, error) {
-	r := Route{Name: api.Name, DisplayName: api.DisplayName, IntelligentRoute: routeIsIntelligentRoute(api)}
+	r := Route{Name: RouteName(api.Name), DisplayName: api.DisplayName, IntelligentRoute: routeIsIntelligentRoute(api)}
 	for _, alias := range aliases {
 		switch alias.Kind {
 		case RouteAliasKindClaudeDesktop:
@@ -247,7 +251,7 @@ func NewRoute(api managementapi.GridRoute, providers Providers, aliases ...Route
 				r.ClaudeDesktopAlias = alias.Name
 			}
 		case RouteAliasKindAlias:
-			r.Aliases = append(r.Aliases, alias.Name)
+			r.Aliases = append(r.Aliases, RouteName(alias.Name))
 		}
 	}
 	r.Provider, r.UpstreamModel = routeTarget(api, providers)
@@ -323,7 +327,7 @@ func validateRoute(r Route) error {
 	return nil
 }
 
-func routeByName(routes []Route, name string) (Route, bool) {
+func routeByName(routes []Route, name RouteName) (Route, bool) {
 	i := slices.IndexFunc(routes, func(r Route) bool { return r.Name == name })
 	if i < 0 {
 		return Route{}, false
@@ -369,7 +373,31 @@ const (
 	ProviderBaseten   = "BASETEN_MODEL_API"
 	ProviderBedrock   = "BEDROCK"
 	ProviderVertex    = "VERTEX"
+	ProviderAzure     = "AZURE"
+	ProviderXAI       = "XAI"
 )
+
+var providerOrder = []string{ProviderBaseten, ProviderAnthropic, ProviderOpenAI, ProviderAzure, ProviderXAI, ProviderVertex, ProviderBedrock}
+
+// routeGroupRank puts intelligent routes first, then routes by provider in
+// providerOrder, then routes whose provider is unknown.
+func routeGroupRank(r Route) int {
+	if r.IntelligentRoute {
+		return 0
+	}
+	if i := slices.Index(providerOrder, r.Provider); i >= 0 {
+		return 1 + i
+	}
+	return 1 + len(providerOrder)
+}
+
+// SortRoutesByProvider returns routes grouped as harness pickers list them,
+// keeping the routes API's newest-first order within each group.
+func SortRoutesByProvider(routes []Route) []Route {
+	sorted := slices.Clone(routes)
+	slices.SortStableFunc(sorted, func(a, b Route) int { return cmp.Compare(routeGroupRank(a), routeGroupRank(b)) })
+	return sorted
+}
 
 // routeTarget resolves the upstream provider and, for connections, the model ID.
 func routeTarget(api managementapi.GridRoute, providers Providers) (string, string) {
@@ -391,10 +419,10 @@ func routeIsIntelligentRoute(api managementapi.GridRoute) bool {
 
 // Selection holds the requested routes. Empty fields use each harness's default.
 type Selection struct {
-	Primary    string
-	Background string
-	Subagent   string
-	Fallback   string
+	Primary    RouteName
+	Background RouteName
+	Subagent   RouteName
+	Fallback   RouteName
 }
 
 // Resolve defaults the primary route to the first route and the subagent and
@@ -406,7 +434,7 @@ func (s Selection) Resolve(routes []Route) (Selection, error) {
 	s.Primary = cmp.Or(s.Primary, routes[0].Name)
 	s.Subagent = cmp.Or(s.Subagent, s.Primary)
 	s.Fallback = cmp.Or(s.Fallback, s.Primary)
-	for _, name := range []string{s.Primary, s.Background, s.Subagent, s.Fallback} {
+	for _, name := range []RouteName{s.Primary, s.Background, s.Subagent, s.Fallback} {
 		if name != "" && !slices.ContainsFunc(routes, func(r Route) bool { return r.Name == name }) {
 			return s, fmt.Errorf("route %q is not one of the team's routes this harness can call", name)
 		}
@@ -523,8 +551,8 @@ func configDir(dir, env string, rel ...string) (string, error) {
 type Status struct {
 	Detection
 	State           string
-	DefaultRoute    string
-	BackgroundRoute string
+	DefaultRoute    RouteName
+	BackgroundRoute RouteName
 	Routes          []Route
 	// Managed lists the integration settings present in the file.
 	Managed []string
@@ -538,7 +566,8 @@ func inspectConfig(d Detection) (Status, map[string]any, error) {
 	if err != nil {
 		return r, nil, err
 	}
-	r.DefaultRoute, _ = data["model"].(string)
+	model, _ := data["model"].(string)
+	r.DefaultRoute = RouteName(model)
 	return r, data, nil
 }
 
@@ -555,9 +584,9 @@ func (r *Status) managed(data map[string]any, paths [][]string) {
 
 func (r *Status) addRoutes(labels map[string]string) {
 	for name, label := range labels {
-		r.Routes = append(r.Routes, Route{Name: name, DisplayName: label})
+		r.Routes = append(r.Routes, Route{Name: RouteName(name), DisplayName: label})
 	}
-	slices.SortFunc(r.Routes, func(a, b Route) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(r.Routes, func(a, b Route) int { return strings.Compare(string(a.Name), string(b.Name)) })
 }
 
 // Plan is a pending change to one file. It exposes paths and setting names
