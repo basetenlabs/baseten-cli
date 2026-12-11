@@ -16,7 +16,7 @@ const (
 // generated config invokes `baseten ssh sign|proxy` (assuming baseten is on the
 // PATH). Each of profiles is passed as a repeated --default-profile, in order,
 // so connections try those profiles unless --profile or BASETEN_PROFILE
-// overrides them. Workload hostnames do not name the control plane, so a
+// overrides them. Workload hostnames do not name a remote, so a
 // profile list is what lets one config reach workloads on several remotes.
 //
 // If the managed markers are present the block between them is replaced;
