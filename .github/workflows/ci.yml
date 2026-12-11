@@ -25,21 +25,30 @@ jobs:
           go fmt ./...
           git diff --exit-code
 
-      # The harness tests run the installed Claude Code, Codex, OpenCode, and Pi
-      # CLIs against a local gateway, and skip any that are missing. Harness
-      # setup is only supported on macOS and Linux so far. OpenCode 1 and 2
-      # both install `opencode`, so OpenCode 2 goes in its own prefix.
       - uses: chainguard-actions/actions-setup-node@031fc9bd73e651da81e6a7294b2af29e64d5f39c # v4.4.0
-        if: matrix.os != 'windows-latest'
         with:
           node-version: 22
 
       - name: Install harnesses
-        if: matrix.os != 'windows-latest'
+        shell: bash
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai @earendil-works/pi-coding-agent
           npm install -g --prefix "$RUNNER_TEMP/opencode2" @opencode/cli
-          echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/bin/opencode" >> "$GITHUB_ENV"
+          if [ -x "$RUNNER_TEMP/opencode2/bin/opencode" ]; then
+            echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/bin/opencode" >> "$GITHUB_ENV"
+          elif [ -f "$RUNNER_TEMP/opencode2/opencode.cmd" ]; then
+            echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/opencode.cmd" >> "$GITHUB_ENV"
+          else
+            echo "OpenCode 2 executable not found" >&2
+            exit 1
+          fi
+
+      - name: Build Grid credential helper
+        if: runner.os == 'Windows'
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'Grid Tools\baseten.exe'
+          go build -o $helper ./cmd/baseten
+          "BASETEN_TEST_GRID_HELPER=$helper" >> $env:GITHUB_ENV
 
       - name: Test
         run: go test ./...

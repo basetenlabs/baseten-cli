@@ -141,17 +141,54 @@ func (h *Helper) args(name string) []string {
 	return []string{"grid", "token", "--harness", name, "--profile", h.Profile}
 }
 
-// shellCommand is the credential command as one sh line.
-func (h *Helper) shellCommand(name string) string {
-	return shellQuote(h.Path) + " grid token --harness " + name + " --profile " + shellQuote(h.Profile)
+func (h *Helper) shellCommand(name string) (string, error) {
+	exe, err := QuoteShellArg("Grid helper path", h.Path)
+	if err != nil {
+		return "", err
+	}
+	profile, err := QuoteShellArg("profile name", h.Profile)
+	if err != nil {
+		return "", err
+	}
+	return exe + " grid token --harness " + name + " --profile " + profile, nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Supported reports whether harness settings locations are verified on this
-// platform.
+func QuoteShellArg(field, value string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return shellQuote(value), nil
+	}
+	if strings.ContainsAny(value, "%!\"\r\n") {
+		return "", fmt.Errorf("%s cannot contain %%, !, double quotes or line breaks on Windows", field)
+	}
+	return cmdQuote(value), nil
+}
+
+var commandContext = exec.CommandContext
+
+func CommandContext(ctx context.Context, binary string, args ...string) *exec.Cmd {
+	return commandContext(ctx, binary, args...)
+}
+
+func cmdQuote(s string) string {
+	parts := strings.Split(s, `"`)
+	for i, part := range parts {
+		trailing := len(part) - len(strings.TrimRight(part, `\`))
+		parts[i] += strings.Repeat(`\`, trailing)
+	}
+	return `"` + strings.Join(parts, `\"`) + `"`
+}
+
+func SamePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return a == b
+}
+
 func Supported() bool {
-	return runtime.GOOS == "darwin" || runtime.GOOS == "linux"
+	return runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"
 }
 
 // All returns every supported harness.
@@ -508,10 +545,14 @@ func detect(ctx context.Context, execer Execer, name string, candidates []candid
 		if real, err := filepath.EvalSymlinks(bin); err == nil {
 			resolved = real
 		}
-		if seen[resolved] {
+		key := resolved
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(resolved)
+		}
+		if seen[key] {
 			continue
 		}
-		seen[resolved] = true
+		seen[key] = true
 		d.Installs = append(d.Installs, Install{Kind: c.kind, Binary: bin, Version: version(ctx, execer, bin)})
 	}
 	d.Installed = len(d.Installs) > 0
@@ -526,7 +567,7 @@ func commandVersion(ctx context.Context, execer Execer, name string, args ...str
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	command := exec.CommandContext(ctx, name, args...)
+	command := CommandContext(ctx, name, args...)
 	command.Stdout = &out
 	if execer.Exec(command) != nil {
 		return ""
