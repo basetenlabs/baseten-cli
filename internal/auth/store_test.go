@@ -368,3 +368,38 @@ func TestErrExplicitProfileRequired_Error(t *testing.T) {
 	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
 	require.Contains(t, err.Error(), "Create one with `baseten-internal grid login`")
 }
+
+func TestStore_GridOAuthSlotCoexistsWithPrimaryCredential(t *testing.T) {
+	s := newKeyringStore(t)
+	gridCred := auth.OAuthCredential{AccessToken: "grid-access", RefreshToken: "grid-refresh", ClientID: "baseten-cli-client"}
+	primaryCred := auth.OAuthCredential{AccessToken: "primary-access", RefreshToken: "primary-refresh", ClientID: "baseten-cli"}
+
+	require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL, gridCred, true, nil))
+	gotGrid, err := s.GetGridOAuthCredential(t.Context(), profileA)
+	require.NoError(t, err)
+	require.Equal(t, &gridCred, gotGrid)
+	_, err = s.GetOAuthCredential(t.Context(), profileA)
+	require.Error(t, err)
+
+	// Logging in with the primary client preserves the Grid slot for the same remote.
+	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL, primaryCred, true, nil))
+	gotPrimary, err := s.GetOAuthCredential(t.Context(), profileA)
+	require.NoError(t, err)
+	require.Equal(t, &primaryCred, gotPrimary)
+	gotGrid, err = s.GetGridOAuthCredential(t.Context(), profileA)
+	require.NoError(t, err)
+	require.Equal(t, &gridCred, gotGrid)
+
+	// Switching the profile to a different remote clears the stale Grid slot.
+	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, otherRemote, primaryCred, true, nil))
+	gotGrid, err = s.GetGridOAuthCredential(t.Context(), profileA)
+	require.NoError(t, err)
+	require.Nil(t, gotGrid)
+
+	// RemoveProfile clears both slots.
+	require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, otherRemote, gridCred, false, nil))
+	require.NoError(t, s.RemoveProfile(t.Context(), profileA))
+	gotGrid, err = s.GetGridOAuthCredential(t.Context(), profileA)
+	require.NoError(t, err)
+	require.Nil(t, gotGrid)
+}

@@ -471,6 +471,8 @@ func Test_Grid_Setup_Sync_CLIWrapper(t *testing.T) {
 
 func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
 	skipUnlessSupported(t)
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
 	h, api := fakeGridAPI(t)
 	t.Setenv("BASETEN_PROFILE", "")
 	h.Require.NoError(configDirStore(t).RemoveProfile(t.Context(), "alice"))
@@ -497,12 +499,78 @@ func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.True(ok)
 	h.Require.Contains(name, "user@example.com")
+	gridCred, err := configDirStore(t).GetGridOAuthCredential(t.Context(), name)
+	h.Require.NoError(err)
+	h.Require.NotNil(gridCred)
+	h.Require.Equal("baseten-cli-client", gridCred.ClientID)
+	_, err = configDirStore(t).GetOAuthCredential(t.Context(), name)
+	h.Require.Error(err, "Grid auto-login should not populate the primary CLI slot")
+	authCall := api.FindCall("POST", "/v1/users/auth/device/authorize")
+	h.Require.NotNil(authCall)
+	h.Require.Contains(authCall.Body, "client_id=baseten-cli-client")
 	h.Require.Contains(h.Stderr.String(), "Logged in as user@example.com (my-workspace), profile "+name+"\n")
 	// Setup's result is the only document on stdout.
 	var result map[string]any
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &result))
 	h.Require.Contains(result, "items")
 	h.Require.Equal(name, harnessRecordFile(t).Harnesses["claude"].Profile)
+}
+
+func Test_Grid_Setup_UsesPrimaryCredentialAndReauthenticatesWhenExpired(t *testing.T) {
+	skipUnlessSupported(t)
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	h, api := fakeGridAPI(t)
+	store := configDirStore(t)
+	h.Require.NoError(store.SetOAuthProfile(t.Context(), "alice", api.URL, auth.OAuthCredential{
+		AccessToken:  "primary-access",
+		RefreshToken: "primary-refresh",
+		Expiry:       time.Now().Add(time.Hour),
+		ClientID:     "baseten-cli",
+	}, true, nil))
+
+	h.Context = internalcmd.WithPromptAnswers(h.Context)
+	dir := t.TempDir()
+	args := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--output", "json"}
+
+	// Valid primary credential is used without prompting for browser login.
+	h.Require.NoError(h.Execute(args...))
+	h.Require.Empty(h.OpenedURLs)
+	gridCred, err := store.GetGridOAuthCredential(t.Context(), "alice")
+	h.Require.NoError(err)
+	h.Require.Nil(gridCred)
+
+	// When the primary credential is expired and refresh fails, interactive setup
+	// signs in via browser with the long-lived Grid client into the Grid slot.
+	h.Require.NoError(store.SetOAuthProfile(t.Context(), "alice", api.URL, auth.OAuthCredential{
+		AccessToken:  "",
+		RefreshToken: "expired-refresh",
+		ClientID:     "baseten-cli",
+	}, true, nil))
+	api.SetRoute("POST", "/v1/users/auth/device/authorize", 200, map[string]any{
+		"device_code": "dev-code", "user_code": "ABCD-EFGH", "verification_uri": "https://auth.example.com/device", "expires_in": 300, "interval": 1,
+	})
+	api.SetRouteFunc("POST", "/v1/users/auth/device/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Form.Get("grant_type") == "refresh_token" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "grid-access-xyz", "refresh_token": "grid-refresh-xyz", "token_type": "Bearer", "expires_in": 3600,
+		})
+	})
+	api.SetRoute("GET", "/v1/users/me", 200, map[string]string{"user_id": "user-a", "email": "user@example.com", "workspace_name": "my-workspace"})
+
+	h.Require.NoError(h.Execute(args...))
+	h.Require.Equal([]string{"https://auth.example.com/device"}, h.OpenedURLs)
+	gridCred, err = store.GetGridOAuthCredential(t.Context(), "alice")
+	h.Require.NoError(err)
+	h.Require.NotNil(gridCred)
+	h.Require.Equal("baseten-cli-client", gridCred.ClientID)
+	h.Require.Equal("grid-access-xyz", gridCred.AccessToken)
 }
 
 func Test_Grid_Setup_RequiresHarnessWhenNotInteractive(t *testing.T) {

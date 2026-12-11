@@ -393,7 +393,10 @@ func panicOnOutputError(_ any, err error) {
 	}
 }
 
-const oauthClientID = "baseten-cli"
+const (
+	oauthClientID     = "baseten-cli"
+	gridOAuthClientID = "baseten-cli-client"
+)
 
 // IsInteractive returns true if the context's stdin is a terminal. It asks the
 // terminal driver rather than checking for a character device, because
@@ -500,8 +503,12 @@ func (f *promptArrowExit) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
 
 // OAuthConfig returns the OAuth2 configuration for the given host.
 func OAuthConfig(host string) *oauth2.Config {
+	return oauthConfigForClient(host, oauthClientID)
+}
+
+func oauthConfigForClient(host, clientID string) *oauth2.Config {
 	return &oauth2.Config{
-		ClientID: oauthClientID,
+		ClientID: clientID,
 		Endpoint: oauth2.Endpoint{
 			DeviceAuthURL: host + "/v1/users/auth/device/authorize",
 			TokenURL:      host + "/v1/users/auth/device/token",
@@ -576,6 +583,18 @@ func (c *CommandContext) AuthTransport() (*auth.Transport, *Remote, error) {
 	return t, remote, nil
 }
 
+// GridAuthTransport builds an HTTP transport like [AuthTransport] that prefers
+// the profile's long-lived Grid OAuth credential before falling back to the
+// profile's primary credential.
+func (c *CommandContext) GridAuthTransport() (*auth.Transport, *Remote, error) {
+	t, remote, err := c.AuthTransport()
+	if err != nil {
+		return nil, nil, err
+	}
+	t.PreferGridOAuth = true
+	return t, remote, nil
+}
+
 // NewManagementClient creates a management API client that resolves
 // credentials via the auth store (env var > stored credential).
 func (c *CommandContext) NewManagementClient() (*client.ManagementClient, error) {
@@ -583,6 +602,21 @@ func (c *CommandContext) NewManagementClient() (*client.ManagementClient, error)
 	if err != nil {
 		return nil, err
 	}
+	return newManagementClientWithTransport(transport, remote)
+}
+
+// NewGridManagementClient creates a management API client for Grid commands
+// that prefers the profile's long-lived Grid OAuth credential and falls back
+// to the profile's primary credential.
+func (c *CommandContext) NewGridManagementClient() (*client.ManagementClient, error) {
+	transport, remote, err := c.GridAuthTransport()
+	if err != nil {
+		return nil, err
+	}
+	return newManagementClientWithTransport(transport, remote)
+}
+
+func newManagementClientWithTransport(transport *auth.Transport, remote *Remote) (*client.ManagementClient, error) {
 	return client.NewManagementClient(client.ManagementClientOptions{
 		BaseURL:    remote.ManagementURL(),
 		DeferAuth:  true,

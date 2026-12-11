@@ -18,7 +18,12 @@ const authFileName = "auth.json"
 
 // keyringServiceName namespaces CLI profile secrets in the system keyring,
 // keyed by profile name.
-const keyringServiceName = "baseten-profile"
+const (
+	keyringServiceName     = "baseten-profile"
+	gridKeyringServiceName = "baseten-grid-oauth"
+)
+
+const legacyOAuthClientID = "baseten-cli"
 
 // AuthType identifies how a credential was obtained.
 type AuthType string
@@ -36,6 +41,7 @@ type OAuthCredential struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	Expiry       time.Time `json:"expiry,omitempty"`
+	ClientID     string    `json:"client_id,omitempty"`
 }
 
 // Profile is a single named, self-contained credential: a remote URL plus the
@@ -47,8 +53,9 @@ type Profile struct {
 
 	// InsecureOAuthCredential and InsecureAPIKey are only populated when the
 	// keyring is unavailable or --insecure-storage was used.
-	InsecureOAuthCredential *OAuthCredential `json:"oauth_credential,omitempty"`
-	InsecureAPIKey          string           `json:"api_key,omitempty"`
+	InsecureOAuthCredential     *OAuthCredential `json:"oauth_credential,omitempty"`
+	InsecureGridOAuthCredential *OAuthCredential `json:"grid_oauth_credential,omitempty"`
+	InsecureAPIKey              string           `json:"api_key,omitempty"`
 }
 
 // AuthFile is the on-disk auth.json structure. Unrecognized keys are ignored
@@ -182,30 +189,86 @@ func (s *Store) SetOAuthProfile(ctx context.Context, profileName, remoteURL stri
 	}
 
 	profile := Profile{RemoteURL: remoteURL, AuthType: AuthTypeOAuth}
-	if !s.insecureStorage {
-		secretJSON, err := json.Marshal(cred)
-		if err != nil {
-			return fmt.Errorf("marshaling credential: %w", err)
-		}
-		keyringErr := keyringDo(ctx, func() error { return keyring.Set(keyringServiceName, profileName, string(secretJSON)) })
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if keyringErr != nil {
-			if warnWriter != nil {
-				warnWriter("could not store credentials in system keyring, storing in plain text")
-			}
-			profile.InsecureOAuthCredential = &cred
-		}
-	} else {
-		profile.InsecureOAuthCredential = &cred
+	if err := preserveGridOAuthSlot(ctx, af, profileName, remoteURL, &profile); err != nil {
+		return err
+	}
+	fallback, err := s.storeOAuthInKeyring(ctx, keyringServiceName, profileName, cred, warnWriter)
+	if err != nil {
+		return err
+	}
+	profile.InsecureOAuthCredential = fallback
+	return s.saveProfileLocked(af, profileName, profile, switchCurrent)
+}
+
+// SetGridOAuthProfile stores a Grid-scoped OAuth credential under profileName.
+// If profileName already exists for the same remote URL, its primary credential
+// is preserved alongside the Grid credential.
+func (s *Store) SetGridOAuthProfile(ctx context.Context, profileName, remoteURL string, cred OAuthCredential, switchCurrent bool, warnWriter func(string)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	af, err := s.loadLocked()
+	if err != nil {
+		return err
 	}
 
+	profile := Profile{RemoteURL: remoteURL, AuthType: AuthTypeOAuth}
+	if existing, ok := af.Profiles[profileName]; ok && existing.RemoteURL == remoteURL {
+		profile = existing
+	} else if ok {
+		_ = keyringDo(ctx, func() error { return keyring.Delete(keyringServiceName, profileName) })
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	fallback, err := s.storeOAuthInKeyring(ctx, gridKeyringServiceName, profileName, cred, warnWriter)
+	if err != nil {
+		return err
+	}
+	profile.InsecureGridOAuthCredential = fallback
+	return s.saveProfileLocked(af, profileName, profile, switchCurrent)
+}
+
+func (s *Store) storeOAuthInKeyring(ctx context.Context, service, profileName string, cred OAuthCredential, warnWriter func(string)) (*OAuthCredential, error) {
+	if s.insecureStorage {
+		return &cred, nil
+	}
+	secretJSON, err := json.Marshal(cred)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling credential: %w", err)
+	}
+	keyringErr := keyringDo(ctx, func() error { return keyring.Set(service, profileName, string(secretJSON)) })
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if keyringErr != nil {
+		if warnWriter != nil {
+			warnWriter("could not store credentials in system keyring, storing in plain text")
+		}
+		return &cred, nil
+	}
+	return nil, nil
+}
+
+func (s *Store) saveProfileLocked(af *AuthFile, profileName string, profile Profile, switchCurrent bool) error {
 	af.Profiles[profileName] = profile
 	if switchCurrent && !af.RequireExplicitProfile {
 		af.Current = profileName
 	}
 	return s.saveLocked(af)
+}
+
+func preserveGridOAuthSlot(ctx context.Context, af *AuthFile, profileName, remoteURL string, dst *Profile) error {
+	existing, ok := af.Profiles[profileName]
+	if !ok {
+		return nil
+	}
+	if existing.RemoteURL == remoteURL {
+		dst.InsecureGridOAuthCredential = existing.InsecureGridOAuthCredential
+		return nil
+	}
+	_ = keyringDo(ctx, func() error { return keyring.Delete(gridKeyringServiceName, profileName) })
+	return ctx.Err()
 }
 
 // SetAPIKeyProfile stores an API key credential under name. When switchCurrent
@@ -221,6 +284,9 @@ func (s *Store) SetAPIKeyProfile(ctx context.Context, profileName, remoteURL, ap
 	}
 
 	profile := Profile{RemoteURL: remoteURL, AuthType: AuthTypeAPIKey}
+	if err := preserveGridOAuthSlot(ctx, af, profileName, remoteURL, &profile); err != nil {
+		return err
+	}
 	if !s.insecureStorage {
 		keyringErr := keyringDo(ctx, func() error { return keyring.Set(keyringServiceName, profileName, apiKey) })
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -236,30 +302,33 @@ func (s *Store) SetAPIKeyProfile(ctx context.Context, profileName, remoteURL, ap
 		profile.InsecureAPIKey = apiKey
 	}
 
-	af.Profiles[profileName] = profile
-	if switchCurrent && !af.RequireExplicitProfile {
-		af.Current = profileName
-	}
-	return s.saveLocked(af)
+	return s.saveProfileLocked(af, profileName, profile, switchCurrent)
 }
 
-// GetOAuthCredential retrieves the OAuth credential for a profile, trying the
-// keyring first, then falling back to the auth.json plaintext field.
-func (s *Store) GetOAuthCredential(ctx context.Context, profileName string) (*OAuthCredential, error) {
+func readKeyringOAuthCredential(ctx context.Context, service, profileName string) (*OAuthCredential, error) {
 	var secret string
 	keyringErr := keyringDo(ctx, func() (err error) {
-		secret, err = keyring.Get(keyringServiceName, profileName)
+		secret, err = keyring.Get(service, profileName)
 		return err
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if keyringErr == nil {
-		var cred OAuthCredential
-		if err := json.Unmarshal([]byte(secret), &cred); err != nil {
-			return nil, fmt.Errorf("parsing keyring credential: %w", err)
-		}
-		return &cred, nil
+	if keyringErr != nil {
+		return nil, nil
+	}
+	var cred OAuthCredential
+	if err := json.Unmarshal([]byte(secret), &cred); err != nil {
+		return nil, fmt.Errorf("parsing keyring credential: %w", err)
+	}
+	return &cred, nil
+}
+
+// GetOAuthCredential retrieves the OAuth credential for a profile, trying the
+// keyring first, then falling back to the auth.json plaintext field.
+func (s *Store) GetOAuthCredential(ctx context.Context, profileName string) (*OAuthCredential, error) {
+	if cred, err := readKeyringOAuthCredential(ctx, keyringServiceName, profileName); err != nil || cred != nil {
+		return cred, err
 	}
 
 	af, err := s.Load()
@@ -274,6 +343,25 @@ func (s *Store) GetOAuthCredential(ctx context.Context, profileName string) (*OA
 		return nil, fmt.Errorf("no OAuth credential found for profile %q", profileName)
 	}
 	return profile.InsecureOAuthCredential, nil
+}
+
+// GetGridOAuthCredential retrieves the Grid-scoped OAuth credential for a
+// profile, trying the keyring first and falling back to auth.json. Returns
+// (nil, nil) when no Grid credential is stored for the profile.
+func (s *Store) GetGridOAuthCredential(ctx context.Context, profileName string) (*OAuthCredential, error) {
+	if cred, err := readKeyringOAuthCredential(ctx, gridKeyringServiceName, profileName); err != nil || cred != nil {
+		return cred, err
+	}
+
+	af, err := s.Load()
+	if err != nil {
+		return nil, err
+	}
+	profile, ok := af.Profiles[profileName]
+	if !ok {
+		return nil, nil
+	}
+	return profile.InsecureGridOAuthCredential, nil
 }
 
 // GetAPIKey retrieves the API key for a profile, trying the keyring first, then
@@ -312,6 +400,10 @@ func (s *Store) RemoveProfile(ctx context.Context, profileName string) error {
 	defer s.mu.Unlock()
 
 	_ = keyringDo(ctx, func() error { return keyring.Delete(keyringServiceName, profileName) })
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_ = keyringDo(ctx, func() error { return keyring.Delete(gridKeyringServiceName, profileName) })
 	if err := ctx.Err(); err != nil {
 		return err
 	}

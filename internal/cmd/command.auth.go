@@ -114,7 +114,11 @@ func commandAuthLogout(ctx *CommandContext, flags *cmd.AuthLogoutFlags) error {
 	}
 
 	if profile.AuthType == auth.AuthTypeOAuth {
-		if err := revokeOAuthSession(ctx, profileName); err != nil {
+		if err := revokeOAuthSession(ctx, store, profileName); err != nil {
+			ctx.Warnf("server-side session revocation failed: %v", err)
+		}
+	} else if gridCred, err := store.GetGridOAuthCredential(ctx, profileName); err == nil && gridCred != nil {
+		if err := revokeOAuthSession(ctx, store, profileName); err != nil {
 			ctx.Warnf("server-side session revocation failed: %v", err)
 		}
 	}
@@ -134,7 +138,7 @@ func commandAuthLogout(ctx *CommandContext, flags *cmd.AuthLogoutFlags) error {
 	return nil
 }
 
-func revokeOAuthSession(ctx *CommandContext, profileName string) error {
+func revokeOAuthSession(ctx *CommandContext, store *auth.Store, profileName string) error {
 	session, err := auth.ResolveSession(profileName, "")
 	if err != nil {
 		return err
@@ -144,27 +148,43 @@ func revokeOAuthSession(ctx *CommandContext, profileName string) error {
 		return err
 	}
 	mgmtURL := remote.ManagementURL()
-	transport := &auth.Transport{
-		Session:     session,
-		OAuthConfig: OAuthConfig(mgmtURL),
-		Base:        ctx.httpClient().Transport,
+	revokeWith := func(preferGrid bool) error {
+		transport := &auth.Transport{
+			Session:         session,
+			OAuthConfig:     OAuthConfig(mgmtURL),
+			PreferGridOAuth: preferGrid,
+			Base:            ctx.httpClient().Transport,
+		}
+		req, err := http.NewRequestWithContext(
+			ctx.Context, http.MethodPost, mgmtURL+"/v1/users/auth/logout", nil,
+		)
+		if err != nil {
+			return err
+		}
+		resp, err := transport.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			body, _ := io.ReadAll(resp.Body)
+			return fmt.Errorf("server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		return nil
 	}
-	req, err := http.NewRequestWithContext(
-		ctx.Context, http.MethodPost, mgmtURL+"/v1/users/auth/logout", nil,
-	)
-	if err != nil {
-		return err
+
+	var errs []error
+	if _, err := store.GetOAuthCredential(ctx, profileName); err == nil {
+		if err := revokeWith(false); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	resp, err := transport.Do(req)
-	if err != nil {
-		return err
+	if gridCred, err := store.GetGridOAuthCredential(ctx, profileName); err == nil && gridCred != nil {
+		if err := revokeWith(true); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // clearCachedTokens forgets the Grid tokens `grid token` cached for a profile,
@@ -442,7 +462,7 @@ func openBrowserURL(url string) error {
 }
 
 func loginWeb(ctx *CommandContext, store *auth.Store, remote *Remote, flags *cmd.AuthLoginFlags) error {
-	profileName, user, err := loginWebProfile(ctx, store, remote, flags)
+	profileName, user, err := loginWebProfile(ctx, store, remote, flags, oauthClientID, false)
 	if err != nil {
 		return err
 	}
@@ -450,10 +470,11 @@ func loginWeb(ctx *CommandContext, store *auth.Store, remote *Remote, flags *cmd
 }
 
 // loginWebProfile signs in with the browser and stores the profile, leaving
-// the caller to report it.
-func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, flags *cmd.AuthLoginFlags) (string, *managementapi.UserInfo, error) {
+// the caller to report it. When isGrid is true, the credential is stored in
+// the profile's Grid OAuth slot without overwriting any primary credential.
+func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, flags *cmd.AuthLoginFlags, clientID string, isGrid bool) (string, *managementapi.UserInfo, error) {
 	mgmtURL := remote.ManagementURL()
-	cfg := OAuthConfig(mgmtURL)
+	cfg := oauthConfigForClient(mgmtURL, clientID)
 	oauthCtx := auth.OAuthContext(ctx.Context, ctx.httpClient().Transport)
 	devResp, err := cfg.DeviceAuth(oauthCtx)
 	if err != nil {
@@ -505,9 +526,16 @@ func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, fla
 		AccessToken:  token.AccessToken,
 		RefreshToken: token.RefreshToken,
 		Expiry:       token.Expiry,
+		ClientID:     cfg.ClientID,
 	}
-	if err := store.SetOAuthProfile(ctx, profileName, remote.RemoteURL(), cred, !flags.NoSwitch, warnWriter); err != nil {
-		return "", nil, err
+	var saveErr error
+	if isGrid {
+		saveErr = store.SetGridOAuthProfile(ctx, profileName, remote.RemoteURL(), cred, !flags.NoSwitch, warnWriter)
+	} else {
+		saveErr = store.SetOAuthProfile(ctx, profileName, remote.RemoteURL(), cred, !flags.NoSwitch, warnWriter)
+	}
+	if saveErr != nil {
+		return "", nil, saveErr
 	}
 
 	return profileName, user, nil
