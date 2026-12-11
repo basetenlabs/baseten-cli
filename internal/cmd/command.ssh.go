@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"charm.land/huh/v2"
@@ -86,7 +85,7 @@ func commandSSHSetup(ctx *CommandContext, flags *cmd.SSHSetupFlags) error {
 	if len(profiles) == 1 {
 		ctx.Logf("Connections use profile %q by default.\n", profiles[0])
 	} else if len(profiles) > 1 {
-		ctx.Logf("Connections try profiles %s in order by default.\n", sshQuoteProfiles(profiles))
+		ctx.Logf("Connections try profiles %q in order by default.\n", profiles)
 	}
 	ctx.LogLine("Connect with:")
 	ctx.Logf("   deployment:    %s\n", inlineCodeStyle.Render("ssh model-<model-id>-<deployment-id>.ssh.baseten.co"))
@@ -127,8 +126,14 @@ func commandSSHSign(ctx *CommandContext, flags *cmd.SSHSignFlags) error {
 	if len(errs) == 1 {
 		return errs[0]
 	}
-	if sshAllSameError(errs) {
-		return fmt.Errorf("%w (tried profiles %s)", errs[0], sshQuoteProfiles(candidates))
+	// A failure that does not depend on the profile (a bad hostname, a missing
+	// keypair) repeats for each one, so report it once.
+	same := true
+	for _, err := range errs[1:] {
+		same = same && err.Error() == errs[0].Error()
+	}
+	if same {
+		return fmt.Errorf("%w (tried profiles %q)", errs[0], candidates)
 	}
 	return fmt.Errorf("no configured profile could sign for %s:\n%s", ctx.Args[0], strings.Join(failures, "\n"))
 }
@@ -185,25 +190,6 @@ func sshProfileCandidates(ctx *CommandContext, defaults []string) []string {
 		return []string{""}
 	}
 	return out
-}
-
-func sshQuoteProfiles(names []string) string {
-	quoted := make([]string, len(names))
-	for i, n := range names {
-		quoted[i] = strconv.Quote(n)
-	}
-	return strings.Join(quoted, ", ")
-}
-
-// sshAllSameError reports whether every error has the same message, as when a
-// failure (a bad hostname, a missing keypair) does not depend on the profile.
-func sshAllSameError(errs []error) bool {
-	for _, err := range errs[1:] {
-		if err.Error() != errs[0].Error() {
-			return false
-		}
-	}
-	return true
 }
 
 // sshCacheIdentity scopes the JWT cache to the credential this invocation

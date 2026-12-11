@@ -395,7 +395,7 @@ func Test_SSH_Setup_AddsProfilesAcrossRuns(t *testing.T) {
 
 	// With --append-profile, a second profile is added after the first.
 	h.Require.NoError(h.Execute("ssh", "setup", "--profile", "prod", "--append-profile"))
-	h.Require.Contains(h.Stderr.String(), `Connections try profiles "dev", "prod" in order by default.`)
+	h.Require.Contains(h.Stderr.String(), `Connections try profiles ["dev" "prod"] in order by default.`)
 	cfg, err := os.ReadFile(configPath)
 	h.Require.NoError(err)
 	h.Require.Contains(string(cfg), "baseten ssh sign --default-profile=dev --default-profile=prod %n")
@@ -482,7 +482,7 @@ func Test_SSH_Sign_AllProfilesFailListsEach(t *testing.T) {
 	// The same failure on every profile is reported once, naming the profiles.
 	err = h.Execute("ssh", "sign", "--default-profile=dev", "--default-profile=prod",
 		"training-job-job-1-0.ssh.baseten.co")
-	h.Require.ErrorContains(err, `training job "job-1" not found (tried profiles "dev", "prod")`)
+	h.Require.ErrorContains(err, `training job "job-1" not found (tried profiles ["dev" "prod"])`)
 
 	// Differing failures are listed per profile.
 	m.SetRoute("POST", "/v1/training_jobs/search", 200, map[string]any{"training_jobs": []any{
