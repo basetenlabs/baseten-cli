@@ -140,6 +140,17 @@ func WorkloadIdentityEnvSet() bool {
 	return os.Getenv(WorkloadIdentityTokenFileEnv) != "" || os.Getenv(WorkloadIdentityTokenEnv) != "" || os.Getenv(WorkloadIdentityTrustRuleIDEnv) != ""
 }
 
+// DefaultProfileOverridden reports whether [ResolveSession] would pick a
+// credential from a source more specific than its defaultProfile (the
+// --profile flag, BASETEN_API_KEY, workload identity, or BASETEN_PROFILE), so
+// any defaultProfile passed to it is ignored.
+func DefaultProfileOverridden(profileFlag string) bool {
+	return profileFlag != "" ||
+		os.Getenv("BASETEN_API_KEY") != "" ||
+		WorkloadIdentityEnvSet() ||
+		os.Getenv("BASETEN_PROFILE") != ""
+}
+
 // workloadIdentityFromEnv returns the workload identity configuration, nil
 // when none of its variables is set, and an error when it is incomplete or
 // gives the identity token twice: falling through to another credential would
