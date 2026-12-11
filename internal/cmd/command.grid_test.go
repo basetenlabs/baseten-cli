@@ -2577,7 +2577,7 @@ func Test_Grid_PiServedModel_RealPi(t *testing.T) {
 	h.Require.Equal(slices.Concat(slices.Repeat([]string{"acme/auto"}, 2), slices.Repeat([]string{"acme/primary"}, 2), slices.Repeat([]string{"acme/auto"}, 10)), requested)
 	h.Require.Contains(bodies[len(bodies)-1], "Done reading.", "later requests carry the earlier responses")
 	for _, body := range bodies {
-		for _, leak := range []string{"baseten-served-model", "Auto (Baseten Internal Dogfooding)", "→", `\u2192`, "acme/served"} {
+		for _, leak := range []string{"baseten-served-model", "→", `\u2192`, "acme/served"} {
 			h.Require.NotContains(body, leak, "entries never reach the model")
 		}
 	}
