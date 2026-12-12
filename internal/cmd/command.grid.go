@@ -370,7 +370,20 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 			targetHelper = &harness.Helper{Path: helper, Profile: target.record.Profile}
 		}
 		noOpenCodeServedModel := target.record.NoOpenCodeServedModel || !harness.HasOpenCode2(target.detection)
-		current, err := target.Prepare(target.detection.Path, harness.SortRoutesByProvider(callable), harness.PrepareOptions{Selection: selection.Selection, Endpoint: endpoint, Helper: targetHelper, CLI: helper, Installs: target.detection.Installs, NoClaudeServedModel: target.record.NoClaudeServedModel, NoPiServedModel: target.record.NoPiServedModel, NoOpenCodeServedModel: noOpenCodeServedModel, GitContext: target.record.GitContext, ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache, KeepChatGPTLogin: target.record.KeepChatGPTLogin})
+		current, err := target.Prepare(target.detection.Path, harness.SortRoutesByProvider(callable), harness.PrepareOptions{
+			Selection:                 selection.Selection,
+			ExplicitPrimary:           !forSync && target.record.Route != "",
+			Endpoint:                  endpoint,
+			Helper:                    targetHelper,
+			CLI:                       helper,
+			Installs:                  target.detection.Installs,
+			NoClaudeServedModel:       target.record.NoClaudeServedModel,
+			NoPiServedModel:           target.record.NoPiServedModel,
+			NoOpenCodeServedModel:     noOpenCodeServedModel,
+			GitContext:                target.record.GitContext,
+			ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache,
+			KeepChatGPTLogin:          target.record.KeepChatGPTLogin,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target.Name(), err)
 		}
@@ -642,6 +655,8 @@ func gridHarnessLabel(name string) string {
 		return "OpenCode"
 	case harness.Pi:
 		return "Pi"
+	case harness.OMP:
+		return "omp"
 	default:
 		panic("unknown harness " + name)
 	}
@@ -1096,6 +1111,9 @@ const gridHarnessDefaultsTimeout = 5 * time.Second
 // Defaults are optional; only cancellation of setup is fatal.
 func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID string, targets []gridHarnessTarget) (*managementapi.GridHarnessDefaults, error) {
 	needed := slices.ContainsFunc(targets, func(target gridHarnessTarget) bool {
+		if target.Name() == harness.OMP {
+			return false // No team-settings slot for omp.
+		}
 		return target.record.Route == "" || (target.record.BackgroundRoute == "" && target.HasBackgroundRole())
 	})
 	if !needed {
@@ -1138,6 +1156,8 @@ func gridHarnessDefaultModels(defaults *managementapi.GridHarnessDefaults, harne
 		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Codex.Primary}
 	case harness.Pi:
 		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Pi.Primary}
+	case harness.OMP:
+		return nil
 	default:
 		panic(fmt.Sprintf("no harness defaults for harness %q", harnessName))
 	}
@@ -1803,6 +1823,9 @@ func outputGridTeamSettings(ctx *CommandContext, settings *managementapi.GridTea
 	var rows [][]string
 	for _, h := range harness.All() {
 		models := gridHarnessDefaultModels(&settings.HarnessDefaults, h.Name())
+		if models == nil {
+			continue
+		}
 		rows = append(rows, []string{
 			h.Name(),
 			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRolePrimary], true),
