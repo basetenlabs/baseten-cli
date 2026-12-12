@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -107,6 +108,49 @@ providers:
 	require.NoError(t, err)
 	require.Contains(t, string(data), "# Personal providers")
 	require.Contains(t, string(data), "*local")
+}
+
+func TestOMPPreservesYAMLOnlyValues(t *testing.T) {
+	h := ompHarness{}
+	path := settingsPath(t, h)
+	require.NoError(t, os.WriteFile(path, []byte("custom: {1: keep}\nthreshold: .nan\n"), 0o600))
+	check := func() {
+		t.Helper()
+		d := load(t, path)
+		require.Equal(t, map[any]any{1: "keep"}, d["custom"])
+		require.True(t, math.IsNaN(d["threshold"].(float64)))
+	}
+	setup(t, h, path, testRoutes(), Selection{})
+	check()
+	require.False(t, setup(t, h, path, testRoutes(), Selection{})[0].Changed)
+	teardown(t, h, path)
+	check()
+}
+
+func TestOMPRejectsAliasedProviderChanges(t *testing.T) {
+	for _, tc := range []struct{ name, custom string }{
+		{"numeric key", "{1: keep}"},
+		{"NaN", ".nan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ompHarness{}
+			path := settingsPath(t, h)
+			// The alias remains valid, but adding or removing a provider would
+			// also change the unrelated mirror. Keep another provider in both cases.
+			write := func(managed string) {
+				t.Helper()
+				data := "custom: " + tc.custom + "\nproviders: &all\n  local: {}\n" + managed + "mirror: *all\n"
+				require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			}
+			write("")
+			_, err := h.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint})
+			require.ErrorContains(t, err, "without changing other settings")
+
+			write("  baseten-harness: {}\n")
+			_, err = h.Teardown(path)
+			require.ErrorContains(t, err, "without changing other settings")
+		})
+	}
 }
 
 func TestOMPRejectsUnsafeSettings(t *testing.T) {

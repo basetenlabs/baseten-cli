@@ -688,10 +688,14 @@ func desired(p []string, v any) setting {
 	return setting{Path: p, Installed: value{Exists: true, Data: v}}
 }
 
-func same(a, b value) bool {
-	aa, _ := json.Marshal(a)
-	bb, _ := json.Marshal(b)
-	return bytes.Equal(aa, bb)
+// Two failed encodings must never count as a match.
+func sameEncoding(marshal func(any) ([]byte, error), a, b any) bool {
+	aa, err := marshal(a)
+	if err != nil {
+		return false
+	}
+	bb, err := marshal(b)
+	return err == nil && bytes.Equal(aa, bb)
 }
 
 func get(d map[string]any, p []string) value {
@@ -787,7 +791,7 @@ func prepareSettings(path string, credentialPath []string, build func(map[string
 		}
 	}
 	for _, v := range settings {
-		if before := get(original, v.Path); before.Exists && !same(before, get(d, v.Path)) {
+		if before := get(original, v.Path); before.Exists && !sameEncoding(json.Marshal, before, get(d, v.Path)) {
 			p.Replaced = append(p.Replaced, pathKey(v.Path))
 		}
 	}
@@ -898,7 +902,7 @@ func (p *Plan) encode() error {
 	for _, path := range p.paths {
 		before, after := get(original, path), get(p.config, path)
 		switch {
-		case same(before, after):
+		case sameEncoding(json.Marshal, before, after):
 		case !before.Exists:
 			p.Changes = append(p.Changes, Change{Op: ChangeAdd, Key: pathKey(path)})
 		case !after.Exists:

@@ -54,9 +54,10 @@ func encodeYAML(original []byte, settings map[string]any, paths [][]string) ([]b
 		return nil, errSettingsYAML
 	}
 	// An anchor in a managed subtree may be referenced by somebody else's
-	// settings. Refuse a write that would break an alias or change its value.
+	// settings. Compare the resolved documents as YAML: JSON cannot represent
+	// non-string mapping keys or .nan, even in unrelated settings.
 	actual, err := decodeYAML(b.Bytes())
-	if err != nil || !same(value{Data: settings}, value{Data: actual}) {
+	if err != nil || !sameEncoding(yaml.Marshal, settings, actual) {
 		return nil, errors.New("cannot update settings YAML without changing other settings; check anchors and aliases")
 	}
 	return b.Bytes(), nil
