@@ -12,6 +12,8 @@ func init() {
 	commandContext = windowsCommandContext
 }
 
+// NB(nikhil): npm installs every harness as a `.cmd` shim, and Go's argument quoting isn't what cmd.exe
+// expects. We build the cmd.exe line ourselves: `/d` skips AutoRun, `/v:off` disables `!` expansion.
 func windowsCommandContext(ctx context.Context, binary string, args ...string) *exec.Cmd {
 	switch strings.ToLower(filepath.Ext(binary)) {
 	case ".cmd", ".bat":

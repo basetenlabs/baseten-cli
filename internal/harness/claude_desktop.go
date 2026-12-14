@@ -66,6 +66,8 @@ func windowsLocalAppData() string {
 	return ""
 }
 
+// NB(nikhil): Claude Desktop ships as two Windows packages: the Microsoft Store one (`AnthropicPBC.Claude`)
+// and the direct download from claude.com (`Claude`). Each has its own launcher alias in `WindowsApps`.
 var claudeDesktopWindowsPackages = []struct{ alias, name string }{
 	{"claude-desktop-msstore.exe", "AnthropicPBC.Claude"},
 	{"Claude.exe", "Claude"},

@@ -362,6 +362,9 @@ func claudeIntelligentRouteFlagValues(routes []Route) []string {
 	return values
 }
 
+// NB(nikhil): On Windows, Claude Code runs the status line in Git Bash if it's installed, else PowerShell.
+// PowerShell won't run a quoted first word, so we write the path unquoted with forward slashes, which
+// both shells accept. If that isn't safe, we return false and fall back to the Stop hook.
 func claudeServedModelCommandLine(cli string, intelligentRoutes []string) (string, bool) {
 	command := shellQuote(cli)
 	if runtime.GOOS == "windows" {
@@ -377,6 +380,8 @@ func claudeServedModelCommandLine(cli string, intelligentRoutes []string) (strin
 	return command, true
 }
 
+// NB(nikhil): Uses Claude Code's exec form (`command` + `args`), which skips the shell entirely.
+// no quoting on any OS.
 func claudeServedModelHook(cli string, intelligentRoutes []string) map[string]any {
 	args := []any{"grid", "claude-served-model"}
 	for _, intelligentRoute := range intelligentRoutes {

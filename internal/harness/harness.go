@@ -155,6 +155,8 @@ func (h *Helper) shellCommand(name string) (string, error) {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// NB(nikhil): Rejects `%`, `!` and `"` on Windows instead of escaping them, since there's no
+// escaping that's safe everywhere. Low risk to reject these characters for now.
 func QuoteShellArg(field, value string) (string, error) {
 	if runtime.GOOS != "windows" {
 		return shellQuote(value), nil
