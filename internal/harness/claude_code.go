@@ -160,7 +160,7 @@ func claudeCLICandidates(execer Execer) []candidate {
 		return []candidate{cliCandidate("claude")}
 	}
 	var candidates []candidate
-	if bin, err := execer.LookPath("claude"); err != nil || !SamePath(bin, claudeDesktopWindowsAlias()) {
+	if bin, err := execer.LookPath("claude"); err != nil || !slices.ContainsFunc(claudeDesktopWindowsAliases(), func(alias string) bool { return SamePath(bin, alias) }) {
 		candidates = append(candidates, cliCandidate("claude"))
 	}
 	if home, err := os.UserHomeDir(); err == nil {

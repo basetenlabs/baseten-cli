@@ -1967,6 +1967,12 @@ func TestClaudeDesktopWindowsVersion(t *testing.T) {
 	require.Equal(t, "1.14271.0.0", claudeDesktopWindowsVersion(t.Context(), execer, alias))
 	require.Equal(t, []string{psCmd}, execer.executed)
 
+	storeAlias := filepath.Join(local, "Microsoft", "WindowsApps", "claude-desktop-msstore.exe")
+	storeCmd := claudeDesktopPackageCommand("powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name AnthropicPBC.Claude | Select-Object -First 1 -ExpandProperty Version)")
+	execer = &claudeDesktopPackageExecer{outputs: map[string]string{storeCmd: "19.9903.1.0\n"}}
+	require.Equal(t, "19.9903.1.0", claudeDesktopWindowsVersion(t.Context(), execer, storeAlias))
+	require.Equal(t, []string{storeCmd}, execer.executed)
+
 	squirrelDir := filepath.Join(local, "AnthropicClaude")
 	for _, name := range []string{"app-1.9.0", "app-1.10.0", "app-2.invalid"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(squirrelDir, name), 0o700))

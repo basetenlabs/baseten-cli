@@ -66,11 +66,21 @@ func windowsLocalAppData() string {
 	return ""
 }
 
-func claudeDesktopWindowsAlias() string {
-	if local := windowsLocalAppData(); local != "" {
-		return filepath.Join(local, "Microsoft", "WindowsApps", "Claude.exe")
+var claudeDesktopWindowsPackages = []struct{ alias, name string }{
+	{"claude-desktop-msstore.exe", "AnthropicPBC.Claude"},
+	{"Claude.exe", "Claude"},
+}
+
+func claudeDesktopWindowsAliases() []string {
+	local := windowsLocalAppData()
+	if local == "" {
+		return nil
 	}
-	return ""
+	var aliases []string
+	for _, pkg := range claudeDesktopWindowsPackages {
+		aliases = append(aliases, filepath.Join(local, "Microsoft", "WindowsApps", pkg.alias))
+	}
+	return aliases
 }
 
 func claudeDesktopBinaries() []string {
@@ -85,10 +95,7 @@ func claudeDesktopBinaries() []string {
 		return []string{linuxDesktopClaude}
 	case "windows":
 		if local := windowsLocalAppData(); local != "" {
-			return []string{
-				filepath.Join(local, "Microsoft", "WindowsApps", "Claude.exe"),
-				filepath.Join(local, "AnthropicClaude", "claude.exe"),
-			}
+			return append(claudeDesktopWindowsAliases(), filepath.Join(local, "AnthropicClaude", "claude.exe"))
 		}
 		return nil
 	}
@@ -101,8 +108,10 @@ func claudeDesktopBinaries() []string {
 //  2. Sibling app-<ver> folders for Squirrel installs,
 //  3. PE FileVersion metadata.
 func claudeDesktopWindowsVersion(ctx context.Context, execer Execer, binary string) string {
-	if alias := claudeDesktopWindowsAlias(); alias != "" && SamePath(binary, alias) {
-		return commandVersion(ctx, execer, "powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name Claude | Select-Object -First 1 -ExpandProperty Version)")
+	for i, alias := range claudeDesktopWindowsAliases() {
+		if SamePath(binary, alias) {
+			return commandVersion(ctx, execer, "powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name "+claudeDesktopWindowsPackages[i].name+" | Select-Object -First 1 -ExpandProperty Version)")
+		}
 	}
 	if version := squirrelVersion(filepath.Dir(binary)); version != "" {
 		return version

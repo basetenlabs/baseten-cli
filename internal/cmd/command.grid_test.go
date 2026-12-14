@@ -432,7 +432,7 @@ func Test_Grid_Setup_Status_Teardown_ClaudeDesktop(t *testing.T) {
 	case "windows":
 		local := t.TempDir()
 		t.Setenv("LOCALAPPDATA", local)
-		binary = filepath.Join(local, "Microsoft", "WindowsApps", "Claude.exe")
+		binary = filepath.Join(local, "Microsoft", "WindowsApps", "claude-desktop-msstore.exe")
 	}
 	h, _ := gridAPI(t, "")
 	h.Context = internalcmd.WithExecer(h.Context, fakeHarnessExecer{binary: binary})
