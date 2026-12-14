@@ -85,10 +85,19 @@ fi`
 
 const claudeServedModelCommand = " grid claude-served-model"
 
-// Also match the pre-rename --router spelling so sync replaces settings older builds wrote.
-var claudeServedModelPattern = regexp.MustCompile(`^(?:'(?:[^']|'\\'')*'|[A-Za-z0-9/._:-][A-Za-z0-9/._:~-]*)` + claudeServedModelCommand + `(?: --(?:intelligent-route|router) '(?:[^']|'\\'')*')+(?: --hook)?$`)
+// NB(nikhil): A path with only characters that neither Git Bash nor PowerShell treat specially, so it can be
+// written unquoted.
+const claudeBarePath = `[A-Za-z0-9/._:-][A-Za-z0-9/._:~-]*`
 
-var claudeBareCommandPattern = regexp.MustCompile(`^[A-Za-z0-9/._:-][A-Za-z0-9/._:~-]*$`)
+// NB(nikhil): A single-quoted POSIX word. An embedded quote closes the quote, adds an escaped quote, and reopens.
+const claudeQuotedArg = `'(?:[^']|'\\'')*'`
+
+var claudeBareCommandPattern = regexp.MustCompile(`^` + claudeBarePath + `$`)
+
+// NB(nikhil): Recognizes the served-model command setup wrote, so setup, sync and teardown can replace or
+// remove it without touching a status line or hook the user wrote.
+var claudeServedModelPattern = regexp.MustCompile(`^(?:` + claudeQuotedArg + `|` + claudeBarePath + `)` + claudeServedModelCommand +
+	`(?: --(?:intelligent-route|router) ` + claudeQuotedArg + `)+(?: --hook)?$`)
 
 const claudeTranscriptWindow = 64 << 10
 
