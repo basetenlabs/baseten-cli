@@ -107,11 +107,12 @@ var commandVolumeSync = Command{
 			Name:    "list",
 			Summary: "List remote volume syncs",
 			Description: "Lists every sync visible in the active workspace, newest first. Pass --dest to " +
-				"match one exact destination ref. The CLI follows every server page.",
+				"match one exact destination ref, and --hosting to match one hosting. The CLI follows every " +
+				"server page.",
 			Flags: VolumeSyncListFlags{},
 			Output: &CommandOutput[VolumeSyncList]{
-				TextDescription: "Table with columns: ID, STATUS, SOURCE, DESTINATION, SIZE, CREATED, COMPLETED. " +
-					"Prints \"No volume syncs found.\" to stderr when the list is empty.",
+				TextDescription: "Table with columns: ID, STATUS, SOURCE, DESTINATION, HOSTING, SIZE, CREATED, " +
+					"COMPLETED. Prints \"No volume syncs found.\" to stderr when the list is empty.",
 				Examples: []CommandExample{
 					{
 						Description: "List visible syncs.",
@@ -120,6 +121,10 @@ var commandVolumeSync = Command{
 					{
 						Description: "List syncs for one exact destination.",
 						Command:     "baseten volume sync list --dest bdn:<namespace>/<volume>:<tag>",
+					},
+					{
+						Description: "List syncs into your single-tenant hosting.",
+						Command:     "baseten volume sync list --hosting single-tenant",
 					},
 				},
 				JQExample: CommandExample{
@@ -181,6 +186,7 @@ type VolumeSyncListFlags struct {
 	CommandFlags
 
 	Destination string `flag:"dest" desc:"Only return syncs whose destination exactly matches this ref."`
+	Hosting     string `flag:"hosting" desc:"Only return syncs into this hosting: baseten-cloud (Baseten's shared fleet), single-tenant, or self-hosted. Every hosting you can reach when omitted." enum:"baseten-cloud,single-tenant,self-hosted"`
 }
 
 type VolumeSyncList struct {

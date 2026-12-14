@@ -2,6 +2,8 @@ package cmd_test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -95,7 +97,14 @@ func Test_Org_IdentityProvider_Create_FlagValidation(t *testing.T) {
 		want string
 	}{
 		{"no kind", nil, "kind"},
-		{"unknown kind", []string{"--kind", "custom"}, "custom"},
+		{"unknown kind", []string{"--kind", "okta"}, "okta"},
+		{"custom without name", []string{"--kind", "custom", "--issuer-url", "https://sso.example.com"}, "--kind custom requires --name"},
+		{"custom without issuer", []string{"--kind", "custom", "--name", "sso"}, "--kind custom requires --issuer-url"},
+		{"keys for predefined", []string{"--kind", "gcp", "--jwks-url", "https://example.com/keys"}, "only for --kind custom"},
+		{"two key sources", []string{"--kind", "custom", "--name", "sso", "--issuer-url", "https://sso.example.com",
+			"--jwks-discovery", "--jwks-url", "https://example.com/keys"}, "pass only one of"},
+		{"unreadable key file", []string{"--kind", "custom", "--name", "sso", "--issuer-url", "https://sso.example.com",
+			"--jwks-file", filepath.Join(t.TempDir(), "missing.json")}, "reading --jwks-file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewCommandHarness(t)
@@ -104,6 +113,7 @@ func Test_Org_IdentityProvider_Create_FlagValidation(t *testing.T) {
 			})
 			err := h.Execute(append([]string{"org", "identity-provider", "create"}, tc.args...)...)
 			h.Require.ErrorContains(err, tc.want)
+			h.Require.Equal(2, h.ExitCode)
 		})
 	}
 }
@@ -177,4 +187,171 @@ func Test_Org_IdentityProvider_Delete_ByID(t *testing.T) {
 
 	h.Require.NoError(h.Execute("org", "identity-provider", "delete", "--id", "idp2"))
 	h.Require.Contains(h.Stderr.String(), "Deleted identity provider idp2")
+}
+
+func orgCustomProviderFixture() map[string]any {
+	return map[string]any{
+		"id":   "idp4",
+		"name": "keycloak",
+		"custom": map[string]any{
+			"issuer_url": "https://sso.example.com/realms/ci",
+			"jwks":       map[string]any{"type": "DISCOVERY"},
+		},
+		"created_by": "u1",
+		"created_at": "2026-11-01T00:00:00Z",
+		"updated_at": "2026-11-01T00:00:00Z",
+	}
+}
+
+func Test_Org_IdentityProvider_List_Custom(t *testing.T) {
+	h := NewCommandHarness(t)
+	orgSetFilteredListRoute(h.MockManagementAPI(), "/v1/access/identity_providers", orgGitHubActionsProviderFixture(), orgCustomProviderFixture())
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "list"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "github-actions")
+	h.Require.Regexp(`idp4\s+keycloak\s+custom\s+https://sso.example.com/realms/ci`, out)
+}
+
+func Test_Org_IdentityProvider_Describe_Custom(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetRoute("GET", "/v1/access/identity_providers/idp4", 200, orgCustomProviderFixture())
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "describe", "--id", "idp4"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "Kind:             custom")
+	h.Require.Contains(out, "Issuer URL:       https://sso.example.com/realms/ci")
+	h.Require.Contains(out, "Signing keys:     discovered from the issuer")
+}
+
+func Test_Org_IdentityProvider_Create_Custom_DefaultsToDiscovery(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/access/identity_providers", 200, orgCustomProviderFixture())
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "create", "--kind", "custom", "--name", "keycloak",
+		"--issuer-url", "https://sso.example.com/realms/ci"))
+	h.Require.Equal(map[string]any{
+		"name": "keycloak",
+		"custom": map[string]any{
+			"issuer_url": "https://sso.example.com/realms/ci",
+			"jwks":       map[string]any{"type": "DISCOVERY"},
+		},
+	}, m.FindCall("POST", "/v1/access/identity_providers").BodyJSON(t))
+	h.Require.Equal("idp4\n", h.Stdout.String())
+}
+
+func Test_Org_IdentityProvider_Create_Custom_InlineKeys(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/access/identity_providers", 200, orgCustomProviderFixture())
+	path := filepath.Join(t.TempDir(), "jwks.json")
+	h.Require.NoError(os.WriteFile(path, []byte(`{"keys":[{"kty":"EC","kid":"k1","crv":"P-256","x":"AA","y":"BB"}]}`), 0o600))
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "create", "--kind", "custom", "--name", "keycloak",
+		"--issuer-url", "https://sso.example.com/realms/ci", "--jwks-file", path))
+	h.Require.Equal(map[string]any{
+		"type": "INLINE",
+		"keys": []any{map[string]any{"kty": "EC", "kid": "k1", "crv": "P-256", "x": "AA", "y": "BB"}},
+	}, m.FindCall("POST", "/v1/access/identity_providers").BodyJSON(t)["custom"].(map[string]any)["jwks"])
+}
+
+func Test_Org_IdentityProvider_Create_Custom_RejectsNonJWKSetFile(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetHandlerFallback(func(_ http.ResponseWriter, _ *http.Request) {
+		t.Fatalf("server should not be hit on usage error")
+	})
+	path := filepath.Join(t.TempDir(), "key.json")
+	h.Require.NoError(os.WriteFile(path, []byte(`{"kty":"EC","kid":"k1"}`), 0o600))
+
+	err := h.Execute("org", "identity-provider", "create", "--kind", "custom", "--name", "keycloak",
+		"--issuer-url", "https://sso.example.com/realms/ci", "--jwks-file", path)
+	h.Require.ErrorContains(err, "must hold a JWK Set")
+}
+
+func Test_Org_IdentityProvider_Create_Custom_RejectsPrivateKey(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetHandlerFallback(func(_ http.ResponseWriter, _ *http.Request) {
+		t.Fatalf("a private key should never be sent")
+	})
+	path := filepath.Join(t.TempDir(), "jwks.json")
+	h.Require.NoError(os.WriteFile(path, []byte(`{"keys":[`+
+		`{"kty":"EC","kid":"k1","crv":"P-256","x":"x","y":"y"},`+
+		`{"kty":"EC","kid":"k2","crv":"P-256","x":"x","y":"y","d":"secret"}]}`), 0o600))
+
+	err := h.Execute("org", "identity-provider", "create", "--kind", "custom", "--name", "keycloak",
+		"--issuer-url", "https://sso.example.com/realms/ci", "--jwks-file", path)
+	h.Require.ErrorContains(err, "key 1 in --jwks-file is a private key")
+	h.Require.Equal(2, h.ExitCode)
+}
+
+func Test_Org_IdentityProvider_List_KindCustom(t *testing.T) {
+	h := NewCommandHarness(t)
+	orgSetFilteredListRoute(h.MockManagementAPI(), "/v1/access/identity_providers", orgCustomProviderFixture())
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "list", "--kind", "custom"))
+	query := h.MockManagementAPI().FindCall("GET", "/v1/access/identity_providers").Query()
+	h.Require.Equal("CUSTOM", query.Get("type"))
+	h.Require.Empty(query.Get("predefined_kind"))
+}
+
+func Test_Org_IdentityProvider_Describe_Custom_ExplicitURL(t *testing.T) {
+	h := NewCommandHarness(t)
+	p := orgCustomProviderFixture()
+	p["custom"].(map[string]any)["jwks"] = map[string]any{"type": "EXPLICIT_URL", "url": "https://sso.example.com/certs"}
+	h.MockManagementAPI().SetRoute("GET", "/v1/access/identity_providers/idp4", 200, p)
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "describe", "--id", "idp4"))
+	h.Require.Contains(h.Stdout.String(), "Signing keys:     https://sso.example.com/certs")
+}
+
+func Test_Org_IdentityProvider_Update_CustomKeys(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("PATCH", "/v1/access/identity_providers/idp4", 200, orgCustomProviderFixture())
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "update", "--id", "idp4", "--jwks-url", "https://sso.example.com/certs"))
+	h.Require.Equal(map[string]any{
+		"custom": map[string]any{"jwks": map[string]any{"type": "EXPLICIT_URL", "url": "https://sso.example.com/certs"}},
+	}, m.FindCall("PATCH", "/v1/access/identity_providers/idp4").BodyJSON(t))
+}
+
+func Test_Org_IdentityProvider_Verify_Valid(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/access/identity_providers/verify", 200, map[string]any{"valid": true})
+
+	h.Require.NoError(h.Execute("org", "identity-provider", "verify", "--kind", "custom",
+		"--issuer-url", "https://sso.example.com/realms/ci"))
+	h.Require.Equal(map[string]any{
+		"custom": map[string]any{
+			"issuer_url": "https://sso.example.com/realms/ci",
+			"jwks":       map[string]any{"type": "DISCOVERY"},
+		},
+	}, m.FindCall("POST", "/v1/access/identity_providers/verify").BodyJSON(t))
+	h.Require.Empty(h.Stdout.String())
+	h.Require.Contains(h.Stderr.String(), "Identity provider is valid")
+}
+
+func Test_Org_IdentityProvider_Verify_Invalid(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/access/identity_providers/verify", 200,
+		map[string]any{"valid": false, "error": "issuer_url doesn't match the Amazon EKS format"})
+
+	err := h.Execute("org", "identity-provider", "verify", "--kind", "aws-eks", "--issuer-url", "https://example.com")
+	h.Require.ErrorContains(err, "Identity provider isn't valid: issuer_url doesn't match the Amazon EKS format")
+	h.Require.Equal(map[string]any{"predefined": map[string]any{"kind": "AWS_EKS", "issuer_url": "https://example.com"}},
+		m.FindCall("POST", "/v1/access/identity_providers/verify").BodyJSON(t))
+}
+
+func Test_Org_IdentityProvider_Verify_Invalid_JSON(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetRoute("POST", "/v1/access/identity_providers/verify", 200,
+		map[string]any{"valid": false, "error": "no keys"})
+
+	err := h.Execute("org", "identity-provider", "verify", "--kind", "custom", "--issuer-url", "https://sso.example.com",
+		"--jq", ".error")
+	h.Require.Error(err)
+	h.Require.Equal("\"no keys\"\n", h.Stdout.String())
 }

@@ -59,12 +59,12 @@ func CodexDesktopLocations() string {
 		return "ChatGPT.app or Codex.app"
 	case "linux":
 		return filepath.Dir(filepath.Dir(linuxDesktopCodex))
+	case "windows":
+		return `%LOCALAPPDATA%\OpenAI\Codex\bin`
 	}
 	return ""
 }
 
-// desktopCodexBinaries lists where ChatGPT and Codex desktop installs bundle
-// Codex without adding it to PATH. The bundled Codex shares the CLI config.
 func desktopCodexBinaries() []string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -85,6 +85,19 @@ func desktopCodexBinaries() []string {
 		return binaries
 	case "linux":
 		return []string{linuxDesktopCodex}
+	case "windows":
+		var binaries []string
+		if local := windowsLocalAppData(); local != "" {
+			binaries = append(binaries, filepath.Join(local, "OpenAI", "Codex", "bin", "codex.exe"))
+		}
+		programFiles := os.Getenv("ProgramFiles")
+		if programFiles == "" {
+			programFiles = `C:\Program Files`
+		}
+		if matches, err := filepath.Glob(filepath.Join(programFiles, "WindowsApps", "OpenAI.Codex_*", "app", "resources", "codex.exe")); err == nil {
+			binaries = append(binaries, matches...)
+		}
+		return binaries
 	}
 	return nil
 }
@@ -95,7 +108,7 @@ func codexCommand(ctx context.Context, execer Execer, dir string, args ...string
 		return "", err
 	}
 	var out, errOut bytes.Buffer
-	command := exec.CommandContext(ctx, bin, args...)
+	command := CommandContext(ctx, bin, args...)
 	command.Env = append(os.Environ(), "CODEX_HOME="+dir)
 	command.Stdout, command.Stderr = &out, &errOut
 	if err := execer.Exec(command); err != nil {
@@ -239,7 +252,9 @@ func RestartCodexDaemon(ctx context.Context, execer Execer, dir string) (int, er
 	return int(pid), nil
 }
 
-func (codexHarness) BackgroundRoute(Selection) string { return "" }
+func (codexHarness) HasBackgroundRole() bool { return false }
+
+func (codexHarness) BackgroundRoute(Selection) RouteName { return "" }
 
 var codexCredentialPath = []string{"model_providers", providerID, "experimental_bearer_token"}
 
@@ -299,10 +314,10 @@ func (codexHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([
 		provider["experimental_bearer_token"] = ""
 	}
 	values := []setting{
-		desired([]string{"model"}, s.Primary),
+		desired([]string{"model"}, string(s.Primary)),
 		desired([]string{"model_provider"}, providerID),
 		desired([]string{"model_catalog_json"}, catalogPath(path)),
-		desired([]string{"review_model"}, s.Primary),
+		desired([]string{"review_model"}, string(s.Primary)),
 		desired([]string{"model_providers", providerID}, provider),
 	}
 	// Blocking ChatGPT login keeps a ChatGPT workspace's default model from
@@ -331,7 +346,7 @@ func (codexHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([
 		low, _ := reasoningBounds(efforts)
 		// Codex requires every field.
 		models = append(models, map[string]any{
-			"slug":                         r.Name,
+			"slug":                         string(r.Name),
 			"display_name":                 r.DisplayName,
 			"description":                  "Baseten route",
 			"base_instructions":            "",
@@ -369,7 +384,7 @@ func codexTeardownPaths(data map[string]any, catalog string) [][]string {
 	if data["model_provider"] == providerID {
 		paths = append(paths, []string{"model_provider"}, []string{"model"}, []string{"review_model"})
 	}
-	if data["model_catalog_json"] == catalog {
+	if path, ok := data["model_catalog_json"].(string); ok && SamePath(path, catalog) {
 		paths = append(paths, []string{"model_catalog_json"})
 	}
 	if data["forced_login_method"] == "api" {

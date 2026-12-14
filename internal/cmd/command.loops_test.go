@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/basetenlabs/baseten-cli/internal/cmd"
+	"github.com/basetenlabs/baseten-go/client"
 )
 
 const loopsExecJSON = `{"job_id":"job-123","project":{"id":"proj-1","name":"client"},"ssh_hostname":"training-job-job-123-0.ssh.baseten.co","start_command":"python client.py","environment_variables":["BASETEN_API_KEY"],"compute":{"cpu_count":16,"memory":"64Gi","accelerator":null,"gpu_count":null},"job":{"id":"job-123"}}`
@@ -1621,4 +1622,117 @@ func Test_Loops_Checkpoint_Deploy_CheckpointIDs(t *testing.T) {
 		"uv", "tool", "run", "truss@latest", "loops", "checkpoints", "deploy",
 		"--checkpoint-ids", "cp-1,cp-2",
 	}, fake.only(t).Args)
+}
+
+// serveCheckpointSource answers the source endpoint for cp-1 with source.
+func serveCheckpointSource(m *MockManagementAPI, source map[string]any) {
+	m.SetRoute("GET", "/v1/loops/checkpoints/cp-1/source", 200, map[string]any{"source": source})
+}
+
+func Test_Loops_Checkpoint_Files_VolumeBackedNamesTheCommands(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/loops/checkpoints/cp-1/files", 400, map[string]any{
+		"code":    "VALIDATION_ERROR",
+		"message": "Checkpoint cp-1 has no presigned URLs. Use GET /v1/loops/checkpoints/cp-1/source to fetch it.",
+		"details": map[string]any{"reason": "NOT_PRESIGNABLE"},
+	})
+	serveCheckpointSource(m, map[string]any{
+		"kind": "volume", "volume_ref": "bdn:loops/sampler-r1:step-79", "path": "step-79",
+	})
+
+	err := h.Execute("loops", "checkpoint", "files", "--checkpoint-id", "cp-1")
+	h.Require.ErrorContains(err, "baseten loops checkpoint download --checkpoint-id cp-1 --out-dir <dir>")
+	h.Require.ErrorContains(err, "baseten volume pull bdn:loops/sampler-r1:step-79/step-79 <dir>")
+	h.Require.NotContains(err.Error(), "GET /v1/loops")
+
+	// Machine-readable output keeps the API's own error fields.
+	h.Stdout.Reset()
+	h.Require.Error(h.Execute("loops", "checkpoint", "files", "--checkpoint-id", "cp-1", "--output", "jsonl"))
+	h.Require.Contains(h.Stdout.String(), "NOT_PRESIGNABLE")
+	h.Require.Contains(h.Stdout.String(), `"api_status_code":400`)
+}
+
+func Test_Loops_Checkpoint_Download_VolumeBacked(t *testing.T) {
+	h := NewCommandHarness(t)
+	serveCheckpointSource(h.MockManagementAPI(), map[string]any{
+		"kind": "volume", "volume_ref": "bdn:loops/sampler-r1:step-79", "path": "step%2079",
+	})
+	fake := withVolumeTransfer(t, h)
+	fake.PullResult = &client.PullVolumeResult{Files: 2, Bytes: 2048, Warnings: []client.VolumeWarning{{
+		Path: "/step%2079/current", Kind: client.VolumeWarningKindDanglingLink, Detail: "points outside",
+	}}}
+	dir := t.TempDir()
+
+	h.Require.NoError(h.Execute("loops", "checkpoint", "download",
+		"--checkpoint-id", "cp-1", "--out-dir", dir, "--output", "json"))
+
+	opts := fake.PullOptions
+	h.Require.Equal("sampler-r1", opts.Ref.Volume)
+	h.Require.Equal("step-79", opts.Ref.Tag)
+	// The source path is literal: nothing percent-decodes it.
+	h.Require.Equal("/step%2079", opts.Ref.Path)
+	h.Require.True(opts.StripRefPath)
+	h.Require.Equal(dir, opts.DestDir)
+	h.Require.Contains(h.Stdout.String(), `"files": 2`)
+	h.Require.Contains(h.Stdout.String(), "/step%2079/current")
+}
+
+func Test_Loops_Checkpoint_Download_UnknownSourceKind(t *testing.T) {
+	h := NewCommandHarness(t)
+	serveCheckpointSource(h.MockManagementAPI(), map[string]any{"kind": "tape"})
+
+	err := h.Execute("loops", "checkpoint", "download", "--checkpoint-id", "cp-1", "--out-dir", t.TempDir())
+	h.Require.ErrorContains(err, `stored in "tape"`)
+}
+
+func Test_Loops_Checkpoint_Download_WholeVersionKeepsNoPath(t *testing.T) {
+	h := NewCommandHarness(t)
+	serveCheckpointSource(h.MockManagementAPI(), map[string]any{
+		"kind": "volume", "volume_ref": "bdn:loops/sampler-r1:step-79", "path": "",
+	})
+	fake := withVolumeTransfer(t, h)
+
+	h.Require.NoError(h.Execute("loops", "checkpoint", "download",
+		"--checkpoint-id", "cp-1", "--out-dir", t.TempDir()))
+	h.Require.False(fake.PullOptions.StripRefPath)
+}
+
+func Test_Loops_Checkpoint_Download_Presigned(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	serveCheckpointSource(m, map[string]any{"kind": "s3"})
+	file := loopsCheckpointFile("adapter/model.safetensors")
+	file["url"] = m.URL + "/blob"
+	var tokens []string
+	serveCheckpointFilePages(m, [][]map[string]any{{file}}, &tokens)
+	m.SetRouteFunc("GET", "/blob", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("weights"))
+	})
+	dir := filepath.Join(t.TempDir(), "out")
+
+	h.Require.NoError(h.Execute("loops", "checkpoint", "download", "--checkpoint-id", "cp-1", "--out-dir", dir))
+	got, err := os.ReadFile(filepath.Join(dir, "adapter", "model.safetensors"))
+	h.Require.NoError(err)
+	h.Require.Equal("weights", string(got))
+	h.Require.Contains(h.Stdout.String(), "1 files, 7 B")
+}
+
+func Test_Loops_Checkpoint_Download_PresignedRefusesEscapingName(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	serveCheckpointSource(m, map[string]any{"kind": "s3"})
+	file := loopsCheckpointFile("../escaped.bin")
+	file["url"] = m.URL + "/blob"
+	var tokens []string
+	serveCheckpointFilePages(m, [][]map[string]any{{file}}, &tokens)
+	m.SetRouteFunc("GET", "/blob", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("weights"))
+	})
+	parent := t.TempDir()
+
+	err := h.Execute("loops", "checkpoint", "download",
+		"--checkpoint-id", "cp-1", "--out-dir", filepath.Join(parent, "out"))
+	h.Require.Error(err)
+	h.Require.NoFileExists(filepath.Join(parent, "escaped.bin"))
 }

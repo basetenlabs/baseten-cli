@@ -30,6 +30,39 @@ func newSandboxTestAPI(h *CommandHarness) *MockManagementAPI {
 	return m
 }
 
+// sandboxTestAmbiguousTeamRoute serves body with status for requests with a
+// team_id, and otherwise the ambiguous-team error sandbox and drive routes
+// send, which does not list the teams. Teams team-a and team-b, in that
+// order, are served for the picker.
+func sandboxTestAmbiguousTeamRoute(m *MockManagementAPI, method, path string, status int, body any) {
+	m.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []map[string]any{
+		{"id": "team-a", "name": "Engineering"}, {"id": "team-b", "name": "Research"},
+	}})
+	m.SetRouteFunc(method, path, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !r.URL.Query().Has("team_id") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": "INVALID_REQUEST", "message": "Multiple teams are available. Provide team_id to select a team.",
+				"details": map[string]any{"reason": "AMBIGUOUS_TEAM"},
+			})
+			return
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	})
+}
+
+// sandboxTestTeamIDs returns the team_id of each call to method and path, in
+// order, empty for calls without one.
+func sandboxTestTeamIDs(m *MockManagementAPI, method, path string) []string {
+	var teamIDs []string
+	for _, c := range sandboxTestCalls(m, method, path) {
+		teamIDs = append(teamIDs, c.Query().Get("team_id"))
+	}
+	return teamIDs
+}
+
 // sandboxTestRecord is a control plane sandbox record, with its URL pointed at
 // the mock so its own API is served there too.
 func sandboxTestRecord(m *MockManagementAPI, name, status string) map[string]any {
@@ -225,6 +258,22 @@ func Test_Sandbox_List_StatusAndTeam(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "No sandboxes found.")
 }
 
+func Test_Sandbox_List_ExternalID(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("GET", "/v1/sandboxes/instances", 200, sandboxTestPage("", sandboxTestRecord(m, "sbx-1", "DEPLOYED")))
+
+	h.Require.NoError(h.Execute("sandbox", "list", "--external-id", "job-42"))
+	calls := sandboxTestCalls(m, "GET", "/v1/sandboxes/instances")
+	h.Require.Len(calls, 1)
+	h.Require.Equal("job-42", calls[0].Query().Get("external_id"))
+	h.Require.Contains(h.Stdout.String(), "sbx-1")
+
+	h.Require.ErrorContains(h.Execute("sandbox", "list", "--external-id", "job-42", "--status", "deployed"), "cannot be combined")
+	h.Require.Equal(int(cmd.ExitUsage), h.ExitCode)
+	h.Require.Len(sandboxTestCalls(m, "GET", "/v1/sandboxes/instances"), 1)
+}
+
 func Test_Sandbox_Create_SendsOnlySetFields(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)
@@ -237,11 +286,11 @@ func Test_Sandbox_Create_SendsOnlySetFields(t *testing.T) {
 		"--region", "us-was-1", "--memory", "8192", "--cpu", "4", "--image", "img:latest",
 		"--env", "TOKEN=s3cret", "--plain-env", "WORKERS=4", "--label", "team=cli",
 		"--idle-ttl", "30m", "--max-age", "2d", "--expires-at", "2026-11-01T12:00:00Z",
-		"--terminated-retention", "1h"))
+		"--terminated-retention", "1h", "--external-id", "job-42"))
 	body := sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[1].BodyJSON(t)
 	h.Require.Equal(map[string]any{
 		"name": "sbx-1", "create_if_not_exists": true, "region": "us-was-1", "memory": float64(8192),
-		"cpu": float64(4), "image": "img:latest", "labels": map[string]any{"team": "cli"},
+		"cpu": float64(4), "image": "img:latest", "labels": map[string]any{"team": "cli"}, "external_id": "job-42",
 		// --env leaves secret to the server's default.
 		"envs": []any{
 			map[string]any{"name": "TOKEN", "value": "s3cret"},
@@ -349,10 +398,34 @@ func Test_Sandbox_Update_SendsOnlySetFields(t *testing.T) {
 	h.Require.Equal(map[string]any{"labels": map[string]any{"env": "dev"}},
 		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[0].BodyJSON(t))
 
-	// One lifecycle flag sends only what is set; the server replaces the whole lifecycle.
+	// One lifecycle flag sends only what is set, so the server keeps the rest.
 	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--terminated-retention", "7d"))
 	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"terminated_retention": "168h0m0s"}},
 		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[1].BodyJSON(t))
+
+	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--external-id", "job-43"))
+	h.Require.Equal(map[string]any{"external_id": "job-43"},
+		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[2].BodyJSON(t))
+}
+
+func Test_Sandbox_Update_ClearExpiration(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("PATCH", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+
+	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--clear-expiration"))
+	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"expiration_policies": []any{}}},
+		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[0].BodyJSON(t))
+
+	h.Require.NoError(h.Execute("sandbox", "update", "--name", "sbx-1", "--clear-expiration", "--terminated-retention", "1h"))
+	h.Require.Equal(map[string]any{"lifecycle": map[string]any{"expiration_policies": []any{}, "terminated_retention": "1h0m0s"}},
+		sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1")[1].BodyJSON(t))
+
+	for _, flag := range []string{"--idle-ttl=1h", "--max-age=1h", "--expires-at=2026-11-01T12:00:00Z", "--idle-ttl=0s", "--max-age=0s"} {
+		h.Require.ErrorContains(h.Execute("sandbox", "update", "--name", "sbx-1", "--clear-expiration", flag), "cannot be combined", flag)
+		h.Require.Equal(int(cmd.ExitUsage), h.ExitCode)
+	}
+	h.Require.Len(sandboxTestCalls(m, "PATCH", "/v1/sandboxes/instances/sbx-1"), 2)
 }
 
 func Test_Sandbox_Update_ClearLabels(t *testing.T) {
@@ -427,6 +500,43 @@ func Test_Sandbox_Exec_JSONPrintsFinalRecord(t *testing.T) {
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &record))
 	h.Require.Equal(float64(3), record["exitCode"])
 	h.Require.Equal("hi\n", record["stdout"])
+}
+
+func Test_Sandbox_Exec_TimeoutZeroMeansNoLimit(t *testing.T) {
+	for _, output := range []string{"text", "json"} {
+		t.Run(output, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			m := newSandboxTestAPI(h)
+			m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+			result, err := json.Marshal(sandboxTestProcess("9", "completed", 0))
+			h.Require.NoError(err)
+			m.SetRouteFunc("POST", "/process", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept") == "application/x-ndjson" {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					_ = json.NewEncoder(w).Encode(map[string]string{"type": "result", "data": string(result)})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(result)
+			})
+
+			for i, tc := range []struct {
+				args    []string
+				timeout any
+			}{
+				{nil, nil},
+				{[]string{"--timeout", "0s"}, float64(0)},
+				{[]string{"--timeout", "1500ms"}, float64(2)},
+			} {
+				args := append([]string{"sandbox", "exec", "--name", "sbx-1", "--output", output}, tc.args...)
+				h.Require.NoError(h.Execute(append(args, "--", "true")...))
+				body := sandboxTestCalls(m, "POST", "/process")[i].BodyJSON(t)
+				_, sent := body["timeout"]
+				h.Require.Equal(tc.timeout != nil, sent, "args %v", tc.args)
+				h.Require.Equal(tc.timeout, body["timeout"], "args %v", tc.args)
+			}
+		})
+	}
 }
 
 func Test_Sandbox_Exec_QuotesArguments(t *testing.T) {

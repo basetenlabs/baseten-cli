@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -139,9 +138,6 @@ func newOpenCodeHarnessTest(t *testing.T, variant harnessOpenCodeVariant) *harne
 
 func newHarnessVariantTest(t *testing.T, name string, variant harnessVariant) *harnessTest {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("harnesses are not exercised on windows yet")
-	}
 	apiKey := os.Getenv("BASETEN_E2E_TEST_API_KEY")
 	if apiKey == "" {
 		t.Skip("BASETEN_E2E_TEST_API_KEY not set")

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"testing"
 
+	public "github.com/basetenlabs/baseten-cli/cmd"
+	internalcmd "github.com/basetenlabs/baseten-cli/internal/cmd"
 	"github.com/basetenlabs/baseten-go/sandbox"
 	"github.com/moby/patternmatcher"
 	"github.com/stretchr/testify/require"
@@ -114,14 +116,14 @@ func Test_Sandbox_Image_Push_DirDefaultsMatchDocumentedDockerignore(t *testing.T
 	// The defaults are documented, in the push help and the SDK, as this
 	// .dockerignore, so Docker's matcher must agree with them.
 	matcher, err := patternmatcher.New([]string{
-		"**/.blaxel", "**/.env.build", "**/.docker", "**/.git", "**/dist", "**/.venv", "**/venv",
+		"**/.baseten", "**/.blaxel", "**/.env.build", "**/.docker", "**/.git", "**/dist", "**/.venv", "**/venv",
 		"**/node_modules", "**/.env", ".env*", "**/.next", "**/__pycache__",
 	})
 	require.NoError(t, err)
 	for _, path := range []string{
 		".git", ".git/config", "a/.git", "dist", "src/dist/x.js", "distribution", ".env", "a/.env", ".env.local",
 		"a/.env.local", ".envrc", ".env.build", "a/.env.build", "venv", "a/venv/bin/python", "node_modules/x",
-		"a/b/__pycache__/c.pyc", ".next", ".docker/config.json", ".blaxel", "main.py", "src/app.go", "Dockerfile",
+		"a/b/__pycache__/c.pyc", ".next", ".docker/config.json", ".baseten", ".blaxel", "main.py", "src/app.go", "Dockerfile",
 	} {
 		want, err := matcher.MatchesOrParentMatches(path)
 		require.NoError(t, err)
@@ -241,6 +243,49 @@ func Test_Sandbox_Image_Logs_OldestFirst(t *testing.T) {
 
 	h.Require.NoError(h.Execute("sandbox", "image", "logs", "--name", "img", "--jq", ".message"))
 	h.Require.Equal("\"first\"\n\"second\"\n", h.Stdout.String())
+}
+
+func Test_Sandbox_Image_Logs_AmbiguousTeam(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	// The sandbox client returns the error as its own type.
+	sandboxTestAmbiguousTeamRoute(m, "GET", "/v1/sandboxes/images/img/logs", 200, map[string]any{"total_count": 1, "logs": []any{
+		map[string]any{"timestamp": sandboxTestTime, "severity": 9, "message": "first"},
+	}})
+
+	// Off a terminal, the error says to pass --team without listing teams.
+	h.Require.Error(h.Execute("sandbox", "image", "logs", "--name", "img"))
+	h.Require.Equal(int(public.ExitValidation), h.ExitCode)
+	h.Require.Contains(h.Stderr.String(), "you belong to multiple teams; pass --team")
+	h.Require.Empty(sandboxTestCalls(m, "GET", "/v1/teams"))
+
+	// On a terminal, the teams are listed for the pick and the call runs again with it.
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+	h.Require.NoError(h.Execute("sandbox", "image", "logs", "--name", "img"))
+	h.Require.Len(sandboxTestCalls(m, "GET", "/v1/teams"), 1)
+	h.Require.Equal([]string{"", "", "team-b"}, sandboxTestTeamIDs(m, "GET", "/v1/sandboxes/images/img/logs"))
+	h.Require.Equal("2026-09-30T22:00:00Z first\n", h.Stdout.String())
+}
+
+func Test_Sandbox_Image_Push_AmbiguousTeam(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	sandboxTestPushRoutes(m, "BUILT")
+	sandboxTestAmbiguousTeamRoute(m, "POST", "/v1/sandboxes/images", 202, map[string]any{"name": "img", "status": "UPLOADING", "upload_url": m.URL + "/upload"})
+	dir := sandboxTestDir(t, map[string]string{"Dockerfile": "FROM debian\n"})
+
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+	h.Require.NoError(h.Execute("sandbox", "image", "push", "--name", "img", "--dir", dir, "--wait"))
+	h.Require.Equal([]string{"", "team-b"}, sandboxTestTeamIDs(m, "POST", "/v1/sandboxes/images"))
+	// The rejected push uploads nothing, and the wait and the describe after
+	// the retry stay in the picked team.
+	h.Require.Len(sandboxTestCalls(m, "PUT", "/upload"), 1)
+	getTeamIDs := sandboxTestTeamIDs(m, "GET", "/v1/sandboxes/images/img")
+	h.Require.GreaterOrEqual(len(getTeamIDs), 2)
+	for _, teamID := range getTeamIDs {
+		h.Require.Equal("team-b", teamID)
+	}
+	h.Require.Contains(h.Stdout.String(), "Status:         BUILT")
 }
 
 func Test_Sandbox_Image_ListTags(t *testing.T) {

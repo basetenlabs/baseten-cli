@@ -587,46 +587,45 @@ func (c *CommandContext) NewManagementClient() (*client.ManagementClient, error)
 		BaseURL:    remote.ManagementURL(),
 		DeferAuth:  true,
 		HTTPClient: transport,
+		VolumeTokenProvider: &volumeTokenProvider{
+			scope: auth.VolumeTokenScope{
+				ManagementURL: remote.ManagementURL(),
+				Identity:      transport.Session.CacheIdentity(),
+			},
+			persist: transport.Session.CachesCapabilityTokens(),
+		},
+		DriveTokenProvider: &driveTokenProvider{
+			scope: auth.DriveTokenScope{
+				ManagementURL: remote.ManagementURL(),
+				Identity:      transport.Session.CacheIdentity(),
+			},
+			persist: transport.Session.CachesCapabilityTokens(),
+		},
 	})
 }
 
 // NewSandboxClient creates the high-level sandbox client. Sandbox tokens are
 // minted through the auth store's management client, so API keys and OAuth
-// logins both work, and cached across invocations. The team argument is a team name or ID, resolved like
-// every other command's --team; the resolved ID is also returned, nil when no
-// team was given, for calls through the client's generated API.
-func (c *CommandContext) NewSandboxClient(team string) (client *sandbox.Client, teamID *string, err error) {
+// logins both work, and cached across invocations. teamID is a resolved team
+// ID, nil for the caller's only team; commands with a --team flag get one from
+// sandboxCallWithTeam.
+func (c *CommandContext) NewSandboxClient(managementClient *client.ManagementClient, teamID *string) (*sandbox.Client, error) {
 	remote, err := c.authInfo.Remote()
 	if err != nil {
-		return nil, nil, err
-	}
-	managementClient, err := c.NewManagementClient()
-	if err != nil {
-		return nil, nil, err
-	}
-	resolvedTeam, err := ResolveTeam(c.Context, managementClient.API(), team)
-	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	tokenProvider, err := sandboxTokenProvider(c, managementClient)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// The sandbox planes get the plain HTTP client: the auth transport would
 	// overwrite the sandbox token with the management credential.
-	client, err = sandbox.NewClient(sandbox.ClientOptions{
+	return sandbox.NewClient(sandbox.ClientOptions{
 		TokenProvider: tokenProvider,
-		TeamID:        resolvedTeam,
+		TeamID:        deref(teamID),
 		BaseURL:       remote.ManagementURL(),
 		HTTPClient:    c.httpClient(),
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	if resolvedTeam != "" {
-		teamID = &resolvedTeam
-	}
-	return client, teamID, nil
 }
 
 // NewManagementClientWithAuth creates a management API client against mgmtURL

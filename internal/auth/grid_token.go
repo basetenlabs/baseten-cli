@@ -6,17 +6,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/zalando/go-keyring"
 )
 
-// gridTokenService is the keyring service for cached Grid tokens, one entry
-// per [GridTokenScope] holding every team's token. Without keychain caching,
-// Pi would get a new token on every request, since it doesn't cache.
 const gridTokenService = "baseten-grid-token"
 
-// GridTokenScope keys the cache by issuing endpoint and [Session.CacheIdentity].
+const gridTokenFileName = "auth.grid.json"
+
 type GridTokenScope struct {
 	ManagementURL string `json:"management_url"`
 	Identity      string `json:"identity"`
@@ -33,9 +33,7 @@ type GridToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// gridTokens reads the tokens cached for scope, by team.
 func (s *Store) gridTokens(ctx context.Context, scope GridTokenScope) (map[string]GridToken, error) {
-	tokens := map[string]GridToken{}
 	if !s.insecureStorage {
 		var secret string
 		keyringErr := keyringDo(ctx, func() (err error) {
@@ -46,13 +44,19 @@ func (s *Store) gridTokens(ctx context.Context, scope GridTokenScope) (map[strin
 			return nil, ctxErr
 		}
 		if keyringErr == nil {
-			_ = json.Unmarshal([]byte(secret), &tokens)
+			tokens := map[string]GridToken{}
+			if json.Unmarshal([]byte(secret), &tokens) == nil && tokens != nil {
+				return tokens, nil
+			}
+			return map[string]GridToken{}, nil
 		}
 	}
-	return tokens, nil
+	if tokens := s.loadGridTokens()[scope.account()]; tokens != nil {
+		return tokens, nil
+	}
+	return map[string]GridToken{}, nil
 }
 
-// GetGridToken returns the token cached for scope and teamID, or nil.
 func (s *Store) GetGridToken(ctx context.Context, scope GridTokenScope, teamID string) (*GridToken, error) {
 	tokens, err := s.gridTokens(ctx, scope)
 	if err != nil {
@@ -65,8 +69,6 @@ func (s *Store) GetGridToken(ctx context.Context, scope GridTokenScope, teamID s
 	return &token, nil
 }
 
-// SetGridToken caches token, warning via warnWriter (if non-nil) when the
-// keyring refuses it.
 func (s *Store) SetGridToken(ctx context.Context, scope GridTokenScope, teamID string, token GridToken, warnWriter func(string)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -76,23 +78,73 @@ func (s *Store) SetGridToken(ctx context.Context, scope GridTokenScope, teamID s
 		return err
 	}
 	tokens[teamID] = token
+
 	if !s.insecureStorage {
 		secret, _ := json.Marshal(tokens)
 		keyringErr := keyringDo(ctx, func() error { return keyring.Set(gridTokenService, scope.account(), string(secret)) })
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		if keyringErr != nil && warnWriter != nil {
-			warnWriter(fmt.Sprintf("could not cache the Grid token in the system keyring: %v", keyringErr))
+		if keyringErr == nil {
+			return nil
 		}
+		_ = keyringDo(ctx, func() error { return keyring.Delete(gridTokenService, scope.account()) })
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+	}
+	all := s.loadGridTokens()
+	all[scope.account()] = tokens
+	if err := s.saveGridTokens(all); err != nil && warnWriter != nil {
+		warnWriter(fmt.Sprintf("could not cache the Grid token: %v", err))
 	}
 	return nil
 }
 
-// ClearGridTokens forgets every token cached for scope.
 func (s *Store) ClearGridTokens(ctx context.Context, scope GridTokenScope) error {
-	if !s.insecureStorage {
-		_ = keyringDo(ctx, func() error { return keyring.Delete(gridTokenService, scope.account()) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_ = keyringDo(ctx, func() error { return keyring.Delete(gridTokenService, scope.account()) })
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
-	return ctx.Err()
+	all := s.loadGridTokens()
+	if _, ok := all[scope.account()]; !ok {
+		return nil
+	}
+	delete(all, scope.account())
+	return s.saveGridTokens(all)
+}
+
+func (s *Store) loadGridTokens() map[string]map[string]GridToken {
+	data, err := os.ReadFile(filepath.Join(s.dir, gridTokenFileName))
+	if err != nil {
+		return map[string]map[string]GridToken{}
+	}
+	tokens := map[string]map[string]GridToken{}
+	if json.Unmarshal(data, &tokens) != nil || tokens == nil {
+		return map[string]map[string]GridToken{}
+	}
+	return tokens
+}
+
+func (s *Store) saveGridTokens(tokens map[string]map[string]GridToken) error {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	data, _ := json.Marshal(tokens)
+	file, err := os.CreateTemp(s.dir, gridTokenFileName+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), filepath.Join(s.dir, gridTokenFileName))
 }

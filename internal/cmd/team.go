@@ -11,6 +11,7 @@ import (
 	"charm.land/huh/v2"
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
+	"github.com/basetenlabs/baseten-go/sandbox"
 )
 
 // ResolveTeam translates a --team flag value (team name or team ID) into a
@@ -99,54 +100,78 @@ func matchTeam(teams []managementapi.Team, input string) (*managementapi.Team, e
 
 // CallWithTeam runs call for the team a --team flag names, or with nil when the
 // flag is empty so the server uses the caller's only team. When the caller
-// belongs to several, the server's error lists them: on a terminal the user
-// picks one and call runs again with it, otherwise the error names the teams
-// to pass as --team. The list comes from the error, so no request is spent
-// listing teams for callers who have only one.
+// belongs to several, the server says so: on a terminal the user picks one and
+// call runs again with it, otherwise the error says to pass --team. Teams are
+// only listed for the picker, and only when the error does not list them, so no
+// request is spent on them for callers who have only one.
+//
+// Only the call that gets the error runs again, so call should make the
+// command's first team-scoped request and nothing with side effects before it.
 func CallWithTeam[T any](ctx *CommandContext, api *managementapi.Client, team string, call func(teamID *string) (T, error)) (T, error) {
-	id, err := ResolveTeam(ctx, api, team)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	var teamID *string
-	if id != "" {
-		teamID = &id
-	}
-	out, err := call(teamID)
-	var mre *managementapi.ResponseError
-	if !errors.As(err, &mre) {
-		return out, err
-	}
-	// Older servers send no details, and a body we can't decode leaves them
-	// empty, so both return the error unchanged.
-	var body struct {
-		Details struct {
-			Reason string `json:"reason"`
-			Teams  []struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"teams"`
-		} `json:"details"`
-	}
-	_ = json.Unmarshal([]byte(mre.Body), &body)
-	if body.Details.Reason != "AMBIGUOUS_TEAM" {
-		return out, err
-	}
-	teams := body.Details.Teams
-	if !ctx.IsInteractive() {
-		names := make([]string, len(teams))
-		for i, t := range teams {
-			names[i] = strconv.Quote(t.Name)
+	if team != "" {
+		id, err := ResolveTeam(ctx, api, team)
+		if err != nil {
+			var zero T
+			return zero, err
 		}
+		return call(&id)
+	}
+	out, err := call(nil)
+	// Older servers send no details, and a body we can't decode leaves them
+	// empty, so both return the error unchanged. The sandbox client parses
+	// the body itself, so its details are re-encoded to decode the same way.
+	var details struct {
+		Reason string `json:"reason"`
+		Teams  []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"teams"`
+	}
+	var mre *managementapi.ResponseError
+	var sre *sandbox.APIError
+	switch {
+	case errors.As(err, &mre):
+		body := struct {
+			Details any `json:"details"`
+		}{Details: &details}
+		_ = json.Unmarshal([]byte(mre.Body), &body)
+	case errors.As(err, &sre):
+		raw, _ := json.Marshal(sre.Details)
+		_ = json.Unmarshal(raw, &details)
+	default:
+		return out, err
+	}
+	if details.Reason != "AMBIGUOUS_TEAM" {
+		return out, err
+	}
+	// Not every server lists the teams in the error.
+	if !ctx.IsInteractive() {
 		// The API error stays in the chain for --output json, but its raw body
 		// stays out of the message.
-		msg := fmt.Sprintf("you belong to %d teams; pass --team with one of %s", len(teams), strings.Join(names, ", "))
+		msg := "you belong to multiple teams; pass --team with a team name or ID from 'baseten org team list'"
+		if len(details.Teams) > 0 {
+			names := make([]string, len(details.Teams))
+			for i, t := range details.Teams {
+				names[i] = strconv.Quote(t.Name)
+			}
+			msg = fmt.Sprintf("you belong to %d teams; pass --team with one of %s", len(details.Teams), strings.Join(names, ", "))
+		}
 		return out, &cmd.ErrValidation{CommandErrorMeta: cmd.NewCommandErrorMeta(msg, err)}
 	}
-	options := make([]huh.Option[string], len(teams))
-	for i, t := range teams {
-		options[i] = huh.NewOption(t.Name, t.ID)
+	var options []huh.Option[string]
+	for _, t := range details.Teams {
+		options = append(options, huh.NewOption(t.Name, t.ID))
+	}
+	// Not every server lists the teams in the error, so they are listed here.
+	if len(options) == 0 {
+		resp, listErr := api.GetTeams(ctx, managementapi.GetV1TeamsParams{})
+		if listErr != nil {
+			var zero T
+			return zero, fmt.Errorf("list teams: %w", listErr)
+		}
+		for _, t := range resp.Teams {
+			options = append(options, huh.NewOption(t.Name, t.Id))
+		}
 	}
 	var chosen string
 	if err := ctx.RunPrompt(huh.NewSelect[string]().Title("Use which team?").Options(options...).Value(&chosen)); err != nil {

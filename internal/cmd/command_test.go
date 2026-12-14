@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -262,6 +263,47 @@ func TestHelpFooterMentionsHelpOutput(t *testing.T) {
 	h := NewCommandHarness(t)
 	h.Require.NoError(h.Execute("model", "push", "--help"))
 	h.Require.Contains(h.Stdout.String(), "--help-output")
+}
+
+func TestHelpFooterMentionsHelpTreeOnlyAtRoot(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("--help"))
+	h.Require.Contains(h.Stdout.String(), "--help-tree")
+
+	h = NewCommandHarness(t)
+	h.Require.NoError(h.Execute("model", "push", "--help"))
+	h.Require.NotContains(h.Stdout.String(), "--help-tree")
+}
+
+func TestHelpTreeRoot(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("--help-tree"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "COMMANDS")
+	h.Require.Contains(out, "COMMAND TREE")
+	// Match structure without depending on sibling order or position.
+	h.Require.Regexp(`(?m)^ +[├└]── auth: .*\blogin\b`, out)
+	h.Require.Regexp(`(?m)^ +│   [├└]── config: .*\bdescribe\b`, out)
+	// Hidden commands are left out.
+	h.Require.NotContains(out, "claude-served-model")
+}
+
+func TestHelpTreeSubtree(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("model", "deployment", "--help-tree"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "baseten model deployment: activate, config,")
+	h.Require.Contains(out, "└── replica: terminate")
+	h.Require.NotContains(out, "environment:")
+}
+
+func TestHelpTreeWithHelpOutput(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.Require.NoError(h.Execute("--help-output", "--help-tree"))
+	out := h.Stdout.String()
+	h.Require.Contains(out, "EXIT CODES")
+	h.Require.Contains(out, "COMMAND TREE")
+	h.Require.Less(strings.Index(out, "EXIT CODES"), strings.Index(out, "COMMAND TREE"))
 }
 
 func TestParentWithHoistedRequiredFlagShowsHelp(t *testing.T) {

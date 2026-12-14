@@ -16,6 +16,7 @@ import (
 func init() {
 	Register("api management", commandAPIManagement)
 	Register("api inference", commandAPIInference)
+	Register("api model-api", commandAPIModelAPI)
 	Register("api sandbox", commandAPISandbox)
 }
 
@@ -39,9 +40,23 @@ func commandAPIInference(ctx *CommandContext, flags *cmd.APIInferenceFlags) erro
 	return callAPI(ctx, &flags.APIFlags, api.BaseURL, api.HTTPClient, api.Headers)
 }
 
+func commandAPIModelAPI(ctx *CommandContext, flags *cmd.APIModelAPIFlags) error {
+	// The auth transport injects the active credential, so no client headers
+	// are needed.
+	transport, remote, err := ctx.AuthTransport()
+	if err != nil {
+		return err
+	}
+	return callAPI(ctx, &flags.APIFlags, remote.ModelAPIInferenceURL(), transport, nil)
+}
+
 func commandAPISandbox(ctx *CommandContext, flags *cmd.APISandboxFlags) error {
-	// The sandbox API takes no team, so the client resolves none.
-	cl, _, err := ctx.NewSandboxClient("")
+	// The sandbox API takes no team, so the client is given none.
+	management, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	cl, err := ctx.NewSandboxClient(management, nil)
 	if err != nil {
 		return err
 	}

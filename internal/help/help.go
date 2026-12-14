@@ -140,6 +140,12 @@ func render(c *cobra.Command, w *colorprofile.Writer, styles fang.Styles, exampl
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, lipgloss.NewStyle().PaddingLeft(shortPad).Render(
 		"Pass --help-output for the command's text/JSON output shape and exit codes."))
+	// Only mention --help-tree on top-level help; it's not worth the noise on
+	// every command's help.
+	if !c.HasParent() {
+		fmt.Fprintln(w, lipgloss.NewStyle().PaddingLeft(shortPad).Render(
+			"Pass --help-tree on any command for the tree of commands under it."))
+	}
 	fmt.Fprintln(w)
 }
 

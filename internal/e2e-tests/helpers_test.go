@@ -496,3 +496,30 @@ func lookupModelIDByName(t *testing.T, ctx context.Context, name string) string 
 	}
 	return ""
 }
+
+// volumeCachedTokens returns the token values the CLI has cached for the
+// named volume in the e2e namespace, read from the plaintext cache the
+// insecure storage mode writes.
+func volumeCachedTokens(t *testing.T, volume string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(testEnvOverlay()["BASETEN_CONFIG_DIR"], "auth.volume.json"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	require.NoError(t, err)
+	var byScope map[string][]struct {
+		Namespace string `json:"namespace"`
+		Volume    string `json:"volume"`
+		Token     string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(data, &byScope))
+	var tokens []string
+	for _, cached := range byScope {
+		for _, token := range cached {
+			if token.Namespace == e2eVolumeNamespace && token.Volume == volume {
+				tokens = append(tokens, token.Token)
+			}
+		}
+	}
+	return tokens
+}

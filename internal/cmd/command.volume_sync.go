@@ -91,7 +91,9 @@ func commandVolumeSyncCancel(ctx *CommandContext, flags *cmd.VolumeSyncIDFlags) 
 }
 
 func commandVolumeSyncList(ctx *CommandContext, flags *cmd.VolumeSyncListFlags) error {
-	params := managementapi.GetV1VolumesSyncsParams{}
+	params := managementapi.GetV1VolumesSyncsParams{
+		Hosting: volumeHostingParam(cmd.VolumeHostingFlags{Hosting: flags.Hosting}),
+	}
 	if flags.Destination != "" {
 		destination, err := volumeSyncDestination(flags.Destination)
 		if err != nil {
@@ -140,15 +142,16 @@ func commandVolumeSyncList(ctx *CommandContext, flags *cmd.VolumeSyncListFlags) 
 			string(sync.Status),
 			volumeSyncSourceURI(sync.Source),
 			sync.Destination.Ref,
+			volumeHostingName(sync.Hosting),
 			size,
 			sync.CreatedAt.UTC().Format(time.RFC3339),
 			completed,
 		})
 	}
 	ctx.OutputTable(TableOutput{
-		Headers:             []string{"ID", "STATUS", "SOURCE", "DESTINATION", "SIZE", "CREATED", "COMPLETED"},
+		Headers:             []string{"ID", "STATUS", "SOURCE", "DESTINATION", "HOSTING", "SIZE", "CREATED", "COMPLETED"},
 		Rows:                rows,
-		RightAlignedColumns: []int{4},
+		RightAlignedColumns: []int{5},
 	})
 	return nil
 }
@@ -383,6 +386,7 @@ func outputVolumeSync(ctx *CommandContext, sync managementapi.VolumeSync) {
 	ctx.Outputf("Status:      %s\n", sync.Status)
 	ctx.Outputf("Source:      %s\n", volumeSyncSourceURI(sync.Source))
 	ctx.Outputf("Destination: %s\n", sync.Destination.Ref)
+	ctx.Outputf("Hosting:     %s\n", volumeHostingName(sync.Hosting))
 	ctx.Outputf("Created:     %s\n", sync.CreatedAt.UTC().Format(time.RFC3339))
 	if sync.CompletedAt != nil {
 		ctx.Outputf("Completed:   %s\n", sync.CompletedAt.UTC().Format(time.RFC3339))

@@ -121,17 +121,13 @@ func gridAPI(t *testing.T, invokeURL string) (*CommandHarness, *MockManagementAP
 	// A profile session, so setup installs the token helper. Tests of an
 	// ephemeral session set BASETEN_API_KEY themselves.
 	t.Setenv("BASETEN_API_KEY", "")
-	t.Setenv("BASETEN_GRID_CLI_WRAPPER", "")
-	// Claude Desktop's config has no environment override, so it follows HOME.
-	t.Setenv("HOME", t.TempDir())
+	exe, err := os.Executable()
+	h.Require.NoError(err)
+	t.Setenv("BASETEN_GRID_CLI_WRAPPER", exe)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	h.Require.NoError(configDirStore(t).SetAPIKeyProfile(t.Context(), "alice", api.URL, "test-key", true, nil))
-	// The test binary is the baseten on PATH, so setup does not warn.
-	if exe, err := os.Executable(); err == nil {
-		bin := t.TempDir()
-		if os.Symlink(exe, filepath.Join(bin, "baseten")) == nil {
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		}
-	}
 	api.SetRoute("GET", "/v1/users/me", 200, map[string]string{"user_id": "user-a"})
 	api.SetRoute("GET", "/v1/teams", 200, map[string]any{"teams": []map[string]any{{"id": "team-a", "name": "Engineering", "default": true}}})
 	api.SetRouteFunc("GET", "/v1/grid/routes", func(w http.ResponseWriter, r *http.Request) {
@@ -231,11 +227,10 @@ func countCalls(api *MockManagementAPI, method, path string) int {
 	return count
 }
 
-// skipUnlessSupported skips tests of Grid harness integrations, which support only macOS and Linux.
 func skipUnlessSupported(t *testing.T) {
 	t.Helper()
 	if !harness.Supported() {
-		t.Skip("Grid harness integrations support only macOS and Linux")
+		t.Skip("Grid harness integrations are not supported on this platform")
 	}
 }
 
@@ -248,8 +243,36 @@ func Test_Grid_Setup_Status_Teardown_RejectOtherPlatforms(t *testing.T) {
 		{"grid", "teardown"}} {
 		h := NewCommandHarness(t)
 		h.Require.Error(h.Execute(append(command, "--harness", "codex")...))
-		h.Require.Contains(h.Stderr.String(), "Grid harness integrations support only macOS and Linux for now")
+		h.Require.Contains(h.Stderr.String(), "Grid harness integrations are not supported on this platform")
 	}
+}
+
+func writeDummyBaseten(t *testing.T, dir string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		path := filepath.Join(dir, "baseten.cmd")
+		require.NoError(t, os.WriteFile(path, []byte("@echo off\r\n"), 0o755))
+		return path
+	}
+	path := filepath.Join(dir, "baseten")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755))
+	return path
+}
+
+func servedModelCLI(cli string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.ToSlash(cli)
+	}
+	return cli
+}
+
+func appendWindowsProcessEnv(env []string) []string {
+	for _, name := range []string{"PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "PROGRAMFILES", "PROGRAMDATA"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
 }
 
 func Test_Grid_Setup_Lifecycle(t *testing.T) {
@@ -344,11 +367,15 @@ func Test_Grid_Setup_Lifecycle(t *testing.T) {
 func Test_Grid_Setup_CodexDesktopWithoutCLI(t *testing.T) {
 	skipUnlessSupported(t)
 	binary := "/Applications/ChatGPT.app/Contents/Resources/codex"
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		binary = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
-	}
-	if runtime.GOOS == "linux" {
+	case "linux":
 		binary = "/usr/lib/chatgpt/resources/codex"
+	case "windows":
+		local := t.TempDir()
+		t.Setenv("LOCALAPPDATA", local)
+		binary = filepath.Join(local, "OpenAI", "Codex", "bin", "codex.exe")
 	}
 	h, _ := gridAPI(t, "")
 	h.Context = internalcmd.WithExecer(h.Context, fakeHarnessExecer{binary: binary})
@@ -368,11 +395,14 @@ func Test_Grid_Setup_CodexDesktopWithoutCLI(t *testing.T) {
 
 func Test_Grid_Setup_Status_Teardown_ClaudeDesktop(t *testing.T) {
 	skipUnlessSupported(t)
-	// Only the app is installed; the claude harness still counts as installed
-	// and writes the app's files beside Claude Code's settings.
 	binary := "/usr/bin/claude-desktop"
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		binary = "/Applications/Claude.app/Contents/MacOS/Claude"
+	case "windows":
+		local := t.TempDir()
+		t.Setenv("LOCALAPPDATA", local)
+		binary = filepath.Join(local, "Microsoft", "WindowsApps", "Claude.exe")
 	}
 	h, _ := gridAPI(t, "")
 	h.Context = internalcmd.WithExecer(h.Context, fakeHarnessExecer{binary: binary})
@@ -419,18 +449,25 @@ func Test_Grid_Setup_Status_Teardown_ClaudeDesktop(t *testing.T) {
 func Test_Grid_Setup_TextSummary(t *testing.T) {
 	skipUnlessSupported(t)
 	h, _ := fakeGridAPI(t)
+	t.Setenv("BASETEN_GRID_CLI_WRAPPER", "")
 	dir := t.TempDir()
-	// The helper runs this binary, which is not the baseten on PATH.
+	if runtime.GOOS == "windows" {
+		dir = filepath.Join(dir, "my config") + `\`
+	}
 	bin := t.TempDir()
-	h.Require.NoError(os.WriteFile(filepath.Join(bin, "baseten"), []byte("#!/bin/sh\n"), 0o755))
+	dummy := writeDummyBaseten(t, bin)
 	t.Setenv("PATH", bin)
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes"))
 	h.Require.Empty(h.Stdout.String())
-	h.Require.Contains(h.Stderr.String(), "not the baseten on your PATH ("+filepath.Join(bin, "baseten")+")")
+	h.Require.Contains(h.Stderr.String(), "not the baseten on your PATH ("+dummy+")")
 	h.Require.Contains(h.Stderr.String(), "Grid is set up. Restart Claude Code to load the changes.\n")
-	h.Require.Contains(h.Stderr.String(), "Undo with: baseten grid teardown --harness claude --config-dir '"+dir+"'", "a custom --config-dir needs its own teardown command")
+	wantUndo := "Undo with: baseten grid teardown --harness claude --config-dir '" + dir + "'"
+	if runtime.GOOS == "windows" {
+		wantUndo = `Undo with: baseten grid teardown --harness claude --config-dir "` + dir + `\"`
+	}
+	h.Require.Contains(h.Stderr.String(), wantUndo, "a custom --config-dir needs its own teardown command")
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--verbose"))
-	for _, want := range []string{"Team: Engineering", "Primary route     acme/primary", "Background route  deepseek-ai/DeepSeek-V4.1-Flash", "Already configured"} {
+	for _, want := range []string{"Team: Engineering", "Primary route     acme/primary", "Background route  acme/primary", "Already configured"} {
 		h.Require.Contains(h.Stdout.String(), want)
 	}
 	h.Require.NotContains(h.Stdout.String(), "Available routes")
@@ -445,14 +482,16 @@ func Test_Grid_Setup_Sync_CLIWrapper(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := fakeGridAPI(t)
-			// Without a wrapper, this different baseten on PATH causes a warning.
 			bin := t.TempDir()
-			h.Require.NoError(os.WriteFile(filepath.Join(bin, "baseten"), []byte("#!/bin/sh\n"), 0o755))
+			writeDummyBaseten(t, bin)
 			t.Setenv("PATH", bin)
 			t.Setenv("BASETEN_GRID_CLI_WRAPPER", tc.helper)
 			dir := t.TempDir()
 			path := harnessSettingsFile("claude", dir)
 			want := "'" + tc.helper + "' grid token --harness claude-code --profile 'alice'"
+			if runtime.GOOS == "windows" {
+				want = `"` + tc.helper + `" grid token --harness claude-code --profile "alice"`
+			}
 
 			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes"))
 			settings := readHarnessSettings(t, "claude", path)
@@ -540,6 +579,8 @@ func Test_Grid_Setup_NotInstalledFailsBeforeAPI(t *testing.T) {
 		want = "codex is not installed or not on PATH or in ChatGPT.app or Codex.app"
 	case "linux":
 		want = "codex is not installed or not on PATH or in /usr/lib/chatgpt"
+	case "windows":
+		want = `codex is not installed or not on PATH or in %LOCALAPPDATA%\OpenAI\Codex\bin`
 	}
 	h.Require.Contains(h.Stderr.String(), want)
 	h.Require.Empty(api.Calls())
@@ -551,6 +592,8 @@ func Test_Grid_Setup_NotInstalledFailsBeforeAPI(t *testing.T) {
 		want = "opencode is not installed or not on PATH or in OpenCode.app or ~/.opencode/bin"
 	case "linux":
 		want = "opencode is not installed or not on PATH or in /opt/OpenCode or ~/.opencode/bin"
+	case "windows":
+		want = `opencode is not installed or not on PATH or in %LOCALAPPDATA%\Programs\@opencodedesktop`
 	}
 	h.Require.Contains(h.Stderr.String(), want)
 	h.Require.Empty(api.Calls())
@@ -559,8 +602,13 @@ func Test_Grid_Setup_NotInstalledFailsBeforeAPI(t *testing.T) {
 func Test_Grid_Setup_OpenCodeDesktopWithoutCLI(t *testing.T) {
 	skipUnlessSupported(t)
 	binary := "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
-	if runtime.GOOS == "linux" {
+	switch runtime.GOOS {
+	case "linux":
 		binary = "/opt/OpenCode/resources/opencode-cli"
+	case "windows":
+		local := t.TempDir()
+		t.Setenv("LOCALAPPDATA", local)
+		binary = filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe")
 	}
 	h, _ := gridAPI(t, "")
 	h.Context = internalcmd.WithExecer(h.Context, fakeHarnessExecer{binary: binary})
@@ -583,8 +631,13 @@ func Test_Grid_Setup_OpenCodeDesktopWithoutCLI(t *testing.T) {
 func Test_Grid_Status_ListsEveryInstall(t *testing.T) {
 	skipUnlessSupported(t)
 	desktop := "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
-	if runtime.GOOS == "linux" {
+	switch runtime.GOOS {
+	case "linux":
 		desktop = "/opt/OpenCode/resources/opencode-cli"
+	case "windows":
+		local := t.TempDir()
+		t.Setenv("LOCALAPPDATA", local)
+		desktop = filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe")
 	}
 	h, _ := fakeGridAPI(t)
 	h.Context = internalcmd.WithExecer(h.Context, versionedHarnessExecer{"opencode": "1.18.34", desktop: "opencode v2.0.27"})
@@ -614,17 +667,17 @@ func Test_Grid_Setup_OpenCodeFormatFollowsTheFile(t *testing.T) {
 	h.Require.Contains(settings["providers"], "baseten-harness")
 	h.Require.NotContains(settings, "provider")
 	h.Require.NotContains(settings, "small_model")
-	h.Require.Equal("baseten-harness/deepseek-ai/DeepSeek-V4.1-Flash", settings["agents"].(map[string]any)["title"].(map[string]any)["model"])
+	h.Require.NotContains(settings, "agents", "no title model without a chosen background route")
 
 	h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--output", "json"))
 	var statuses public.GridStatusList
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &statuses))
 	h.Require.Equal("configured", statuses.Items[0].State)
 	h.Require.Equal("acme/primary", statuses.Items[0].DefaultRoute)
-	h.Require.Equal("deepseek-ai/DeepSeek-V4.1-Flash", statuses.Items[0].BackgroundRoute)
+	h.Require.Empty(statuses.Items[0].BackgroundRoute)
 	h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--verbose"))
 	h.Require.Contains(h.Stderr.String(), "providers.baseten-harness")
-	h.Require.Contains(h.Stderr.String(), "agents.title.model")
+	h.Require.NotContains(h.Stderr.String(), "agents.title.model")
 	h.Require.NotContains(h.Stderr.String(), " provider.baseten-harness")
 
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--config-dir", dir, "--yes"))
@@ -924,14 +977,14 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			wantBackground: "acme/background",
 		},
 		{
-			name:        "server background missing from routes falls back to the default",
+			name:        "server background missing from routes falls back to the primary route",
 			harnessName: "claude",
 			endpoint: func(api *MockManagementAPI) {
 				api.SetRoute("GET", "/v1/grid/team_settings", 200, claudeHarnessDefaultsBody("acme/server", "acme/missing"))
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/server",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/server",
 		},
 		{
 			name:        "server defaults without a primary still seed the background",
@@ -959,14 +1012,14 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:           "an unrouted routes settings endpoint falls back to positional",
 			harnessName:    "claude",
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:        "a routes settings error falls back to positional",
@@ -976,7 +1029,7 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:        "a malformed routes settings response falls back to positional",
@@ -986,7 +1039,7 @@ func Test_Grid_Setup_ServerDefaults(t *testing.T) {
 			},
 			wantFetch:      true,
 			wantPrimary:    "acme/first",
-			wantBackground: "deepseek-ai/DeepSeek-V4.1-Flash",
+			wantBackground: "acme/first",
 		},
 		{
 			name:        "both route flags set skip the fetch",
@@ -1233,6 +1286,16 @@ func (g *harnessGateway) sentRequestClasses() []string {
 }
 
 
+func seedGridHelper(t *testing.T, url, profile string) {
+	t.Helper()
+	store := auth.NewStore(auth.StoreOptions{Dir: recordDir(t), InsecureStorage: true})
+	require.NoError(t, store.SetAPIKeyProfile(t.Context(), profile, url, "test-key", true, nil))
+	session, err := auth.ResolveSession(profile, "")
+	require.NoError(t, err)
+	scope := auth.GridTokenScope{ManagementURL: url, Identity: session.CacheIdentity()}
+	require.NoError(t, store.SetGridToken(t.Context(), scope, "team-a", auth.GridToken{Token: "grid-helper-token", ExpiresAt: time.Now().Add(time.Hour)}, nil))
+}
+
 func initHarnessGitRepo(t *testing.T, dir string) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -1292,7 +1355,7 @@ func Test_Grid_Setup_IntelligentRouteInPickers(t *testing.T) {
 	h.Require.Equal(map[string]any{"acme/primary": nil, "acme/auto": "anthropic-messages"}, pi)
 
 	h.Require.Equal("acme/auto", readHarnessSettings(t, "codex", filepath.Join(root, "codex", "config.toml"))["model"])
-	h.Require.Equal([]string{"acme/primary", "acme/auto"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
+	h.Require.Equal([]string{"acme/auto", "acme/primary"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
 }
 
 func serveServedModelRoutes(api *MockManagementAPI, intelligentRoutes ...string) {
@@ -1327,8 +1390,7 @@ func Test_Grid_Setup_ServedModelStatusLine(t *testing.T) {
 	dir := t.TempDir()
 	path := harnessSettingsFile("claude", dir)
 	h.Require.NoError(os.WriteFile(path, []byte(`{"theme":"dark"}`), 0o600))
-	cli, err := exec.LookPath("baseten")
-	h.Require.NoError(err)
+	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
 	setup := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--output", "json"}
 
 	h.Require.NoError(h.Execute(setup...))
@@ -1366,8 +1428,7 @@ func Test_Grid_Setup_ServedModelStopHook(t *testing.T) {
 	var original map[string]any
 	h.Require.NoError(json.Unmarshal([]byte(user), &original))
 	userStop := original["hooks"].(map[string]any)["Stop"].([]any)[0]
-	cli, err := exec.LookPath("baseten")
-	h.Require.NoError(err)
+	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
 	ours := func(routers string) map[string]any {
 		return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "'" + cli + "' grid claude-served-model " + routers + " --hook"}}}
 	}
@@ -1410,8 +1471,7 @@ func Test_Grid_Setup_ServedModelSharedStopGroup(t *testing.T) {
 	path := harnessSettingsFile("claude", dir)
 	statusLine := map[string]any{"type": "command", "command": "my-status"}
 	h.Require.NoError(os.WriteFile(path, []byte(`{"statusLine":{"type":"command","command":"my-status"}}`), 0o600))
-	cli, err := exec.LookPath("baseten")
-	h.Require.NoError(err)
+	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
 	ours := func(routers string) map[string]any {
 		return map[string]any{"type": "command", "command": "'" + cli + "' grid claude-served-model " + routers + " --hook"}
 	}
@@ -1454,8 +1514,7 @@ func Test_Grid_Setup_ServedModelForeignStatusLine(t *testing.T) {
 			serveServedModelRoutes(api, "auto")
 			dir := t.TempDir()
 			path := harnessSettingsFile("claude", dir)
-			cli, err := exec.LookPath("baseten")
-			h.Require.NoError(err)
+			cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
 			user := map[string]any{"statusLine": map[string]any{"type": "command", "command": command(cli)}}
 			raw, err := json.Marshal(user)
 			h.Require.NoError(err)
@@ -1510,26 +1569,26 @@ func Test_Grid_Setup_ServedModelZeroIntelligentRoutes(t *testing.T) {
 func Test_Grid_Setup_ServedModelSessionCredential(t *testing.T) {
 	skipUnlessSupported(t)
 	h, api := fakeGridAPI(t)
+	t.Setenv("BASETEN_GRID_CLI_WRAPPER", "")
 	serveServedModelRoutes(api, "auto")
 	dir := t.TempDir()
 	bin := t.TempDir()
-	h.Require.NoError(os.WriteFile(filepath.Join(bin, "baseten"), []byte("#!/bin/sh\n"), 0o755))
+	dummy := writeDummyBaseten(t, bin)
 	t.Setenv("PATH", bin)
 	exe, err := os.Executable()
 	h.Require.NoError(err)
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--use-session-credential", "--yes"))
-	h.Require.Contains(h.Stderr.String(), "not the baseten on your PATH ("+filepath.Join(bin, "baseten")+")")
+	h.Require.Contains(h.Stderr.String(), "not the baseten on your PATH ("+dummy+")")
 	settings := readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))
 	h.Require.NotContains(settings, "apiKeyHelper")
-	h.Require.Equal("'"+exe+"' grid claude-served-model --intelligent-route 'acme/auto=auto'", settings["statusLine"].(map[string]any)["command"])
+	h.Require.Equal("'"+servedModelCLI(exe)+"' grid claude-served-model --intelligent-route 'acme/auto=auto'", settings["statusLine"].(map[string]any)["command"])
 }
 
 func Test_Grid_Setup_ServedModelOptOut(t *testing.T) {
 	skipUnlessSupported(t)
 	h, api := fakeGridAPI(t)
 	serveServedModelRoutes(api, "auto")
-	cli, err := exec.LookPath("baseten")
-	h.Require.NoError(err)
+	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
 	ours := "'" + cli + "' grid claude-served-model --intelligent-route 'acme/auto=auto'"
 	dir := t.TempDir()
 	path := harnessSettingsFile("claude", dir)
@@ -1665,8 +1724,7 @@ func Test_Grid_Setup_ServedModelDisplayNames(t *testing.T) {
 	serveServedModelRoutes(api, "auto=Auto (Baseten Internal Dogfooding)", "eq=x=y's", "bare=")
 	dir := t.TempDir()
 	path := harnessSettingsFile("claude", dir)
-	cli, err := exec.LookPath("baseten")
-	h.Require.NoError(err)
+	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
 	setup := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--output", "json"}
 	h.Require.NoError(h.Execute(setup...))
 	h.Require.Equal("'"+cli+`' grid claude-served-model --intelligent-route 'acme/auto=Auto (Baseten Internal Dogfooding)' --intelligent-route 'acme/eq=x=y'\''s' --intelligent-route 'acme/bare'`,
@@ -1905,11 +1963,11 @@ func Test_Grid_ClaudeServedModel_RealClaudeCode(t *testing.T) {
 	exe, err := os.Executable()
 	h.Require.NoError(err)
 	payloadPath, hookOutput, hook := filepath.Join(root, "stop-payloads.jsonl"), filepath.Join(root, "stop-hook.out"), filepath.Join(root, "stop-hook.sh")
-	h.Require.NoError(os.WriteFile(hook, []byte("#!/bin/sh\ntee -a '"+payloadPath+"' | BASETEN_TEST_RUN_CLI=1 '"+exe+
-		"' -test.run='^Test_Grid_ClaudeServedModel_HookProcess$' -- grid claude-served-model --intelligent-route 'acme/auto=Auto' --hook | tee -a '"+hookOutput+"'\n"), 0o700))
+	h.Require.NoError(os.WriteFile(hook, []byte("#!/bin/sh\ntee -a '"+servedModelCLI(payloadPath)+"' | BASETEN_TEST_RUN_CLI=1 '"+servedModelCLI(exe)+
+		"' -test.run='^Test_Grid_ClaudeServedModel_HookProcess$' -- grid claude-served-model --intelligent-route 'acme/auto=Auto' --hook | tee -a '"+servedModelCLI(hookOutput)+"'\n"), 0o700))
 	settingsPath := harnessSettingsFile("claude", configDir)
 	settings := readHarnessSettings(t, "claude", settingsPath)
-	settings["hooks"] = map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": hook}}}}}
+	settings["hooks"] = map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": servedModelCLI(hook)}}}}}
 	raw, err := json.Marshal(settings)
 	h.Require.NoError(err)
 	h.Require.NoError(os.WriteFile(settingsPath, raw, 0o600))
@@ -1918,13 +1976,14 @@ func Test_Grid_ClaudeServedModel_RealClaudeCode(t *testing.T) {
 	defer cancel()
 	work, tmp := t.TempDir(), t.TempDir()
 	turn := func(args ...string) {
-		run := exec.CommandContext(ctx, binary, args...)
+		run := harness.CommandContext(ctx, binary, args...)
 		run.Dir = work
-		run.Env = []string{
-			"HOME=" + root, "CLAUDE_CONFIG_DIR=" + configDir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + tmp, "DISABLE_AUTOUPDATER=1",
+		run.Env = appendWindowsProcessEnv([]string{
+			"HOME=" + root, "USERPROFILE=" + root, "CLAUDE_CONFIG_DIR=" + configDir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + tmp, "DISABLE_AUTOUPDATER=1",
 			"XDG_CONFIG_HOME=" + filepath.Join(root, ".config"), "XDG_DATA_HOME=" + filepath.Join(root, ".local", "share"),
 			"XDG_STATE_HOME=" + filepath.Join(root, ".local", "state"), "XDG_CACHE_HOME=" + filepath.Join(root, ".cache"),
-		}
+			"APPDATA=" + filepath.Join(root, "AppData", "Roaming"), "LOCALAPPDATA=" + filepath.Join(root, "AppData", "Local"),
+		})
 		run.WaitDelay = 5 * time.Second
 		output, err := run.CombinedOutput()
 		h.Require.NoError(err, string(output))
@@ -1994,7 +2053,7 @@ func piServedModelIntelligentRoutes(t *testing.T, path string) map[string]string
 	require.Equal(t, fmt.Sprintf("export const basetenGridSetupSha256 = \"%x\";\n", sha256.Sum256(body)), string(raw[len(body):]))
 	_, rest, ok := strings.Cut(string(body), "new Map<string, string>(Object.entries(")
 	require.True(t, ok)
-	encoded, _, ok := strings.Cut(rest, "));\n")
+	encoded, _, ok := strings.Cut(rest, "));")
 	require.True(t, ok)
 	var routers map[string]string
 	require.NoError(t, json.Unmarshal([]byte(encoded), &routers))
@@ -2077,13 +2136,15 @@ func Test_Grid_Setup_PiServedModelUserFile(t *testing.T) {
 			h.Require.NotEqual(generated, user)
 			h.Require.NoError(os.WriteFile(extension, user, 0o644))
 			h.Require.NoError(os.Chmod(extension, 0o644))
+			original, err := os.Stat(extension)
+			h.Require.NoError(err)
 			untouched := func(msgAndArgs ...any) {
 				raw, err := os.ReadFile(extension)
 				h.Require.NoError(err)
 				h.Require.Equal(string(user), string(raw), msgAndArgs...)
 				info, err := os.Stat(extension)
 				h.Require.NoError(err)
-				h.Require.Equal(os.FileMode(0o644), info.Mode().Perm(), msgAndArgs...)
+				h.Require.Equal(original.Mode().Perm(), info.Mode().Perm(), msgAndArgs...)
 			}
 
 			serveServedModelRoutes(api, "auto", "code")
@@ -2350,11 +2411,12 @@ func Test_Grid_PiServedModel_RealPi(t *testing.T) {
 	work, tmp := t.TempDir(), t.TempDir()
 	h.Require.NoError(os.WriteFile(filepath.Join(work, "notes.txt"), []byte("hello\n"), 0o600))
 	environment := func(env []string) []string {
-		return append([]string{
-			"HOME=" + root, "PI_CODING_AGENT_DIR=" + configDir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + tmp, "PI_OFFLINE=1", "PI_TELEMETRY=0",
+		return append(appendWindowsProcessEnv([]string{
+			"HOME=" + root, "USERPROFILE=" + root, "PI_CODING_AGENT_DIR=" + configDir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + tmp, "PI_OFFLINE=1", "PI_TELEMETRY=0",
 			"XDG_CONFIG_HOME=" + filepath.Join(root, ".config"), "XDG_DATA_HOME=" + filepath.Join(root, ".local", "share"),
 			"XDG_STATE_HOME=" + filepath.Join(root, ".local", "state"), "XDG_CACHE_HOME=" + filepath.Join(root, ".cache"),
-		}, env...)
+			"APPDATA=" + filepath.Join(root, "AppData", "Roaming"), "LOCALAPPDATA=" + filepath.Join(root, "AppData", "Local"),
+		}), env...)
 	}
 	type command struct {
 		Type     string `json:"type"`
@@ -2368,7 +2430,7 @@ func Test_Grid_PiServedModel_RealPi(t *testing.T) {
 		return command{Type: "set_model", Provider: "baseten-harness", ModelID: model}
 	}
 	session := func(env []string, args []string, commands ...command) {
-		run := exec.CommandContext(ctx, binary, append([]string{"--mode", "rpc"}, args...)...)
+		run := harness.CommandContext(ctx, binary, append([]string{"--mode", "rpc"}, args...)...)
 		run.Dir = work
 		run.Env = environment(env)
 		run.WaitDelay = 5 * time.Second
@@ -2480,13 +2542,17 @@ func Test_Grid_PiServedModel_RealPi(t *testing.T) {
 	session(nil, nil, state, prompt("Summarize notes.txt."), use("acme/primary"), prompt("Summarize notes.txt again."), use("acme/auto"), prompt("Summarize notes.txt once more."))
 	want := slices.Concat(routed(served), primary, routed(served))
 	h.Require.Equal(want, transcript(), "one entry per router prompt, after its final response, naming the model that served that response")
-	h.Require.Contains(render("Summarize notes.txt once more."), label, "a resumed session renders the entries")
+	if runtime.GOOS != "windows" {
+		h.Require.Contains(render("Summarize notes.txt once more."), label, "a resumed session renders the entries")
+	}
 
 	for _, off := range []string{"0", "false"} {
 		session([]string{"BASETEN_PI_SERVED_MODEL=" + off}, []string{"--continue"}, prompt("Summarize notes.txt with the display "+off+"."))
 		want = append(want, routed()...)
 		h.Require.Equal(want, transcript(), "BASETEN_PI_SERVED_MODEL=%s adds no entry", off)
-		h.Require.NotContains(render("Summarize notes.txt with the display "+off+".", "BASETEN_PI_SERVED_MODEL="+off), label, "BASETEN_PI_SERVED_MODEL=%s renders no entry", off)
+		if runtime.GOOS != "windows" {
+			h.Require.NotContains(render("Summarize notes.txt with the display "+off+".", "BASETEN_PI_SERVED_MODEL="+off), label, "BASETEN_PI_SERVED_MODEL=%s renders no entry", off)
+		}
 	}
 	session([]string{"BASETEN_PI_SERVED_MODEL=1"}, []string{"--continue"}, prompt("Summarize notes.txt with the display on."))
 	want = append(want, routed(served)...)
@@ -2497,16 +2563,18 @@ func Test_Grid_PiServedModel_RealPi(t *testing.T) {
 	session(nil, []string{"--continue"}, prompt("Summarize notes.txt without the extension."))
 	want = append(want, routed()...)
 	h.Require.Equal(want, transcript())
-	orphaned := render("Summarize notes.txt without the extension.")
-	h.Require.NotContains(orphaned, label, "entries left by a removed extension are not shown")
-	h.Require.NotContains(orphaned, "baseten-served-model")
+	if runtime.GOOS != "windows" {
+		orphaned := render("Summarize notes.txt without the extension.")
+		h.Require.NotContains(orphaned, label, "entries left by a removed extension are not shown")
+		h.Require.NotContains(orphaned, "baseten-served-model")
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
 	h.Require.Equal(slices.Concat(slices.Repeat([]string{"acme/auto"}, 2), slices.Repeat([]string{"acme/primary"}, 2), slices.Repeat([]string{"acme/auto"}, 10)), requested)
 	h.Require.Contains(bodies[len(bodies)-1], "Done reading.", "later requests carry the earlier responses")
 	for _, body := range bodies {
-		for _, leak := range []string{"baseten-served-model", "Auto (Baseten Internal Dogfooding)", "→", `\u2192`, "acme/served"} {
+		for _, leak := range []string{"baseten-served-model", "→", `\u2192`, "acme/served"} {
 			h.Require.NotContains(body, leak, "entries never reach the model")
 		}
 	}
@@ -2679,8 +2747,13 @@ func Test_Grid_Setup_OpenCodeServedModelZeroIntelligentRoutesAndOpenCode1(t *tes
 	h.Require.NoDirExists(openCodePluginDir(dir), "OpenCode 1 never writes the plugin")
 
 	desktop := "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
-	if runtime.GOOS == "linux" {
+	switch runtime.GOOS {
+	case "linux":
 		desktop = "/opt/OpenCode/resources/opencode-cli"
+	case "windows":
+		local := t.TempDir()
+		t.Setenv("LOCALAPPDATA", local)
+		desktop = filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe")
 	}
 	h.Context = internalcmd.WithExecer(base, versionedHarnessExecer{"opencode": "1.19.5", desktop: "opencode v2.0.27"})
 	h.Require.NoError(h.Execute(setup...))
@@ -2873,6 +2946,9 @@ func Test_Grid_Setup_ServedModelSelectedHarnesses(t *testing.T) {
 
 func Test_Grid_Setup_HarnessPicker(t *testing.T) {
 	skipUnlessSupported(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("creack/pty does not support Windows")
+	}
 	h, _ := fakeGridAPI(t)
 	// Types keys at the picker as a person would: the prompt discards input
 	// sent before it starts, and handles a key only after the one before it.
@@ -2935,6 +3011,9 @@ var terminalEscape = regexp.MustCompile(`\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x
 
 func Test_Grid_OpenCodeServedModel_RealOpenCode2(t *testing.T) {
 	skipUnlessSupported(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY TUI test is not supported on Windows")
+	}
 	binary := os.Getenv("BASETEN_TEST_OPENCODE2")
 	if binary == "" {
 		t.Skip("BASETEN_TEST_OPENCODE2 does not name an OpenCode 2 binary")
@@ -3126,7 +3205,8 @@ func Test_Grid_OpenCodeServedModel_RealOpenCode2(t *testing.T) {
 	for _, part := range toast {
 		h.Require.Contains(screen, part, "the TUI toasts the router route and the model that served the final response")
 	}
-	h.Require.Equal([]string{"acme/auto", "acme/auto"}, slices.DeleteFunc(models, func(model string) bool { return model != "acme/auto" }))
+	// Without a background route, OpenCode titles the session with the primary route too.
+	h.Require.Equal([]string{"acme/auto", "acme/auto", "acme/auto"}, slices.DeleteFunc(models, func(model string) bool { return model != "acme/auto" }))
 
 	screen, models = tui(auto, "BASETEN_OPENCODE_SERVED_MODEL=0")
 	h.Require.NotContains(screen, "Served model", "BASETEN_OPENCODE_SERVED_MODEL=0 turns the display off")
@@ -3227,6 +3307,19 @@ func Test_Grid_Setup_OpenCodeFirstPartyRoutes(t *testing.T) {
 	connections := api.FindCall("GET", "/v1/grid/connections")
 	h.Require.NotNil(connections)
 	h.Require.Contains(connections.RawQuery, "team_id=team-a")
+}
+
+func Test_Grid_Setup_PickerGroupsByProvider(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	serveFirstPartyRoutes(api)
+	dir := t.TempDir()
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "pi", "--config-dir", dir, "--yes"))
+	var ids []string
+	for _, m := range readHarnessSettings(t, "pi", harnessSettingsFile("pi", dir))["providers"].(map[string]any)["baseten-harness"].(map[string]any)["models"].([]any) {
+		ids = append(ids, m.(map[string]any)["id"].(string))
+	}
+	h.Require.Equal([]string{"acme/open", "acme/claude", "acme/gpt", "acme/orphan"}, ids, "Baseten, then Anthropic, then OpenAI, then a route whose provider is unknown")
 }
 
 func Test_Grid_Setup_GitContext(t *testing.T) {
@@ -3362,7 +3455,7 @@ func Test_Grid_PiGitContext_RealPi(t *testing.T) {
 	prompt := func(dir string) string {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		command := exec.CommandContext(ctx, binary, "--print", "--no-session", "Reply with OK.")
+		command := harness.CommandContext(ctx, binary, "--print", "--no-session", "Reply with OK.")
 		command.Dir = dir
 		command.Env = []string{
 			"HOME=" + root, "PI_CODING_AGENT_DIR=" + configDir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir(), "PI_OFFLINE=1", "PI_TELEMETRY=0",
@@ -3479,7 +3572,7 @@ func Test_Grid_Setup_RoutesByAPIFormat(t *testing.T) {
 
 	claude := readHarnessSettings(t, "claude", filepath.Join(root, "claude", "settings.json"))
 	h.Require.Equal("acme/claude", claude["model"])
-	h.Require.Equal([]any{"acme/claude", "acme/open", "deepseek-ai/DeepSeek-V4.1-Flash"}, claude["availableModels"])
+	h.Require.Equal([]any{"acme/claude", "acme/open"}, claude["availableModels"])
 	h.Require.Equal("acme/gpt", readHarnessSettings(t, "codex", filepath.Join(root, "codex", "config.toml"))["model"])
 	h.Require.Equal([]string{"acme/gpt", "acme/open"}, catalogSlugs(t, filepath.Join(root, "codex", "baseten-models.json")))
 	h.Require.Contains(h.Stderr.String(), "Skipping routes without usable model metadata: acme/new, acme/future")
@@ -3842,9 +3935,10 @@ func harnessSetupRoutes(t *testing.T, root string) map[string][2]string {
 	h := map[string][2]string{"claude": {claude["model"].(string), env["ANTHROPIC_SMALL_FAST_MODEL"].(string)}}
 	if path := filepath.Join(root, "opencode", "opencode.json"); fileExists(path) {
 		openCode := readHarnessSettings(t, "opencode", path)
+		background, _ := openCode["small_model"].(string)
 		h["opencode"] = [2]string{
 			strings.TrimPrefix(openCode["model"].(string), "baseten-harness/"),
-			strings.TrimPrefix(openCode["small_model"].(string), "baseten-harness/"),
+			strings.TrimPrefix(background, "baseten-harness/"),
 		}
 	}
 	if path := filepath.Join(root, "codex", "config.toml"); fileExists(path) {
@@ -3943,7 +4037,7 @@ func Test_Grid_Setup_DefaultsSetupCannotUse(t *testing.T) {
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--yes"))
 	h.Require.NotContains(h.Stderr.String(), "warning")
 	// Skipped roles keep the CLI's defaults.
-	h.Require.Equal([2]string{"acme/primary", "deepseek-ai/DeepSeek-V4.1-Flash"}, harnessSetupRoutes(t, root)["claude"])
+	h.Require.Equal([2]string{"acme/primary", "acme/primary"}, harnessSetupRoutes(t, root)["claude"])
 
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--verbose", "--dry-run"))
 	for _, role := range []string{"primary", "background"} {
@@ -4023,7 +4117,7 @@ func Test_Grid_Setup_NoDefaults(t *testing.T) {
 			respond(api)
 			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--harness", "opencode", "--harness", "codex", "--dry-run"))
 			h.Require.Contains(h.Stdout.String(), "Primary route     acme/primary (CLI default)")
-			h.Require.Contains(h.Stdout.String(), "Background route  deepseek-ai/DeepSeek-V4.1-Flash (CLI default)")
+			h.Require.Contains(h.Stdout.String(), "Background route  acme/primary (CLI default)")
 			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--harness", "opencode", "--harness", "codex", "--yes"))
 			if name == "failing" {
 				h.Require.Contains(h.Stderr.String(), "warning: could not read harness defaults, using CLI defaults")
@@ -4031,8 +4125,8 @@ func Test_Grid_Setup_NoDefaults(t *testing.T) {
 				h.Require.NotContains(h.Stderr.String(), "warning")
 			}
 			h.Require.Equal(map[string][2]string{
-				"claude":   {"acme/primary", "deepseek-ai/DeepSeek-V4.1-Flash"},
-				"opencode": {"acme/primary", "deepseek-ai/DeepSeek-V4.1-Flash"},
+				"claude":   {"acme/primary", "acme/primary"},
+				"opencode": {"acme/primary", ""},
 				"codex":    {"acme/primary", ""},
 			}, harnessSetupRoutes(t, root))
 		})
@@ -4111,8 +4205,8 @@ func Test_Grid_Setup_RecordsSyncOptions(t *testing.T) {
 	h.Require.Equal(api.URL, record.ManagementURL)
 	h.Require.Equal("team-b", record.TeamID)
 	h.Require.Equal(harness.CredentialSourceHelper, record.CredentialSource)
-	h.Require.Equal("acme/primary", record.Route)
-	h.Require.Equal("acme/second", record.BackgroundRoute)
+	h.Require.Equal(harness.RouteName("acme/primary"), record.Route)
+	h.Require.Equal(harness.RouteName("acme/second"), record.BackgroundRoute)
 	h.Require.Empty(record.SubagentRoute, "unset flags stay empty so sync follows defaults")
 	h.Require.Equal("alice", record.Profile)
 
@@ -4191,12 +4285,12 @@ func Test_Grid_Sync_FallsBackWhenRouteVanishes(t *testing.T) {
 	settings := readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))
 	h.Require.Equal("acme/bg", settings["env"].(map[string]any)["ANTHROPIC_SMALL_FAST_MODEL"])
 
-	// The team removes acme/bg; sync falls back to the default and records it.
+	// The team removes acme/bg; sync falls back to the primary route and records it.
 	setHarnessRoutes(api, "acme/primary")
 	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
-	h.Require.Contains(h.Stderr.String(), `warning: claude: background route "acme/bg" no longer exists; using "deepseek-ai/DeepSeek-V4.1-Flash"`)
+	h.Require.Contains(h.Stderr.String(), `warning: claude: background route "acme/bg" no longer exists; using "acme/primary"`)
 	settings = readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))
-	h.Require.Equal("deepseek-ai/DeepSeek-V4.1-Flash", settings["env"].(map[string]any)["ANTHROPIC_SMALL_FAST_MODEL"])
+	h.Require.Equal("acme/primary", settings["env"].(map[string]any)["ANTHROPIC_SMALL_FAST_MODEL"])
 	h.Require.Empty(harnessRecordFile(t).Harnesses["claude"].BackgroundRoute, "the fallback is recorded for the next sync")
 
 	// The next sync is up to date and does not warn again.
@@ -4265,7 +4359,7 @@ func Test_Grid_Sync_ServerDefaults(t *testing.T) {
 			setDefaults("claude", "claude")
 			setHarnessRoutes(api, "acme/claude")
 			h.Require.NoError(h.Execute("grid", "sync", "--dry-run"))
-			h.Require.Equal("acme/primary", harnessRecordFile(t).Harnesses[tc.name].Route)
+			h.Require.Equal(harness.RouteName("acme/primary"), harnessRecordFile(t).Harnesses[tc.name].Route)
 			h.Require.Equal(modelID("primary"), primaryModel())
 			h.Require.NoError(h.Execute("grid", "sync", "--yes"))
 			h.Require.Greater(countCalls(api, "GET", harnessDefaultsPath), calls)
@@ -4301,7 +4395,7 @@ func Test_Grid_Sync_DryRun(t *testing.T) {
 		h.Require.True(item.Changed)
 	}
 	h.Require.Len(readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))["modelPicker"].(map[string]any)["options"], 1, "no files changed")
-	h.Require.Equal("acme/primary", harnessRecordFile(t).Harnesses["claude"].BackgroundRoute, "no record changes")
+	h.Require.Equal(harness.RouteName("acme/primary"), harnessRecordFile(t).Harnesses["claude"].BackgroundRoute, "no record changes")
 	h.Require.Equal(keys, countCalls(api, "POST", "/v1/teams/team-a/api_keys"), "no key created")
 }
 
@@ -4704,6 +4798,17 @@ func Test_Grid_Teardown_KeepsSessionCredential(t *testing.T) {
 	}})
 	api.SetRoute("DELETE", "/v1/api_keys/test-k", 200, map[string]string{"prefix": "test-k"})
 	h.Require.NoError(h.Execute(setup...))
+	if runtime.GOOS == "windows" {
+		file := harnessRecordFile(t)
+		record := file.Harnesses["claude"]
+		record.Config = strings.ToUpper(record.Config)
+		file.Harnesses["claude"] = record
+		saveHarnessRecordFile(t, file)
+		h.Require.NoError(h.Execute("grid", "sync", "--dry-run", "--output", "json"))
+		var plans public.GridPlanList
+		h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &plans))
+		h.Require.NotEmpty(plans.Items)
+	}
 
 	// The settings are removed, but the key is never offered for deletion.
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "claude", "--config-dir", dir, "--dry-run"))
@@ -4802,7 +4907,7 @@ func Test_Grid_Setup_ServerResolvedTeamAcrossPagesAndSync(t *testing.T) {
 	h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-b/api_keys"))
 	h.Require.Equal(0, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
 	h.Require.Equal("team-b", harnessRecordFile(t).Harnesses["opencode"].TeamID)
-	h.Require.Equal("acme/second", harnessRecordFile(t).Harnesses["opencode"].Route)
+	h.Require.Equal(harness.RouteName("acme/second"), harnessRecordFile(t).Harnesses["opencode"].Route)
 
 	// Sync stays with the saved team even after the caller joins another team.
 	api.SetRoute("GET", "/v1/teams", 200, gridTwoTeams)
@@ -4815,7 +4920,7 @@ func Test_Grid_Setup_ServerResolvedTeamAcrossPagesAndSync(t *testing.T) {
 	}
 	h.Require.Contains(h.Stderr.String(), "All configured harnesses are up to date")
 	h.Require.Equal("team-b", harnessRecordFile(t).Harnesses["opencode"].TeamID)
-	h.Require.Equal("acme/second", harnessRecordFile(t).Harnesses["opencode"].Route)
+	h.Require.Equal(harness.RouteName("acme/second"), harnessRecordFile(t).Harnesses["opencode"].Route)
 }
 
 func Test_Grid_Setup_ServerTeamResolutionFailureHasNoSideEffects(t *testing.T) {
@@ -5377,10 +5482,10 @@ func Test_Grid_Setup_RouteIDsConfigureNamesAndSync(t *testing.T) {
 	h.Require.Equal("acme/subagent", env["CLAUDE_CODE_SUBAGENT_MODEL"])
 	h.Require.Equal([]any{"acme/fallback"}, settings["fallbackModel"])
 	record := harnessRecordFile(t).Harnesses["claude"]
-	h.Require.Equal("acme/primary", record.Route)
-	h.Require.Equal("acme/background", record.BackgroundRoute)
-	h.Require.Equal("acme/subagent", record.SubagentRoute)
-	h.Require.Equal("acme/fallback", record.FallbackRoute)
+	h.Require.Equal(harness.RouteName("acme/primary"), record.Route)
+	h.Require.Equal(harness.RouteName("acme/background"), record.BackgroundRoute)
+	h.Require.Equal(harness.RouteName("acme/subagent"), record.SubagentRoute)
+	h.Require.Equal(harness.RouteName("acme/fallback"), record.FallbackRoute)
 	h.Require.Equal(1, countCalls(api, "GET", "/v1/grid/routes"))
 	for _, call := range api.Calls() {
 		h.Require.False(strings.HasPrefix(call.Path, "/v1/grid/routes/"), "resolve IDs from the fetched route list")

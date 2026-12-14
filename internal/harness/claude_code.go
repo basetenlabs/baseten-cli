@@ -116,6 +116,7 @@ var claudePaths = [][]string{
 	{"env", "CLAUDE_CODE_AUTO_MODE_MODEL"},
 	{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}, {"env", "ANTHROPIC_CUSTOM_HEADERS"},
 	{"env", "CLAUDE_CODE_GATEWAY_HINT_HEADERS"}, {"env", "ENABLE_TOOL_SEARCH"},
+	{"env", "CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT"},
 	{"env", "CLAUDE_CODE_TETHER_LIVE"},
 	{"env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"},
 }
@@ -130,7 +131,7 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 	if err != nil {
 		return Detection{}, err
 	}
-	d, err := detect(ctx, execer, h.Name(), []candidate{cliCandidate("claude")}, filepath.Join(dir, "settings.json"))
+	d, err := detect(ctx, execer, h.Name(), claudeCLICandidates(execer), filepath.Join(dir, "settings.json"))
 	if err != nil {
 		return d, err
 	}
@@ -142,6 +143,8 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 				install.Version = claudeDesktopVersion(ctx, execer, bin)
 			case "linux":
 				install.Version = claudeDesktopLinuxVersion(ctx, execer, bin)
+			case "windows":
+				install.Version = claudeDesktopWindowsVersion(ctx, execer, bin)
 			}
 			d.Installs = append(d.Installs, install)
 		}
@@ -150,8 +153,30 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 	return d, nil
 }
 
-func (claudeHarness) BackgroundRoute(s Selection) string {
-	return cmp.Or(s.Background, defaultBackgroundRoute)
+func claudeCLICandidates(execer Execer) []candidate {
+	if runtime.GOOS != "windows" {
+		return []candidate{cliCandidate("claude")}
+	}
+	var candidates []candidate
+	if bin, err := execer.LookPath("claude"); err != nil || !SamePath(bin, claudeDesktopWindowsAlias()) {
+		candidates = append(candidates, cliCandidate("claude"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, cliCandidate(filepath.Join(home, ".local", "bin", "claude.exe")))
+	}
+	if local := windowsLocalAppData(); local != "" {
+		candidates = append(candidates, cliCandidate(filepath.Join(local, "Microsoft", "WinGet", "Links", "claude.exe")))
+	}
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		candidates = append(candidates, cliCandidate(filepath.Join(appData, "npm", "claude.cmd")))
+	}
+	return candidates
+}
+
+func (claudeHarness) HasBackgroundRole() bool { return true }
+
+func (claudeHarness) BackgroundRoute(s Selection) RouteName {
+	return cmp.Or(s.Background, s.Primary)
 }
 
 // Routes keeps the routes that serve the Anthropic Messages API, which Claude
@@ -191,14 +216,14 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	if err != nil {
 		return nil, err
 	}
-	background := cmp.Or(s.Background, defaultBackgroundRoute)
+	background := claudeHarness{}.BackgroundRoute(s)
 	// Claude Code sizes the context window from the model ID, and
 	// modelOverrides sends the plain route name.
-	modelID := func(name string) string {
+	modelID := func(name RouteName) string {
 		if r, ok := routeByName(routes, name); ok && r.ContextWindow >= extendedContextWindow {
-			return name + "[1m]"
+			return string(name) + "[1m]"
 		}
-		return name
+		return string(name)
 	}
 	options := []any{}
 	allowed := []any{}
@@ -216,10 +241,10 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 		// Claude Code checks a tier alias such as fable against the allowlist by its
 		// built-in model ID, which the gateway serves through a route alias.
 		for _, alias := range r.Aliases {
-			allow(alias)
+			allow(string(alias))
 		}
-		if id != r.Name {
-			overrides[id] = r.Name
+		if id != string(r.Name) {
+			overrides[id] = string(r.Name)
 		}
 		// Only the ceiling: a default effort would override Claude Code's own.
 		if _, high := reasoningBounds(r.ReasoningLevels); high != nil {
@@ -246,6 +271,7 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 		{"ANTHROPIC_CUSTOM_HEADERS", clientHeader + ": " + ClaudeCode},
 		{"CLAUDE_CODE_GATEWAY_HINT_HEADERS", "1"},
 		{"ENABLE_TOOL_SEARCH", "true"},
+		{"CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT", "0"},
 		{"CLAUDE_CODE_TETHER_LIVE", "0"},
 	} {
 		values = append(values, desired([]string{"env", kv[0]}, kv[1]))
@@ -263,7 +289,11 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	}
 	if helper != nil {
 		// Removed, not blanked: a static token overrides the helper.
-		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, helper.shellCommand(ClaudeCode)))
+		command, err := helper.shellCommand(ClaudeCode)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, command))
 	} else {
 		// The helper is removed like teardown removes it; a static token
 		// overrides it anyway.
@@ -319,15 +349,18 @@ func claudeIntelligentRouteFlagValues(routes []Route) []string {
 	for _, r := range routes {
 		switch {
 		case r.IntelligentRoute && r.DisplayName != "":
-			values = append(values, r.Name+"="+r.DisplayName)
+			values = append(values, string(r.Name)+"="+r.DisplayName)
 		case r.IntelligentRoute:
-			values = append(values, r.Name)
+			values = append(values, string(r.Name))
 		}
 	}
 	return values
 }
 
 func claudeServedModelCommandLine(cli string, intelligentRoutes []string) string {
+	if runtime.GOOS == "windows" {
+		cli = filepath.ToSlash(cli)
+	}
 	command := shellQuote(cli) + claudeServedModelCommand
 	for _, intelligentRoute := range intelligentRoutes {
 		command += " --intelligent-route " + shellQuote(intelligentRoute)
@@ -623,7 +656,8 @@ func (claudeHarness) Inspect(d Detection) (Status, error) {
 		if _, ok := claudeHooksSetting(claudeSessionStartHooksPath, claudeSessionStartOwned, data, nil); ok {
 			r.Managed = append(r.Managed, pathKey(claudeSessionStartHooksPath))
 		}
-		r.BackgroundRoute, _ = get(data, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"}).Data.(string)
+		background, _ := get(data, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"}).Data.(string)
+		r.BackgroundRoute = RouteName(background)
 		r.addRoutes(claudeRoutes(data))
 	}
 	// Claude Desktop's files belong to the same harness; they describe it when
