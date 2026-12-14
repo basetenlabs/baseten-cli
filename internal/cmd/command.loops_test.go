@@ -112,6 +112,7 @@ func Test_Loops_Exec_ForwardsFlagsCommandAndAuthToTruss(t *testing.T) {
 		"--env", "LIST=a,b",
 		"--secret", "HF_TOKEN=hf-token",
 		"--no-api-key",
+		"--runtime-oidc",
 		"--with-uv",
 		"--team", "research",
 		"--", "uv", "run", "python", "train.py", "--truss-version", "inside-command",
@@ -134,6 +135,7 @@ func Test_Loops_Exec_ForwardsFlagsCommandAndAuthToTruss(t *testing.T) {
 		"--env", "LIST=a,b",
 		"--secret", "HF_TOKEN=hf-token",
 		"--no-api-key",
+		"--runtime-oidc",
 		"--with-uv",
 		"--team", "research",
 		"--non-interactive",
@@ -341,6 +343,7 @@ func Test_Loops_Exec_HelpDocumentsContract(t *testing.T) {
 	h.Require.Contains(out, "--accelerator")
 	h.Require.Contains(out, "--dir")
 	h.Require.Contains(out, "--no-api-key")
+	h.Require.Contains(out, "--runtime-oidc")
 	h.Require.Contains(out, "per-team workspace secret")
 	h.Require.Contains(strings.Join(strings.Fields(out), " "), "baseten train job logs --job-id <id> --tail")
 }
