@@ -170,7 +170,7 @@ type SandboxVolumeCreateFlags struct {
 	Name   string   `flag:"name" desc:"Unique name of the sandbox volume. The server generates one when omitted."`
 	Team   string   `flag:"team" desc:"Team name or ID to create the sandbox volume in. Defaults to your only team; required if you belong to more than one. Run 'baseten org team list' to see teams."`
 	Size   string   `flag:"size" desc:"Capacity, as a size (10Gi) or Mi (10240). It can grow later but never shrink." required:"true"`
-	Region string   `flag:"region" desc:"Region of the sandbox volume. Only sandboxes in the same region can mount it. Defaults to the default sandbox region."`
+	Region string   `flag:"region" desc:"Region of the sandbox volume, such as us-pdx-1, or auto. Only sandboxes in the same region can mount it. Defaults to auto: the closest region."`
 	Label  []string `flag:"label" desc:"Label as KEY=VALUE. Repeatable."`
 }
 

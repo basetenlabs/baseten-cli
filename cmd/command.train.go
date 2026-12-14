@@ -99,8 +99,9 @@ var commandTrainWorkstation = Command{
 			Summary: "Create an SSH workstation",
 			Description: "Create an SSH workstation: a training job that holds GPUs for an " +
 				"interactive session instead of running a training script.\n\n" +
-				"Pass --node-count for a multi-node workstation, where each node has eight GPUs " +
-				"and SLURM is set up across them. Connect once the job is running.",
+				"Pass --node-count for a multi-node workstation, where SLURM is set up across the " +
+				"nodes and each node gets all its GPUs unless --gpu-count says otherwise. Connect once " +
+				"the job is running.",
 			Flags: TrainWorkstationCreateFlags{},
 			Output: &CommandOutput[TrussDelegatedResult]{
 				JSONOutputUnimportant: true,
@@ -665,8 +666,8 @@ type TrainWorkstationCreateFlags struct {
 	TrussAuthFlags
 
 	Accelerator string `flag:"accelerator" desc:"GPU accelerator type." default:"H100"`
-	GPUCount    int    `flag:"gpu-count" desc:"Number of GPUs on a single node, 1 to 8. Mutually exclusive with --node-count."`
-	NodeCount   int    `flag:"node-count" desc:"Number of eight-GPU nodes. Mutually exclusive with --gpu-count."`
+	GPUCount    int    `flag:"gpu-count" desc:"Number of GPUs per node, 1 to 8. Defaults to 1, or to a full node with --node-count."`
+	NodeCount   int    `flag:"node-count" desc:"Number of nodes, for a multi-node workstation."`
 	Image       string `flag:"image" desc:"Docker base image the workstation runs."`
 	Spot        bool   `flag:"spot" desc:"Run on interruptible spot capacity."`
 

@@ -223,6 +223,7 @@ func Test_API_Help(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.Contains(h.Stdout.String(), "management")
 	h.Require.Contains(h.Stdout.String(), "inference")
+	h.Require.Contains(h.Stdout.String(), "model-api")
 	h.Require.Contains(h.Stdout.String(), "sandbox")
 }
 
@@ -288,4 +289,45 @@ func Test_API_Inference_FieldsPostToServer(t *testing.T) {
 	h.Require.Equal("POST", req.Method)
 	h.Require.Equal(`{"prompt":"hello"}`, req.Body)
 	h.Require.Equal("{\n  \"output\": \"result\"\n}\n", h.Stdout.String())
+}
+
+// Model API-specific tests
+
+func Test_API_ModelAPI_RequiresPath(t *testing.T) {
+	h := NewCommandHarness(t)
+	err := h.Execute("api", "model-api")
+	h.Require.ErrorContains(err, "accepts 1 arg")
+}
+
+func Test_API_ModelAPI_DefaultGET(t *testing.T) {
+	h, req := newAPIHarness(t, 200, map[string]any{"data": []any{map[string]any{"id": "m1"}}})
+	h.T.Setenv("BASETEN_MODEL_API_INFERENCE_URL_OVERRIDE", h.MockManagementAPI().URL)
+	err := h.Execute("api", "model-api", "v1/models", "--jq", ".data[].id")
+	h.Require.NoError(err)
+	h.Require.Equal("GET", req.Method)
+	h.Require.Equal("/v1/models", req.Path)
+	h.Require.Equal("\"m1\"\n", h.Stdout.String())
+}
+
+func Test_API_ModelAPI_AuthAndHeaders(t *testing.T) {
+	h, req := newAPIHarness(t, 200, map[string]any{"ok": true})
+	h.T.Setenv("BASETEN_MODEL_API_INFERENCE_URL_OVERRIDE", h.MockManagementAPI().URL)
+	err := h.Execute("api", "model-api", "/v1/responses",
+		"-F", `model="m1"`, "-f", "input=hi", "-H", "X-Custom: v")
+	h.Require.NoError(err)
+	h.Require.Equal("POST", req.Method)
+	h.Require.Equal("/v1/responses", req.Path)
+	h.Require.Equal(`{"input":"hi","model":"m1"}`, req.Body)
+	h.Require.Equal("application/json", req.Headers.Get("Content-Type"))
+	h.Require.Equal("v", req.Headers.Get("X-Custom"))
+	h.Require.NotEmpty(req.Headers.Get("Authorization"))
+	h.Require.Contains(req.Headers.Get("Authorization"), "test-key")
+}
+
+func Test_API_ModelAPI_HTTPError(t *testing.T) {
+	h, _ := newAPIHarness(t, 429, map[string]any{"error": "rate limited"})
+	h.T.Setenv("BASETEN_MODEL_API_INFERENCE_URL_OVERRIDE", h.MockManagementAPI().URL)
+	_ = h.Execute("api", "model-api", "v1/responses", "-f", "input=hi")
+	h.Require.True(h.Exited())
+	h.Require.Contains(h.Stderr.String(), "status 429")
 }
