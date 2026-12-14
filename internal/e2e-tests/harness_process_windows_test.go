@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 )
 
 func harnessProcessGroupSetup(*exec.Cmd) {}
@@ -26,4 +27,8 @@ func harnessClearTreeLocks(root string) {
 		_ = os.Chmod(path, 0o755)
 		return nil
 	})
+}
+
+func harnessInvocationTimeout() time.Duration {
+	return 300 * time.Second
 }

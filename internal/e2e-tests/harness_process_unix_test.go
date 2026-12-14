@@ -5,6 +5,7 @@ package e2etests
 import (
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 func harnessProcessGroupSetup(command *exec.Cmd) {
@@ -18,3 +19,7 @@ func harnessProcessGroupKill(command *exec.Cmd) {
 }
 
 func harnessClearTreeLocks(string) {}
+
+func harnessInvocationTimeout() time.Duration {
+	return 150 * time.Second
+}

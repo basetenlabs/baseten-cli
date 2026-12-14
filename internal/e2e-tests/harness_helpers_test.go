@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	harnessProcessTimeout    = 150 * time.Second
 	harnessProviderID        = "baseten-harness"
 	harnessOpenCodeSettings  = "opencode.json"
 	harnessLongContextSuffix = "[1m]"
@@ -521,7 +520,7 @@ func harnessProcessEnv(t *testing.T, root, configDir string, overlay map[string]
 
 func (h *harnessTest) run(t *testing.T, dir string, args ...string) (string, string) {
 	t.Helper()
-	return h.runWithTimeout(t, dir, harnessProcessTimeout, args...)
+	return h.runWithTimeout(t, dir, harnessInvocationTimeout(), args...)
 }
 
 func (h *harnessTest) runWithTimeout(t *testing.T, dir string, timeout time.Duration, args ...string) (string, string) {
