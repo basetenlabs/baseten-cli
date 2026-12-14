@@ -670,6 +670,7 @@ type TrainWorkstationCreateFlags struct {
 	NodeCount   int    `flag:"node-count" desc:"Number of nodes, for a multi-node workstation."`
 	Image       string `flag:"image" desc:"Docker base image the workstation runs."`
 	Spot        bool   `flag:"spot" desc:"Run on interruptible spot capacity."`
+	RDMA        bool   `flag:"rdma" desc:"Give the workstation RDMA network devices (RoCE), on clusters that support it."`
 
 	Project string `flag:"project" desc:"Training project that owns the workstation. Defaults to 'workstation-<accelerator>'."`
 	Team    string `flag:"team" desc:"Team name or ID that owns the training project. Run 'baseten org team list' to see teams."`
