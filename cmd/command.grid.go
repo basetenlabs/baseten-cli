@@ -24,6 +24,10 @@ var commandGrid = Command{
 				"The team's routes with model metadata are added to each harness's model picker, replacing it. Claude Code and Claude Desktop list the routes that serve " +
 				"the Anthropic Messages API, and Codex lists the routes that serve the OpenAI Responses API. The first listed route is the primary route unless --primary-route-id is set. " +
 				"Use 'baseten grid route list' to find route IDs; harness configurations use the corresponding route names.\n\n" +
+				"For Auto mode, choose a route that always serves a supported Claude model. Changing --background-route-id alone won't enable server checks. " +
+				"In Claude Code 2.1.319 or later, run a tool in Auto mode and check /status for 'Auto mode server: Enabled'. " +
+				"If it's off, check for CLAUDE_CODE_AUTO_MODE_SERVER=0 or CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1. " +
+				"In Claude Desktop, check the diagnostic report for a cli_api_auto_mode_server_check event with 'verdict' and no 'no_verdict' in the test session.\n\n" +
 				"Setup sets Grid as the gateway in each harness's settings, replacing the model and endpoint settings it manages; 'baseten grid teardown' removes them but does not restore previous values. Running setup again refreshes them. Use --dry-run to see each change first. " +
 				"The Grid API key is created on first setup and reused afterward. With --use-session-credential, the session's API key is installed instead and never created or deleted by this CLI. " +
 				"Setup records its team and options so 'grid sync' can replay them. Restart the harness after setup. " +

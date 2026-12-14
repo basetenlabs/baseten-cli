@@ -1612,10 +1612,14 @@ func TestClaudeDesktopFilesWithClaudeCodeSettings(t *testing.T) {
 	config := claudeDesktopConfig(path)
 	data := load(t, config)
 	require.Equal(t, ClaudeCode, get(data, claudeDesktopMarkerPath).Data)
+	require.NotContains(t, data, "inferenceGatewayAutoModeServerChecks")
+	env := load(t, path)["env"]
+	require.NotContains(t, env, "CLAUDE_CODE_AUTO_MODE_SERVER")
+	require.NotContains(t, env, "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS")
 	require.Equal(t, true, get(data, []string{"autoModeEnabled"}).Data, "Auto mode is offered in Cowork as well as Code")
 	require.Equal(t, true, get(data, []string{"toolSearchEnabled"}).Data)
 	models := data["inferenceModels"].([]any)
-	require.Equal(t, "sonnet", models[0].(map[string]any)["anthropicFamilyTier"], "no listed background route, so the primary serves Auto mode")
+	require.Equal(t, "sonnet", models[0].(map[string]any)["anthropicFamilyTier"], "no listed background route, so the primary serves the fallback classifier")
 	for _, m := range models[1:] {
 		require.NotContains(t, m.(map[string]any), "anthropicFamilyTier")
 	}

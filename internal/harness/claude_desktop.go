@@ -195,8 +195,8 @@ func claudeDesktopPrepare(path string, routes []Route, selection Selection, endp
 	if len(listed) == 0 {
 		return nil, errors.New("Claude Desktop can list none of the routes: their model IDs match the app's denylist")
 	}
-	// Auto mode's checks go to the app's "sonnet" model: the background route
-	// when the app lists it, else the primary.
+	// The built-in fallback classifier uses the "sonnet" tier. Server-side
+	// checks travel with the request to the selected model.
 	tier := s.Primary
 	if _, ok := routeByName(listed, s.Background); ok {
 		tier = s.Background
