@@ -16,3 +16,5 @@ func harnessProcessGroupKill(command *exec.Cmd) {
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+func harnessClearTreeLocks(string) {}

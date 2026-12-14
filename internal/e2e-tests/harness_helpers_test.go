@@ -136,6 +136,15 @@ func newOpenCodeHarnessTest(t *testing.T, variant harnessOpenCodeVariant) *harne
 	return h
 }
 
+func harnessTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		harnessClearTreeLocks(dir)
+	})
+	return dir
+}
+
 func newHarnessVariantTest(t *testing.T, name string, variant harnessVariant) *harnessTest {
 	t.Helper()
 	apiKey := os.Getenv("BASETEN_E2E_TEST_API_KEY")
@@ -147,7 +156,7 @@ func newHarnessVariantTest(t *testing.T, name string, variant harnessVariant) *h
 	env := map[string]string{
 		"BASETEN_API_KEY":    apiKey,
 		"BASETEN_REMOTE_URL": remoteURL,
-		"BASETEN_CONFIG_DIR": t.TempDir(),
+		"BASETEN_CONFIG_DIR": harnessTempDir(t),
 	}
 	maps.Copy(env, variant.env)
 
@@ -156,7 +165,7 @@ func newHarnessVariantTest(t *testing.T, name string, variant harnessVariant) *h
 		t.Skipf("%s is not on PATH", variant.binary)
 	}
 
-	root, err := os.MkdirTemp(t.TempDir(), "baseten-cli-e2e-")
+	root, err := os.MkdirTemp(harnessTempDir(t), "baseten-cli-e2e-")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		err := os.RemoveAll(root)
@@ -192,7 +201,7 @@ func newHarnessVariantTest(t *testing.T, name string, variant harnessVariant) *h
 	}
 	h.env = env
 	if variant.major != "" {
-		stdout, _ := h.run(t, t.TempDir(), "--version")
+		stdout, _ := h.run(t, harnessTempDir(t), "--version")
 		if version := strings.TrimSpace(stdout); !strings.HasPrefix(version, variant.major+".") {
 			t.Skipf("%s on PATH is %s, not v%s", variant.binary, version, variant.major)
 		}
@@ -959,7 +968,7 @@ func (h *harnessTest) codexTurn(t *testing.T, workspace string, model harnessMod
 
 func (h *harnessTest) piTurn(t *testing.T, workspace string, model harnessModel, session, prompt string) string {
 	t.Helper()
-	sessionDir := cmp.Or(session, t.TempDir())
+	sessionDir := cmp.Or(session, harnessTempDir(t))
 	args := []string{"-p", "--mode", "json", "--offline", "--session-dir", sessionDir}
 	if session != "" {
 		args = append(args, "--continue")
@@ -993,7 +1002,7 @@ func (h *harnessTest) openCodeTurn(t *testing.T, workspace string, model harness
 
 func harnessSeedWorkspace(t *testing.T, entries map[string]string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := harnessTempDir(t)
 	for name, content := range entries {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
