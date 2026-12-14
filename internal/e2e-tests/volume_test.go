@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -69,9 +70,11 @@ func testE2EVolumeTags(t *testing.T) {
 	require.NotEmpty(t, remoteURL,
 		"BASETEN_E2E_TEST_API_KEY is set but BASETEN_E2E_TEST_REMOTE_URL is missing")
 
-	t.Setenv("BASETEN_API_KEY", apiKey)
-	t.Setenv("BASETEN_REMOTE_URL", remoteURL)
-	t.Setenv("BASETEN_CONFIG_DIR", t.TempDir())
+	setTestEnv(t, map[string]string{
+		"BASETEN_API_KEY":    apiKey,
+		"BASETEN_REMOTE_URL": remoteURL,
+		"BASETEN_CONFIG_DIR": t.TempDir(),
+	})
 
 	suffix := randomSuffix(t)
 	v := &volumeTagsLifecycle{
@@ -314,9 +317,11 @@ func newVolumeSyncLifecycle(t *testing.T) *volumeSyncLifecycle {
 	require.NotEmpty(t, remoteURL,
 		"BASETEN_E2E_TEST_API_KEY is set but BASETEN_E2E_TEST_REMOTE_URL is missing")
 
-	t.Setenv("BASETEN_API_KEY", apiKey)
-	t.Setenv("BASETEN_REMOTE_URL", remoteURL)
-	t.Setenv("BASETEN_CONFIG_DIR", t.TempDir())
+	setTestEnv(t, map[string]string{
+		"BASETEN_API_KEY":    apiKey,
+		"BASETEN_REMOTE_URL": remoteURL,
+		"BASETEN_CONFIG_DIR": t.TempDir(),
+	})
 
 	suffix := randomSuffix(t)
 	s := &volumeSyncLifecycle{
@@ -554,6 +559,9 @@ type volumeEntryList struct {
 }
 
 func newVolumeLifecycle(t *testing.T) *volumeLifecycle {
+	if runtime.GOOS == "windows" {
+		t.Skip("volume token exchange misses its deadline on windows runners")
+	}
 	apiKey := os.Getenv("BASETEN_E2E_TEST_API_KEY")
 	if apiKey == "" {
 		t.Skip("BASETEN_E2E_TEST_API_KEY not set")
@@ -561,9 +569,11 @@ func newVolumeLifecycle(t *testing.T) *volumeLifecycle {
 	remoteURL := os.Getenv("BASETEN_E2E_TEST_REMOTE_URL")
 	require.NotEmpty(t, remoteURL, "BASETEN_E2E_TEST_API_KEY is set but BASETEN_E2E_TEST_REMOTE_URL is missing")
 
-	t.Setenv("BASETEN_API_KEY", apiKey)
-	t.Setenv("BASETEN_REMOTE_URL", remoteURL)
-	t.Setenv("BASETEN_CONFIG_DIR", t.TempDir())
+	setTestEnv(t, map[string]string{
+		"BASETEN_API_KEY":    apiKey,
+		"BASETEN_REMOTE_URL": remoteURL,
+		"BASETEN_CONFIG_DIR": t.TempDir(),
+	})
 
 	suffix := randomSuffix(t)
 	v := &volumeLifecycle{
@@ -653,7 +663,7 @@ func (v *volumeLifecycle) Push(t *testing.T) {
 	// The push cached its token, for reads of this volume to reuse.
 	tokens := volumeCachedTokens(t, v.name)
 	require.Equal(t, 1, len(tokens))
-	v.pushToken = tokens[0].Token
+	v.pushToken = tokens[0]
 }
 
 func (v *volumeLifecycle) Inventory(t *testing.T) {
@@ -808,7 +818,7 @@ func (v *volumeLifecycle) Entries(t *testing.T) {
 		// rare race, overwrite ours and fail this.
 		tokens := volumeCachedTokens(t, v.name)
 		require.Equal(t, 1, len(tokens))
-		require.True(t, v.pushToken == tokens[0].Token, "reads did not reuse the push token")
+		require.True(t, v.pushToken == tokens[0], "reads did not reuse the push token")
 	})
 
 	// Every way of naming the same version lists the same tree, which is the

@@ -131,7 +131,7 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 	if err != nil {
 		return Detection{}, err
 	}
-	d, err := detect(ctx, execer, h.Name(), []candidate{cliCandidate("claude")}, filepath.Join(dir, "settings.json"))
+	d, err := detect(ctx, execer, h.Name(), claudeCLICandidates(execer), filepath.Join(dir, "settings.json"))
 	if err != nil {
 		return d, err
 	}
@@ -143,6 +143,8 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 				install.Version = claudeDesktopVersion(ctx, execer, bin)
 			case "linux":
 				install.Version = claudeDesktopLinuxVersion(ctx, execer, bin)
+			case "windows":
+				install.Version = claudeDesktopWindowsVersion(ctx, execer, bin)
 			}
 			d.Installs = append(d.Installs, install)
 		}
@@ -151,10 +153,29 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 	return d, nil
 }
 
+func claudeCLICandidates(execer Execer) []candidate {
+	if runtime.GOOS != "windows" {
+		return []candidate{cliCandidate("claude")}
+	}
+	var candidates []candidate
+	if bin, err := execer.LookPath("claude"); err != nil || !SamePath(bin, claudeDesktopWindowsAlias()) {
+		candidates = append(candidates, cliCandidate("claude"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, cliCandidate(filepath.Join(home, ".local", "bin", "claude.exe")))
+	}
+	if local := windowsLocalAppData(); local != "" {
+		candidates = append(candidates, cliCandidate(filepath.Join(local, "Microsoft", "WinGet", "Links", "claude.exe")))
+	}
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		candidates = append(candidates, cliCandidate(filepath.Join(appData, "npm", "claude.cmd")))
+	}
+	return candidates
+}
+
 func (claudeHarness) HasBackgroundRole() bool { return true }
 
 func (claudeHarness) BackgroundRoute(s Selection) RouteName {
-	// An intelligent route sends side requests to its own background target (SEG classifies them).
 	return cmp.Or(s.Background, s.Primary)
 }
 
@@ -268,7 +289,11 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	}
 	if helper != nil {
 		// Removed, not blanked: a static token overrides the helper.
-		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, helper.shellCommand(ClaudeCode)))
+		command, err := helper.shellCommand(ClaudeCode)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, command))
 	} else {
 		// The helper is removed like teardown removes it; a static token
 		// overrides it anyway.
@@ -333,6 +358,9 @@ func claudeIntelligentRouteFlagValues(routes []Route) []string {
 }
 
 func claudeServedModelCommandLine(cli string, intelligentRoutes []string) string {
+	if runtime.GOOS == "windows" {
+		cli = filepath.ToSlash(cli)
+	}
 	command := shellQuote(cli) + claudeServedModelCommand
 	for _, intelligentRoute := range intelligentRoutes {
 		command += " --intelligent-route " + shellQuote(intelligentRoute)

@@ -86,7 +86,11 @@ func (piHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*P
 	}
 	apiKey, credentialPath := "", piCredentialPath
 	if helper != nil {
-		apiKey, credentialPath = "!"+helper.shellCommand(Pi), nil
+		command, err := helper.shellCommand(Pi)
+		if err != nil {
+			return nil, err
+		}
+		apiKey, credentialPath = "!"+command, nil
 	}
 	provider := desired(piProviderPath, map[string]any{
 		"name":    "Baseten",
