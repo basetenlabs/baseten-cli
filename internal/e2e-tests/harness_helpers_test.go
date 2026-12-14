@@ -138,9 +138,24 @@ func newOpenCodeHarnessTest(t *testing.T, variant harnessOpenCodeVariant) *harne
 
 func harnessTempDir(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "baseten-cli-e2e-")
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		harnessClearTreeLocks(dir)
+		err := os.RemoveAll(dir)
+		if err != nil {
+			time.Sleep(500 * time.Millisecond)
+			harnessClearTreeLocks(dir)
+			err = os.RemoveAll(dir)
+		}
+		if err != nil {
+			moved := filepath.Join(os.TempDir(), "baseten-cli-e2e-stuck-"+filepath.Base(dir))
+			if os.Rename(dir, moved) == nil {
+				t.Logf("harness temp %s moved to %s", dir, moved)
+			} else {
+				t.Logf("harness temp %s not fully removed: %v", dir, err)
+			}
+		}
 	})
 	return dir
 }
