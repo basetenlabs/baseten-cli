@@ -23,7 +23,7 @@ const (
 	gridKeyringServiceName = "baseten-grid-oauth"
 )
 
-const legacyOAuthClientID = "baseten-cli"
+const defaultOAuthClientID = "baseten-cli"
 
 // AuthType identifies how a credential was obtained.
 type AuthType string

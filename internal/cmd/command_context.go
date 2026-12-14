@@ -394,8 +394,8 @@ func panicOnOutputError(_ any, err error) {
 }
 
 const (
-	oauthClientID     = "baseten-cli"
-	gridOAuthClientID = "baseten-cli-client"
+	oauthClientID          = "baseten-cli"
+	longLivedOAuthClientID = "baseten-cli-long-lived"
 )
 
 // IsInteractive returns true if the context's stdin is a terminal. It asks the

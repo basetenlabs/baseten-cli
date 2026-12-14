@@ -371,7 +371,7 @@ func TestErrExplicitProfileRequired_Error(t *testing.T) {
 
 func TestStore_GridOAuthSlotCoexistsWithPrimaryCredential(t *testing.T) {
 	s := newKeyringStore(t)
-	gridCred := auth.OAuthCredential{AccessToken: "grid-access", RefreshToken: "grid-refresh", ClientID: "baseten-cli-client"}
+	gridCred := auth.OAuthCredential{AccessToken: "grid-access", RefreshToken: "grid-refresh", ClientID: "baseten-cli-long-lived"}
 	primaryCred := auth.OAuthCredential{AccessToken: "primary-access", RefreshToken: "primary-refresh", ClientID: "baseten-cli"}
 
 	require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL, gridCred, true, nil))

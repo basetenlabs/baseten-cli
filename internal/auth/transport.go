@@ -514,11 +514,10 @@ func (t *Transport) refreshOAuthCredential(ctx context.Context, profileName stri
 		Expiry:       cred.Expiry,
 		TokenType:    "Bearer",
 	}
-	// NB(nikhil): Continue to send the old client until a refresh explicitly happens with
-	// the newer identity, so previous sessions work until expiration.
+	// A credential stored before the client ID was recorded was issued to the default client.
 	clientID := cred.ClientID
 	if clientID == "" {
-		clientID = legacyOAuthClientID
+		clientID = defaultOAuthClientID
 	}
 	cfg := &oauth2.Config{
 		ClientID:     clientID,

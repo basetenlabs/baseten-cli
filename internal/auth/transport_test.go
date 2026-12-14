@@ -197,9 +197,9 @@ func TestTransport_OAuthRefreshUsesStoredClientID(t *testing.T) {
 	for name, tc := range map[string]struct {
 		stored, want string
 	}{
-		"legacy when empty": {"", "baseten-cli"},
-		"legacy":            {"baseten-cli", "baseten-cli"},
-		"current":           {"baseten-cli-client", "baseten-cli-client"},
+		"default when empty": {"", "baseten-cli"},
+		"default":            {"baseten-cli", "baseten-cli"},
+		"long-lived":         {"baseten-cli-long-lived", "baseten-cli-long-lived"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := storeWithConfigDir(t)
@@ -266,7 +266,7 @@ func TestTransport_PreferGridOAuthOrderAndIsolation(t *testing.T) {
 		require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
 			auth.OAuthCredential{AccessToken: "primary-access", RefreshToken: "primary-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli"}, true, nil))
 		require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "", RefreshToken: "grid-refresh", ClientID: "baseten-cli-client"}, false, nil))
+			auth.OAuthCredential{AccessToken: "", RefreshToken: "grid-refresh", ClientID: "baseten-cli-long-lived"}, false, nil))
 
 		var gotClientID string
 		tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -289,7 +289,7 @@ func TestTransport_PreferGridOAuthOrderAndIsolation(t *testing.T) {
 		tok, err := gridTr.AccessToken(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, "grid-new-access", tok.Token)
-		require.Equal(t, "baseten-cli-client", gotClientID)
+		require.Equal(t, "baseten-cli-long-lived", gotClientID)
 
 		// Non-Grid transport still uses the untouched primary credential.
 		defaultTr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig(tokenSrv.URL)}
@@ -311,7 +311,7 @@ func TestTransport_PreferGridOAuthOrderAndIsolation(t *testing.T) {
 
 		// Expired Grid slot whose refresh fails -> falls back to valid primary.
 		require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "", RefreshToken: "expired-grid", ClientID: "baseten-cli-client"}, false, nil))
+			auth.OAuthCredential{AccessToken: "", RefreshToken: "expired-grid", ClientID: "baseten-cli-long-lived"}, false, nil))
 		failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
@@ -333,7 +333,7 @@ func TestTransport_PreferGridOAuthOrderAndIsolation(t *testing.T) {
 	t.Run("non-Grid transport refuses Grid-only profile", func(t *testing.T) {
 		s := storeWithConfigDir(t)
 		require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "grid-access", RefreshToken: "grid-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli-client"}, true, nil))
+			auth.OAuthCredential{AccessToken: "grid-access", RefreshToken: "grid-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli-long-lived"}, true, nil))
 
 		defaultTr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig("http://unused/token")}
 		_, err := defaultTr.AccessToken(t.Context())

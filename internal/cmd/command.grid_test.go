@@ -502,12 +502,12 @@ func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
 	gridCred, err := configDirStore(t).GetGridOAuthCredential(t.Context(), name)
 	h.Require.NoError(err)
 	h.Require.NotNil(gridCred)
-	h.Require.Equal("baseten-cli-client", gridCred.ClientID)
+	h.Require.Equal("baseten-cli-long-lived", gridCred.ClientID)
 	_, err = configDirStore(t).GetOAuthCredential(t.Context(), name)
 	h.Require.Error(err, "Grid auto-login should not populate the primary CLI slot")
 	authCall := api.FindCall("POST", "/v1/users/auth/device/authorize")
 	h.Require.NotNil(authCall)
-	h.Require.Contains(authCall.Body, "client_id=baseten-cli-client")
+	h.Require.Contains(authCall.Body, "client_id=baseten-cli-long-lived")
 	h.Require.Contains(h.Stderr.String(), "Logged in as user@example.com (my-workspace), profile "+name+"\n")
 	// Setup's result is the only document on stdout.
 	var result map[string]any
@@ -569,7 +569,7 @@ func Test_Grid_Setup_UsesPrimaryCredentialAndReauthenticatesWhenExpired(t *testi
 	gridCred, err = store.GetGridOAuthCredential(t.Context(), "alice")
 	h.Require.NoError(err)
 	h.Require.NotNil(gridCred)
-	h.Require.Equal("baseten-cli-client", gridCred.ClientID)
+	h.Require.Equal("baseten-cli-long-lived", gridCred.ClientID)
 	h.Require.Equal("grid-access-xyz", gridCred.AccessToken)
 }
 
