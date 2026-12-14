@@ -60,7 +60,7 @@ func CodexDesktopLocations() string {
 	case "linux":
 		return filepath.Dir(filepath.Dir(linuxDesktopCodex))
 	case "windows":
-		return `%LOCALAPPDATA%\OpenAI\Codex\bin`
+		return `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>`
 	}
 	return ""
 }
@@ -86,18 +86,11 @@ func desktopCodexBinaries() []string {
 	case "linux":
 		return []string{linuxDesktopCodex}
 	case "windows":
-		var binaries []string
 		if local := windowsLocalAppData(); local != "" {
-			binaries = append(binaries, filepath.Join(local, "OpenAI", "Codex", "bin", "codex.exe"))
+			matches, _ := filepath.Glob(filepath.Join(local, "OpenAI", "Codex", "bin", "*", "codex.exe"))
+			return matches
 		}
-		programFiles := os.Getenv("ProgramFiles")
-		if programFiles == "" {
-			programFiles = `C:\Program Files`
-		}
-		if matches, err := filepath.Glob(filepath.Join(programFiles, "WindowsApps", "OpenAI.Codex_*", "app", "resources", "codex.exe")); err == nil {
-			binaries = append(binaries, matches...)
-		}
-		return binaries
+		return nil
 	}
 	return nil
 }

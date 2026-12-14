@@ -86,7 +86,9 @@ fi`
 const claudeServedModelCommand = " grid claude-served-model"
 
 // Also match the pre-rename --router spelling so sync replaces settings older builds wrote.
-var claudeServedModelPattern = regexp.MustCompile(`^'(?:[^']|'\\'')*'` + claudeServedModelCommand + `(?: --(?:intelligent-route|router) '(?:[^']|'\\'')*')+(?: --hook)?$`)
+var claudeServedModelPattern = regexp.MustCompile(`^(?:'(?:[^']|'\\'')*'|[A-Za-z0-9/._:-][A-Za-z0-9/._:~-]*)` + claudeServedModelCommand + `(?: --(?:intelligent-route|router) '(?:[^']|'\\'')*')+(?: --hook)?$`)
+
+var claudeBareCommandPattern = regexp.MustCompile(`^[A-Za-z0-9/._:-][A-Za-z0-9/._:~-]*$`)
 
 const claudeTranscriptWindow = 64 << 10
 
@@ -314,7 +316,7 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	}
 	var own map[string]any
 	if gitContext {
-		own = claudeCommandEntry(claudeSessionStartCommand)
+		own = map[string]any{"type": "command", "command": claudeSessionStartCommand, "shell": "bash"}
 	}
 	if start, ok := claudeHooksSetting(claudeSessionStartHooksPath, claudeSessionStartOwned, current, own); ok {
 		values = append(values, start)
@@ -337,11 +339,14 @@ func claudeServedModelSettings(routes []Route, current map[string]any, cli strin
 	if len(intelligentRoutes) == 0 {
 		return claudeServedModelRemoval(current)
 	}
-	command := claudeServedModelCommandLine(cli, intelligentRoutes)
-	if claudeStatusLineAvailable(current) {
+	if command, ok := claudeServedModelCommandLine(cli, intelligentRoutes); ok && claudeStatusLineAvailable(current) {
 		return append([]setting{desired(claudeStatusLinePath, claudeCommandEntry(command))}, claudeStopHookRemoval(current)...)
 	}
-	return claudeStopHookInstall(current, command+" --hook")
+	values := claudeStopHookInstall(current, claudeServedModelHook(cli, intelligentRoutes))
+	if claudeServedModelOwned(get(current, claudeStatusLinePath).Data) {
+		values = append(values, setting{Path: claudeStatusLinePath})
+	}
+	return values
 }
 
 func claudeIntelligentRouteFlagValues(routes []Route) []string {
@@ -357,15 +362,27 @@ func claudeIntelligentRouteFlagValues(routes []Route) []string {
 	return values
 }
 
-func claudeServedModelCommandLine(cli string, intelligentRoutes []string) string {
+func claudeServedModelCommandLine(cli string, intelligentRoutes []string) (string, bool) {
+	command := shellQuote(cli)
 	if runtime.GOOS == "windows" {
-		cli = filepath.ToSlash(cli)
+		command = filepath.ToSlash(cli)
+		if !claudeBareCommandPattern.MatchString(command) || slices.ContainsFunc(intelligentRoutes, func(r string) bool { return strings.Contains(r, "'") }) {
+			return "", false
+		}
 	}
-	command := shellQuote(cli) + claudeServedModelCommand
+	command += claudeServedModelCommand
 	for _, intelligentRoute := range intelligentRoutes {
 		command += " --intelligent-route " + shellQuote(intelligentRoute)
 	}
-	return command
+	return command, true
+}
+
+func claudeServedModelHook(cli string, intelligentRoutes []string) map[string]any {
+	args := []any{"grid", "claude-served-model"}
+	for _, intelligentRoute := range intelligentRoutes {
+		args = append(args, "--intelligent-route", intelligentRoute)
+	}
+	return map[string]any{"type": "command", "command": cli, "args": append(args, "--hook")}
 }
 
 func claudeCommandEntry(command string) map[string]any {
@@ -385,8 +402,8 @@ func claudeServedModelRemoval(current map[string]any) []setting {
 	return append(values, claudeStopHookRemoval(current)...)
 }
 
-func claudeStopHookInstall(current map[string]any, command string) []setting {
-	if stop, ok := claudeHooksSetting(claudeStopHooksPath, claudeServedModelOwned, current, claudeCommandEntry(command)); ok {
+func claudeStopHookInstall(current map[string]any, hook map[string]any) []setting {
+	if stop, ok := claudeHooksSetting(claudeStopHooksPath, claudeServedModelOwned, current, hook); ok {
 		return []setting{stop}
 	}
 	return nil
@@ -451,8 +468,26 @@ func claudeRewrittenHookGroup(owned func(any) bool, entry any, own map[string]an
 
 func claudeServedModelOwned(v any) bool {
 	entry, _ := v.(map[string]any)
+	if args, ok := entry["args"].([]any); ok {
+		return claudeServedModelArgs(args)
+	}
 	command, _ := entry["command"].(string)
 	return claudeServedModelPattern.MatchString(command)
+}
+
+func claudeServedModelArgs(args []any) bool {
+	if len(args) > 0 && args[len(args)-1] == "--hook" {
+		args = args[:len(args)-1]
+	}
+	if len(args) < 4 || len(args)%2 != 0 || args[0] != "grid" || args[1] != "claude-served-model" {
+		return false
+	}
+	for i := 2; i < len(args); i += 2 {
+		if _, ok := args[i+1].(string); !ok || (args[i] != "--intelligent-route" && args[i] != "--router") {
+			return false
+		}
+	}
+	return true
 }
 
 func claudeSessionStartOwned(v any) bool {

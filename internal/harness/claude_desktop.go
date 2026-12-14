@@ -212,7 +212,7 @@ func claudeDesktopNativeLibrary() string {
 	switch runtime.GOOS {
 	case "windows":
 		if local := windowsLocalAppData(); local != "" {
-			return claudeDesktopWindowsLibrary(local)
+			return filepath.Join(local, "Claude-3p", "configLibrary")
 		}
 		return ""
 	case "darwin":
@@ -222,26 +222,6 @@ func claudeDesktopNativeLibrary() string {
 		library, _ := configDir("", "", ".config", "Claude-3p", "configLibrary")
 		return library
 	}
-}
-
-func claudeDesktopWindowsLibrary(local string) string {
-	matches, _ := filepath.Glob(filepath.Join(local, "Packages", "Claude_*"))
-	var dirs []string
-	for _, match := range matches {
-		if info, err := os.Stat(match); err == nil && info.IsDir() {
-			dirs = append(dirs, match)
-		}
-	}
-	for _, pkgDir := range dirs {
-		roaming := filepath.Join(pkgDir, "LocalCache", "Roaming")
-		if info, err := os.Stat(roaming); err == nil && info.IsDir() {
-			return filepath.Join(roaming, "Claude-3p", "configLibrary")
-		}
-	}
-	if len(dirs) > 0 {
-		return filepath.Join(dirs[0], "LocalCache", "Roaming", "Claude-3p", "configLibrary")
-	}
-	return filepath.Join(local, "Claude-3p", "configLibrary")
 }
 
 func claudeDesktopOwned(data map[string]any) bool {

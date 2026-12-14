@@ -150,6 +150,9 @@ func TestNewRouteKeepsOnlyTextAndImageInputModalities(t *testing.T) {
 }
 
 func TestClaudeServedModelOwnsOnlyGeneratedCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows writes an unquoted executable path")
+	}
 	routes := []Route{
 		{Name: "acme/o'brien", IntelligentRoute: true}, {Name: "acme/plain", DisplayName: "Plain"},
 		{Name: "b10-internal/auto-XP9WlBD", DisplayName: "Auto (Baseten Internal Dogfooding)", IntelligentRoute: true},
@@ -175,6 +178,64 @@ func TestClaudeServedModelOwnsOnlyGeneratedCommands(t *testing.T) {
 		{`echo "$(baseten grid claude-served-model --intelligent-route acme/auto) | custom stats"`, false},
 	} {
 		require.Equal(t, tc.want, claudeServedModelOwned(map[string]any{"command": tc.command}), tc.command)
+	}
+}
+
+func TestClaudeServedModelHookOwnership(t *testing.T) {
+	hook := claudeServedModelHook("/opt/my tools/baseten", []string{"acme/auto=Auto (Internal)", "acme/it's"})
+	require.Equal(t, map[string]any{"type": "command", "command": "/opt/my tools/baseten", "args": []any{
+		"grid", "claude-served-model", "--intelligent-route", "acme/auto=Auto (Internal)", "--intelligent-route", "acme/it's", "--hook",
+	}}, hook)
+	require.True(t, claudeServedModelOwned(hook))
+	for _, args := range [][]any{
+		{"grid", "claude-served-model", "--router", "acme/auto"},
+		{"grid", "claude-served-model", "--intelligent-route", "acme/auto"},
+	} {
+		require.True(t, claudeServedModelOwned(map[string]any{"command": "baseten", "args": args}), args)
+	}
+	for _, args := range [][]any{
+		{"grid", "claude-served-model"},
+		{"grid", "claude-served-model", "--hook"},
+		{"grid", "claude-served-model", "--intelligent-route"},
+		{"grid", "claude-served-model", "--intelligent-route", "acme/auto", "--hook", "--hook"},
+		{"grid", "claude-served-model", "--intelligent-route", "acme/auto", "--verbose", "x"},
+		{"grid", "claude-served-model", "--intelligent-route", 1},
+		{"grid", "token", "--intelligent-route", "acme/auto"},
+	} {
+		require.False(t, claudeServedModelOwned(map[string]any{"command": "baseten", "args": args}), args)
+	}
+	require.False(t, claudeServedModelOwned(map[string]any{"command": "'/opt/baseten' grid claude-served-model --intelligent-route 'acme/auto'", "args": []any{"x"}}))
+}
+
+func TestClaudeServedModelWindowsStatusLine(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the unquoted form is only written on Windows")
+	}
+	routes := []Route{{Name: "acme/auto", DisplayName: "Auto (Internal)", IntelligentRoute: true}}
+	values := claudeServedModelSettings(routes, map[string]any{}, `C:\Users\RUNNER~1\baseten.exe`)
+	require.Len(t, values, 1)
+	command := values[0].Installed.Data.(map[string]any)["command"].(string)
+	require.Equal(t, `C:/Users/RUNNER~1/baseten.exe grid claude-served-model --intelligent-route 'acme/auto=Auto (Internal)'`, command)
+	require.True(t, claudeServedModelOwned(map[string]any{"command": command}))
+	require.True(t, claudeServedModelOwned(map[string]any{"command": command + " --hook"}))
+
+	for name, tc := range map[string]struct {
+		cli    string
+		routes []Route
+	}{
+		"space in path":       {`C:\Program Files\baseten\baseten.exe`, routes},
+		"quote in route":      {`C:\tools\baseten.exe`, []Route{{Name: "acme/it's", IntelligentRoute: true}}},
+		"parenthesis in path": {`C:\Program Files (x86)\baseten.exe`, routes},
+		"ampersand in path":   {`C:\a&b\baseten.exe`, routes},
+		"leading tilde":       {`~\baseten.exe`, routes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			owned := map[string]any{"statusLine": map[string]any{"type": "command", "command": command}}
+			values := claudeServedModelSettings(tc.routes, owned, tc.cli)
+			require.Len(t, values, 2)
+			require.Equal(t, claudeStopHooksPath, values[0].Path)
+			require.Equal(t, setting{Path: claudeStatusLinePath}, values[1])
+		})
 	}
 }
 
@@ -731,7 +792,7 @@ func TestClaudeSessionStartHookIsInstalledOnce(t *testing.T) {
 	h := claudeHarness{}
 	path := settingsPath(t, h)
 	save(t, path, map[string]any{"theme": "dark"})
-	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand}}}
+	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand, "shell": "bash"}}}
 	setup(t, h, path, testRoutes(), Selection{})
 	require.NotContains(t, load(t, path), "hooks")
 	setupGitContext(t, h, path)
@@ -762,7 +823,7 @@ func TestClaudeSessionStartHookKeepsUserHooks(t *testing.T) {
 		map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "date"}}},
 	}
 	save(t, path, map[string]any{"hooks": map[string]any{"SessionStart": user}})
-	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand}}}
+	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand, "shell": "bash"}}}
 	for range 2 {
 		plans := setupGitContext(t, h, path)
 		require.Empty(t, plans[0].Replaced)
@@ -1930,19 +1991,6 @@ func TestClaudeCLICandidatesSkipDesktopAlias(t *testing.T) {
 	onPath := claudeCLICandidates(&claudeFixedLookPathExecer{paths: map[string]string{"claude": filepath.Join(local, "tools", "claude.exe")}})
 	require.Contains(t, onPath, cliCandidate("claude"))
 	require.Contains(t, claudeCLICandidates(fakeExecer{missing: true}), cliCandidate("claude"))
-}
-
-func TestClaudeDesktopWindowsLibrary(t *testing.T) {
-	local := t.TempDir()
-	require.Equal(t, filepath.Join(local, "Claude-3p", "configLibrary"), claudeDesktopWindowsLibrary(local))
-
-	pkg := filepath.Join(local, "Packages", "Claude_abc123")
-	require.NoError(t, os.MkdirAll(pkg, 0o700))
-	require.Equal(t, filepath.Join(pkg, "LocalCache", "Roaming", "Claude-3p", "configLibrary"), claudeDesktopWindowsLibrary(local))
-
-	pkgWithRoaming := filepath.Join(local, "Packages", "Claude_zzz999")
-	require.NoError(t, os.MkdirAll(filepath.Join(pkgWithRoaming, "LocalCache", "Roaming"), 0o700))
-	require.Equal(t, filepath.Join(pkgWithRoaming, "LocalCache", "Roaming", "Claude-3p", "configLibrary"), claudeDesktopWindowsLibrary(local))
 }
 
 type claudeFixedLookPathExecer struct {

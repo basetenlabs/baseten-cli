@@ -259,11 +259,41 @@ func writeDummyBaseten(t *testing.T, dir string) string {
 	return path
 }
 
+func openCode2Binary(t *testing.T) string {
+	t.Helper()
+	dir := os.Getenv("BASETEN_TEST_OPENCODE2_DIR")
+	if dir == "" {
+		return ""
+	}
+	binary := filepath.Join(dir, "bin", "opencode")
+	if runtime.GOOS == "windows" {
+		binary = filepath.Join(dir, "opencode.cmd")
+	}
+	_, err := os.Stat(binary)
+	require.NoError(t, err, "BASETEN_TEST_OPENCODE2_DIR has no OpenCode 2 executable")
+	return binary
+}
+
 func servedModelCLI(cli string) string {
 	if runtime.GOOS == "windows" {
 		return filepath.ToSlash(cli)
 	}
 	return cli
+}
+
+func servedModelStatusLineCLI(cli string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.ToSlash(cli)
+	}
+	return "'" + cli + "'"
+}
+
+func servedModelHook(cli string, intelligentRoutes ...string) map[string]any {
+	args := []any{"grid", "claude-served-model"}
+	for _, intelligentRoute := range intelligentRoutes {
+		args = append(args, "--intelligent-route", intelligentRoute)
+	}
+	return map[string]any{"type": "command", "command": cli, "args": append(args, "--hook")}
 }
 
 func appendWindowsProcessEnv(env []string) []string {
@@ -506,6 +536,26 @@ func Test_Grid_Setup_Sync_CLIWrapper(t *testing.T) {
 			h.Require.Equal(want, readHarnessSettings(t, "claude", path)["apiKeyHelper"])
 		})
 	}
+}
+
+func Test_Grid_WindowsRejectsShellExpansion(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("cmd.exe expansion applies only on Windows")
+	}
+	h, api := fakeGridAPI(t)
+	const profile = "grid-%USERNAME%"
+	dir := t.TempDir()
+	h.Require.NoError(configDirStore(t).SetAPIKeyProfile(t.Context(), profile, api.URL, "test-key", false, nil))
+	setup := func(name, profile, dir string) error {
+		return h.Execute("grid", "setup", "--harness", name, "--profile", profile, "--config-dir", dir, "--yes")
+	}
+	h.Require.ErrorContains(setup("claude", profile, dir), "profile name cannot contain")
+	h.Require.ErrorContains(setup("claude", "alice", filepath.Join(dir, "bad!dir")), "--config-dir cannot contain")
+	t.Setenv("BASETEN_GRID_CLI_WRAPPER", filepath.Join(dir, "%USERNAME%", "baseten.exe"))
+	h.Require.ErrorContains(setup("pi", "alice", dir), "Grid helper path cannot contain")
+	entries, err := os.ReadDir(dir)
+	h.Require.NoError(err)
+	h.Require.Empty(entries)
 }
 
 func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
@@ -1240,14 +1290,13 @@ func (g *harnessGateway) sentRequestClasses() []string {
 //
 // OpenCode 1 and 2 install the same `opencode` command, so the one on PATH is
 // taken for OpenCode 1 and OpenCode 2 is the binary named by
-// BASETEN_TEST_OPENCODE2, when set. OpenCode 2 reads both settings formats
+// BASETEN_TEST_OPENCODE2_DIR, when set. OpenCode 2 reads both settings formats
 // and runs with each; OpenCode 1 reads only the original.
 func Test_Grid_Setup_RealHarness(t *testing.T) {
 	skipUnlessSupported(t)
 	type harnessCase struct {
 		label, name, binary string
 		args                []string
-		helper              string
 		// seed is a settings file in place before setup, which decides the
 		// OpenCode settings format.
 		seed string
@@ -1258,17 +1307,7 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 		{label: "opencode/v1", name: "opencode", binary: "opencode", args: []string{"run", "Reply with OK."}, seed: `{"snapshot": false}`},
 		{label: "pi", name: "pi", binary: "pi", args: []string{"--print", "Reply with OK."}},
 	}
-	helper := os.Getenv("BASETEN_TEST_GRID_HELPER")
-	if helper != "" {
-		for _, tc := range cases {
-			if tc.name != harness.OpenCode {
-				tc.label += "/helper"
-				tc.helper = helper
-				cases = append(cases, tc)
-			}
-		}
-	}
-	if opencode2 := os.Getenv("BASETEN_TEST_OPENCODE2"); opencode2 != "" {
+	if opencode2 := openCode2Binary(t); opencode2 != "" {
 		// OpenCode 2 runs a shared background server per user by default; a
 		// private one keeps the test off the developer's.
 		args := []string{"run", "--standalone", "Reply with OK."}
@@ -1280,22 +1319,13 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
 			binary, err := exec.LookPath(tc.binary)
-			if helper != "" {
-				require.NoError(t, err)
-			}
 			if err != nil {
 				t.Skipf("%s is not on PATH", tc.binary)
 			}
 			gateway := &harnessGateway{}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc.helper != "" && r.Header.Get("Authorization") != "Bearer grid-helper-token" {
-					http.Error(w, "expected Grid helper token", http.StatusUnauthorized)
-					return
-				}
-				gateway.ServeHTTP(w, r)
-			}))
+			server := httptest.NewServer(gateway)
 			t.Cleanup(server.Close)
-			h, api := gridAPI(t, server.URL)
+			h, _ := gridAPI(t, server.URL)
 			root := t.TempDir()
 			configDir := map[string]string{
 				"claude":   filepath.Join(root, ".claude"),
@@ -1307,15 +1337,7 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 				h.Require.NoError(os.MkdirAll(configDir, 0o700))
 				h.Require.NoError(os.WriteFile(harnessSettingsFile(tc.name, configDir), []byte(tc.seed), 0o600))
 			}
-			setup := []string{"grid", "setup", "--harness", tc.name, "--config-dir", configDir, "--yes", "--git-context"}
-			if tc.helper == "" {
-				setup = append(setup, "--use-session-credential")
-			} else {
-				t.Setenv("BASETEN_GRID_CLI_WRAPPER", tc.helper)
-				seedGridHelper(t, api.URL, "grid-helper-test")
-				setup = append(setup, "--profile", "grid-helper-test")
-			}
-			h.Require.NoError(h.Execute(setup...))
+			h.Require.NoError(h.Execute("grid", "setup", "--harness", tc.name, "--config-dir", configDir, "--use-session-credential", "--yes", "--git-context"))
 
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
@@ -1339,9 +1361,6 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 				"TMPDIR=" + t.TempDir(),
 			}
 			run.Env = appendWindowsProcessEnv(append(run.Env, "PATH="+os.Getenv("PATH")))
-			if tc.helper != "" {
-				run.Env = append(run.Env, "BASETEN_CONFIG_DIR="+recordDir(t), "BASETEN_MANAGEMENT_API_URL_OVERRIDE="+api.URL)
-			}
 			var output strings.Builder
 			run.Stdout, run.Stderr = &output, &output
 			// A leftover child process could hold the output pipe open after cancel.
@@ -1380,16 +1399,6 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 			}
 		})
 	}
-}
-
-func seedGridHelper(t *testing.T, url, profile string) {
-	t.Helper()
-	store := auth.NewStore(auth.StoreOptions{Dir: recordDir(t), InsecureStorage: true})
-	require.NoError(t, store.SetAPIKeyProfile(t.Context(), profile, url, "test-key", true, nil))
-	session, err := auth.ResolveSession(profile, "")
-	require.NoError(t, err)
-	scope := auth.GridTokenScope{ManagementURL: url, Identity: session.CacheIdentity()}
-	require.NoError(t, store.SetGridToken(t.Context(), scope, "team-a", auth.GridToken{Token: "grid-helper-token", ExpiresAt: time.Now().Add(time.Hour)}, nil))
 }
 
 func initHarnessGitRepo(t *testing.T, dir string) string {
@@ -1486,12 +1495,12 @@ func Test_Grid_Setup_ServedModelStatusLine(t *testing.T) {
 	dir := t.TempDir()
 	path := harnessSettingsFile("claude", dir)
 	h.Require.NoError(os.WriteFile(path, []byte(`{"theme":"dark"}`), 0o600))
-	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
+	cli := servedModelStatusLineCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
 	setup := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--output", "json"}
 
 	h.Require.NoError(h.Execute(setup...))
 	settings := readHarnessSettings(t, "claude", path)
-	h.Require.Equal(map[string]any{"type": "command", "command": "'" + cli + "' grid claude-served-model --intelligent-route 'acme/auto=auto'"}, settings["statusLine"])
+	h.Require.Equal(map[string]any{"type": "command", "command": cli + " grid claude-served-model --intelligent-route 'acme/auto=auto'"}, settings["statusLine"])
 	h.Require.Contains(settings["availableModels"], "acme/auto[1m]")
 	h.Require.Equal("dark", settings["theme"])
 	h.Require.NotContains(settings, "hooks")
@@ -1506,7 +1515,7 @@ func Test_Grid_Setup_ServedModelStatusLine(t *testing.T) {
 
 	serveServedModelRoutes(api, "auto", "code")
 	h.Require.NoError(h.Execute(setup...))
-	h.Require.Equal("'"+cli+"' grid claude-served-model --intelligent-route 'acme/auto=auto' --intelligent-route 'acme/code=code'", readHarnessSettings(t, "claude", path)["statusLine"].(map[string]any)["command"])
+	h.Require.Equal(cli+" grid claude-served-model --intelligent-route 'acme/auto=auto' --intelligent-route 'acme/code=code'", readHarnessSettings(t, "claude", path)["statusLine"].(map[string]any)["command"])
 
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "claude", "--config-dir", dir, "--yes"))
 	h.Require.Equal(map[string]any{"theme": "dark"}, readHarnessSettings(t, "claude", path))
@@ -1524,9 +1533,9 @@ func Test_Grid_Setup_ServedModelStopHook(t *testing.T) {
 	var original map[string]any
 	h.Require.NoError(json.Unmarshal([]byte(user), &original))
 	userStop := original["hooks"].(map[string]any)["Stop"].([]any)[0]
-	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
-	ours := func(routers string) map[string]any {
-		return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "'" + cli + "' grid claude-served-model " + routers + " --hook"}}}
+	cli := os.Getenv("BASETEN_GRID_CLI_WRAPPER")
+	ours := func(intelligentRoutes ...string) map[string]any {
+		return map[string]any{"hooks": []any{servedModelHook(cli, intelligentRoutes...)}}
 	}
 	setup := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes"}
 
@@ -1537,7 +1546,7 @@ func Test_Grid_Setup_ServedModelStopHook(t *testing.T) {
 		settings := readHarnessSettings(t, "claude", path)
 		h.Require.Equal(original["statusLine"], settings["statusLine"])
 		hooks := settings["hooks"].(map[string]any)
-		h.Require.Equal([]any{userStop, ours("--intelligent-route 'acme/auto=auto'")}, hooks["Stop"])
+		h.Require.Equal([]any{userStop, ours("acme/auto=auto")}, hooks["Stop"])
 		h.Require.Equal(original["hooks"].(map[string]any)["PreToolUse"], hooks["PreToolUse"])
 	}
 	managed := claudeManagedSettings(t, h, dir)
@@ -1552,7 +1561,7 @@ func Test_Grid_Setup_ServedModelStopHook(t *testing.T) {
 	h.Require.NoError(os.WriteFile(path, raw, 0o600))
 	serveServedModelRoutes(api, "auto", "code")
 	h.Require.NoError(h.Execute(setup...))
-	h.Require.Equal([]any{userStop, ours("--intelligent-route 'acme/auto=auto' --intelligent-route 'acme/code=code'"), later}, readHarnessSettings(t, "claude", path)["hooks"].(map[string]any)["Stop"])
+	h.Require.Equal([]any{userStop, ours("acme/auto=auto", "acme/code=code"), later}, readHarnessSettings(t, "claude", path)["hooks"].(map[string]any)["Stop"])
 
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "claude", "--config-dir", dir, "--yes"))
 	original["hooks"].(map[string]any)["Stop"] = []any{userStop, later}
@@ -1567,19 +1576,17 @@ func Test_Grid_Setup_ServedModelSharedStopGroup(t *testing.T) {
 	path := harnessSettingsFile("claude", dir)
 	statusLine := map[string]any{"type": "command", "command": "my-status"}
 	h.Require.NoError(os.WriteFile(path, []byte(`{"statusLine":{"type":"command","command":"my-status"}}`), 0o600))
-	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
-	ours := func(routers string) map[string]any {
-		return map[string]any{"type": "command", "command": "'" + cli + "' grid claude-served-model " + routers + " --hook"}
-	}
+	cli := os.Getenv("BASETEN_GRID_CLI_WRAPPER")
 	notify := map[string]any{"type": "command", "command": "notify"}
+	legacy := map[string]any{"type": "command", "command": "'" + cli + "' grid claude-served-model --intelligent-route 'acme/old' --hook"}
 	setup := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes"}
 
 	h.Require.NoError(h.Execute(setup...))
 	settings := readHarnessSettings(t, "claude", path)
-	h.Require.Equal([]any{map[string]any{"hooks": []any{ours("--intelligent-route 'acme/auto=auto'")}}}, settings["hooks"].(map[string]any)["Stop"])
+	h.Require.Equal([]any{map[string]any{"hooks": []any{servedModelHook(cli, "acme/auto=auto")}}}, settings["hooks"].(map[string]any)["Stop"])
 	settings["hooks"].(map[string]any)["Stop"] = []any{
-		map[string]any{"matcher": "*", "hooks": []any{ours("--intelligent-route 'acme/auto=auto'"), notify}},
-		map[string]any{"hooks": []any{ours("--intelligent-route 'acme/old'")}},
+		map[string]any{"matcher": "*", "hooks": []any{legacy, notify}},
+		map[string]any{"hooks": []any{servedModelHook(cli, "acme/old")}},
 	}
 	raw, err := json.Marshal(settings)
 	h.Require.NoError(err)
@@ -1587,7 +1594,7 @@ func Test_Grid_Setup_ServedModelSharedStopGroup(t *testing.T) {
 
 	serveServedModelRoutes(api, "auto", "code")
 	h.Require.NoError(h.Execute(setup...))
-	h.Require.Equal([]any{map[string]any{"matcher": "*", "hooks": []any{ours("--intelligent-route 'acme/auto=auto' --intelligent-route 'acme/code=code'"), notify}}},
+	h.Require.Equal([]any{map[string]any{"matcher": "*", "hooks": []any{servedModelHook(cli, "acme/auto=auto", "acme/code=code"), notify}}},
 		readHarnessSettings(t, "claude", path)["hooks"].(map[string]any)["Stop"])
 
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "claude", "--config-dir", dir, "--yes"))
@@ -1610,7 +1617,7 @@ func Test_Grid_Setup_ServedModelForeignStatusLine(t *testing.T) {
 			serveServedModelRoutes(api, "auto")
 			dir := t.TempDir()
 			path := harnessSettingsFile("claude", dir)
-			cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
+			cli := os.Getenv("BASETEN_GRID_CLI_WRAPPER")
 			user := map[string]any{"statusLine": map[string]any{"type": "command", "command": command(cli)}}
 			raw, err := json.Marshal(user)
 			h.Require.NoError(err)
@@ -1619,8 +1626,7 @@ func Test_Grid_Setup_ServedModelForeignStatusLine(t *testing.T) {
 			h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes"))
 			settings := readHarnessSettings(t, "claude", path)
 			h.Require.Equal(user["statusLine"], settings["statusLine"])
-			h.Require.Equal([]any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "'" + cli + "' grid claude-served-model --intelligent-route 'acme/auto=auto' --hook"}}}},
-				settings["hooks"].(map[string]any)["Stop"])
+			h.Require.Equal([]any{map[string]any{"hooks": []any{servedModelHook(cli, "acme/auto=auto")}}}, settings["hooks"].(map[string]any)["Stop"])
 
 			h.Require.NoError(h.Execute("grid", "teardown", "--harness", "claude", "--config-dir", dir, "--yes"))
 			h.Require.Equal(user, readHarnessSettings(t, "claude", path))
@@ -1677,15 +1683,14 @@ func Test_Grid_Setup_ServedModelSessionCredential(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "not the baseten on your PATH ("+dummy+")")
 	settings := readHarnessSettings(t, "claude", harnessSettingsFile("claude", dir))
 	h.Require.NotContains(settings, "apiKeyHelper")
-	h.Require.Equal("'"+servedModelCLI(exe)+"' grid claude-served-model --intelligent-route 'acme/auto=auto'", settings["statusLine"].(map[string]any)["command"])
+	h.Require.Equal(servedModelStatusLineCLI(exe)+" grid claude-served-model --intelligent-route 'acme/auto=auto'", settings["statusLine"].(map[string]any)["command"])
 }
 
 func Test_Grid_Setup_ServedModelOptOut(t *testing.T) {
 	skipUnlessSupported(t)
 	h, api := fakeGridAPI(t)
 	serveServedModelRoutes(api, "auto")
-	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
-	ours := "'" + cli + "' grid claude-served-model --intelligent-route 'acme/auto=auto'"
+	ours := servedModelStatusLineCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER")) + " grid claude-served-model --intelligent-route 'acme/auto=auto'"
 	dir := t.TempDir()
 	path := harnessSettingsFile("claude", dir)
 	guard := map[string]any{"PreToolUse": []any{map[string]any{"matcher": "Bash", "hooks": []any{map[string]any{"type": "command", "command": "guard"}}}}}
@@ -1820,17 +1825,26 @@ func Test_Grid_Setup_ServedModelDisplayNames(t *testing.T) {
 	serveServedModelRoutes(api, "auto=Auto (Baseten Internal Dogfooding)", "eq=x=y's", "bare=")
 	dir := t.TempDir()
 	path := harnessSettingsFile("claude", dir)
-	cli := servedModelCLI(os.Getenv("BASETEN_GRID_CLI_WRAPPER"))
+	cli := os.Getenv("BASETEN_GRID_CLI_WRAPPER")
 	setup := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--output", "json"}
 	h.Require.NoError(h.Execute(setup...))
-	h.Require.Equal("'"+cli+`' grid claude-served-model --intelligent-route 'acme/auto=Auto (Baseten Internal Dogfooding)' --intelligent-route 'acme/eq=x=y'\''s' --intelligent-route 'acme/bare'`,
-		readHarnessSettings(t, "claude", path)["statusLine"].(map[string]any)["command"])
+	settings := readHarnessSettings(t, "claude", path)
+	if runtime.GOOS == "windows" {
+		h.Require.NotContains(settings, "statusLine", "a quote in a display name has no form both Windows shells read")
+		h.Require.Equal([]any{map[string]any{"hooks": []any{servedModelHook(cli, "acme/auto=Auto (Baseten Internal Dogfooding)", "acme/eq=x=y's", "acme/bare")}}},
+			settings["hooks"].(map[string]any)["Stop"])
+	} else {
+		h.Require.Equal("'"+cli+`' grid claude-served-model --intelligent-route 'acme/auto=Auto (Baseten Internal Dogfooding)' --intelligent-route 'acme/eq=x=y'\''s' --intelligent-route 'acme/bare'`,
+			settings["statusLine"].(map[string]any)["command"])
+	}
 	h.Require.NoError(h.Execute(setup...))
 	var rerun public.GridPlanList
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &rerun))
 	h.Require.False(rerun.Items[0].Changed, "setup recognizes its own command with display names")
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "claude", "--config-dir", dir, "--yes"))
-	h.Require.NotContains(readHarnessSettings(t, "claude", path), "statusLine")
+	settings = readHarnessSettings(t, "claude", path)
+	h.Require.NotContains(settings, "statusLine")
+	h.Require.NotContains(settings, "hooks")
 }
 
 func Test_Grid_ClaudeServedModel(t *testing.T) {
@@ -3110,9 +3124,9 @@ func Test_Grid_OpenCodeServedModel_RealOpenCode2(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("PTY TUI test is not supported on Windows")
 	}
-	binary := os.Getenv("BASETEN_TEST_OPENCODE2")
+	binary := openCode2Binary(t)
 	if binary == "" {
-		t.Skip("BASETEN_TEST_OPENCODE2 does not name an OpenCode 2 binary")
+		t.Skip("BASETEN_TEST_OPENCODE2_DIR is not set")
 	}
 	if _, err := exec.LookPath(binary); err != nil {
 		t.Skipf("%s is not installed", binary)

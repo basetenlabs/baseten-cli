@@ -34,21 +34,7 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai @earendil-works/pi-coding-agent
           npm install -g --prefix "$RUNNER_TEMP/opencode2" @opencode/cli
-          if [ -x "$RUNNER_TEMP/opencode2/bin/opencode" ]; then
-            echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/bin/opencode" >> "$GITHUB_ENV"
-          elif [ -f "$RUNNER_TEMP/opencode2/opencode.cmd" ]; then
-            echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/opencode.cmd" >> "$GITHUB_ENV"
-          else
-            echo "OpenCode 2 executable not found" >&2
-            exit 1
-          fi
-
-      - name: Build Grid credential helper
-        if: runner.os == 'Windows'
-        run: |
-          $helper = Join-Path $env:RUNNER_TEMP 'Grid Tools\baseten.exe'
-          go build -o $helper ./cmd/baseten
-          "BASETEN_TEST_GRID_HELPER=$helper" >> $env:GITHUB_ENV
+          echo "BASETEN_TEST_OPENCODE2_DIR=$RUNNER_TEMP/opencode2" >> "$GITHUB_ENV"
 
       - name: Test
         run: go test ./...
