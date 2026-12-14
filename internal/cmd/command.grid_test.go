@@ -1285,7 +1285,6 @@ func (g *harnessGateway) sentRequestClasses() []string {
 	return slices.Clone(g.requestClasses)
 }
 
-
 func seedGridHelper(t *testing.T, url, profile string) {
 	t.Helper()
 	store := auth.NewStore(auth.StoreOptions{Dir: recordDir(t), InsecureStorage: true})
