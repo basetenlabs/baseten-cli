@@ -405,7 +405,9 @@ func Test_Grid_Setup_CodexDesktopWithoutCLI(t *testing.T) {
 	case "windows":
 		local := t.TempDir()
 		t.Setenv("LOCALAPPDATA", local)
-		binary = filepath.Join(local, "OpenAI", "Codex", "bin", "codex.exe")
+		binary = filepath.Join(local, "OpenAI", "Codex", "bin", "687af9035ca1144a", "codex.exe")
+		require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o700))
+		require.NoError(t, os.WriteFile(binary, nil, 0o700))
 	}
 	h, _ := gridAPI(t, "")
 	h.Context = internalcmd.WithExecer(h.Context, fakeHarnessExecer{binary: binary})

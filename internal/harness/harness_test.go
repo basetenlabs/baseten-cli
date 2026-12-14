@@ -373,7 +373,9 @@ func TestCodexDesktopDetection(t *testing.T) {
 	}
 	chatgpt := bundled("/Applications", "ChatGPT.app")
 	linuxChatGPT := "/usr/lib/chatgpt/resources/codex"
-	winCodex := filepath.Join(home, "AppData", "Local", "OpenAI", "Codex", "bin", "codex.exe")
+	winCodex := filepath.Join(home, "AppData", "Local", "OpenAI", "Codex", "bin", "687af9035ca1144a", "codex.exe")
+	require.NoError(t, os.MkdirAll(filepath.Dir(winCodex), 0o700))
+	require.NoError(t, os.WriteFile(winCodex, nil, 0o700))
 	one := func(binary string, goos string) desktopDetectionCase {
 		return desktopDetectionCase{name: binary, binaries: map[string]any{binary: true}, want: []Install{desktop(binary, "1.2.3")}, goos: []string{goos}}
 	}
