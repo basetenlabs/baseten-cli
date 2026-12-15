@@ -14,9 +14,9 @@ var commandOrgServiceAccount = Command{
 		{
 			Name:    "create",
 			Summary: "Create a service account (PRE-RELEASE)",
-			Description: "Create a service account. Omit --team for an organization account. " +
-				"--type takes the same access types as 'baseten org api-key create', plus " +
-				"workspace-invoke-model-apis. --model-id, --model-api-slug and, with workspace-invoke, " +
+			Description: "Create a service account. Pass --team for a team account, including --type grid. " +
+				"Omit --team only for --type workspace-manage-api-keys. " +
+				"--model-id, --model-api-slug and, with workspace-invoke, " +
 				"--environment restrict the access; omit them for no restriction. With " +
 				"workspace-manage-all, --environment instead adds a restricted environment the " +
 				"account may also manage.",
@@ -30,16 +30,20 @@ var commandOrgServiceAccount = Command{
 						Command:     "baseten org service-account create --name ci-deployer --team <team> --type workspace-manage-all",
 					},
 					{
+						Description: "Create a service account that can call the team's Grid routes.",
+						Command:     "baseten org service-account create --name ci-grid --team <team> --type grid",
+					},
+					{
 						Description: "Create an account that may only call one model's production environment.",
 						CommandLines: []string{
 							"baseten org service-account create --name invoker --type workspace-invoke",
-							"--model-id <model-id> --environment production",
+							"--team <team> --model-id <model-id> --environment production",
 						},
 					},
 				},
 				JQExample: CommandExample{
 					Description: "Print just the new account's ID.",
-					Command:     "baseten org service-account create --name ci --type workspace-manage-all --jq '.id'",
+					Command:     "baseten org service-account create --name ci --team <team> --type grid --jq '.id'",
 				},
 			},
 		},
@@ -189,7 +193,7 @@ type OrgServiceAccountCreateFlags struct {
 	OrgServiceAccountPermissionFlags
 
 	Name        string `flag:"name" desc:"Name, unique in the organization." required:"true"`
-	Type        string `flag:"type" desc:"What the account may do." required:"true" enum:"workspace-export-metrics,workspace-invoke,workspace-invoke-model-apis,workspace-manage-all,workspace-manage-api-keys"`
+	Type        string `flag:"type" desc:"What the account may do." required:"true" enum:"workspace-export-metrics,workspace-invoke,workspace-invoke-model-apis,workspace-manage-all,workspace-manage-api-keys,grid"`
 	Team        string `flag:"team" desc:"Team name or ID that owns the account. Omit for an organization account. Can't be changed. Run 'baseten org team list' to see teams."`
 	Description string `flag:"description" desc:"Optional description."`
 }
@@ -213,7 +217,7 @@ type OrgServiceAccountUpdateFlags struct {
 
 	NewName     string               `flag:"new-name" desc:"New name, unique in the organization."`
 	Description OptionalFlag[string] `flag:"description" desc:"New description. Pass an empty string to clear it."`
-	Type        string               `flag:"type" desc:"New access type. Required with --model-id, --environment or --model-api-slug." enum:"workspace-export-metrics,workspace-invoke,workspace-invoke-model-apis,workspace-manage-all,workspace-manage-api-keys"`
+	Type        string               `flag:"type" desc:"New access type. Required with --model-id, --environment or --model-api-slug." enum:"workspace-export-metrics,workspace-invoke,workspace-invoke-model-apis,workspace-manage-all,workspace-manage-api-keys,grid"`
 	Disabled    OptionalFlag[bool]   `flag:"disabled" desc:"Disable (true) the account so no token can be exchanged for it, or enable it again (false). Access tokens already issued keep working until they expire."`
 }
 
