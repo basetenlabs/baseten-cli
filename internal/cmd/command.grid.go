@@ -418,7 +418,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		}
 		ctx.LogLine("Not logged in; signing in with your browser. To use an API key instead, run `baseten auth login --with-api-key` first.")
 		// Reported on stderr: stdout is for setup's own result.
-		profileName, user, err := loginWebProfile(ctx, store, remote, &cmd.AuthLoginFlags{}, longLivedOAuthClientID, true)
+		profileName, user, err := loginLongLived(ctx, store, remote, &cmd.AuthLoginFlags{})
 		if err != nil {
 			return err
 		}
@@ -429,12 +429,12 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		}
 	} else if session.ProfileName() != "" && !session.IsEphemeral() && !session.UsesAPIKey() && !f.DryRun && ctx.IsInteractive() {
 		// If every stored OAuth credential on the profile has expired, sign in
-		// again into the profile's long-lived Grid slot.
-		transport, _, err := ctx.GridAuthTransport()
+		// again with the long-lived login.
+		signedIn, err := gridSignedIn(ctx)
 		if err != nil {
 			return err
 		}
-		if _, err := transport.AccessToken(ctx); err != nil {
+		if !signedIn {
 			store, err := NewAuthStore(false)
 			if err != nil {
 				return err
@@ -446,7 +446,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 			ctx.LogLine("Session expired; signing in with your browser.")
 			loginFlags := &cmd.AuthLoginFlags{NoSwitch: true}
 			loginFlags.Profile = session.ProfileName()
-			profileName, user, err := loginWebProfile(ctx, store, remote, loginFlags, longLivedOAuthClientID, true)
+			profileName, user, err := loginLongLived(ctx, store, remote, loginFlags)
 			if err != nil {
 				return err
 			}

@@ -10,12 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/basetenlabs/baseten-cli/internal/auth"
 	"github.com/basetenlabs/baseten-go/client"
 	"github.com/stretchr/testify/require"
-	"github.com/zalando/go-keyring"
 	"golang.org/x/oauth2"
 )
 
@@ -30,7 +28,6 @@ func newOAuthConfig(tokenURL string) *oauth2.Config {
 // env credential vars so ResolveSession reads the returned store.
 func storeWithConfigDir(t *testing.T) *auth.Store {
 	t.Helper()
-	keyring.MockInit()
 	dir := t.TempDir()
 	t.Setenv("BASETEN_CONFIG_DIR", dir)
 	t.Setenv("BASETEN_API_KEY", "")
@@ -258,88 +255,6 @@ func TestTransport_OAuthRefreshFailureSurfacesError(t *testing.T) {
 	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
 	_, err = tr.Do(mustRequest(t, "http://127.0.0.1:1"))
 	require.ErrorContains(t, err, "run `baseten-internal grid login` to re-authenticate")
-}
-
-func TestTransport_PreferGridOAuthOrderAndIsolation(t *testing.T) {
-	t.Run("prefers Grid slot and leaves primary untouched on rotation", func(t *testing.T) {
-		s := storeWithConfigDir(t)
-		require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "primary-access", RefreshToken: "primary-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli"}, true, nil))
-		require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "", RefreshToken: "grid-refresh", ClientID: "baseten-cli-long-lived"}, false, nil))
-
-		var gotClientID string
-		tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			require.NoError(t, r.ParseForm())
-			gotClientID = r.Form.Get("client_id")
-			if user, _, ok := r.BasicAuth(); ok && gotClientID == "" {
-				gotClientID = user
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "grid-new-access",
-				"refresh_token": "grid-new-refresh",
-				"token_type":    "Bearer",
-				"expires_in":    3600,
-			})
-		}))
-		defer tokenSrv.Close()
-
-		gridTr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig(tokenSrv.URL), PreferGridOAuth: true}
-		tok, err := gridTr.AccessToken(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, "grid-new-access", tok.Token)
-		require.Equal(t, "baseten-cli-long-lived", gotClientID)
-
-		// Non-Grid transport still uses the untouched primary credential.
-		defaultTr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig(tokenSrv.URL)}
-		tok, err = defaultTr.AccessToken(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, "primary-access", tok.Token)
-	})
-
-	t.Run("falls back to primary slot when Grid slot is missing or expired", func(t *testing.T) {
-		s := storeWithConfigDir(t)
-		require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "primary-access", RefreshToken: "primary-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli"}, true, nil))
-
-		// Missing Grid slot -> falls back silently to primary.
-		gridTr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig("http://unused/token"), PreferGridOAuth: true}
-		tok, err := gridTr.AccessToken(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, "primary-access", tok.Token)
-
-		// Expired Grid slot whose refresh fails -> falls back to valid primary.
-		require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "", RefreshToken: "expired-grid", ClientID: "baseten-cli-long-lived"}, false, nil))
-		failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
-		}))
-		defer failSrv.Close()
-
-		gridTr = &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig(failSrv.URL), PreferGridOAuth: true}
-		tok, err = gridTr.AccessToken(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, "primary-access", tok.Token)
-
-		// When both slots are expired, Grid transport points to `baseten grid setup`.
-		require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "", RefreshToken: "expired-primary", ClientID: "baseten-cli"}, true, nil))
-		_, err = gridTr.AccessToken(t.Context())
-		require.ErrorContains(t, err, "run `baseten grid setup` to re-authenticate")
-	})
-
-	t.Run("non-Grid transport refuses Grid-only profile", func(t *testing.T) {
-		s := storeWithConfigDir(t)
-		require.NoError(t, s.SetGridOAuthProfile(t.Context(), profileA, remoteURL,
-			auth.OAuthCredential{AccessToken: "grid-access", RefreshToken: "grid-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli-long-lived"}, true, nil))
-
-		defaultTr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig("http://unused/token")}
-		_, err := defaultTr.AccessToken(t.Context())
-		require.ErrorContains(t, err, "this command requires a full login")
-		require.ErrorContains(t, err, "baseten auth login")
-	})
 }
 
 func TestTransport_CustomBaseUsed(t *testing.T) {

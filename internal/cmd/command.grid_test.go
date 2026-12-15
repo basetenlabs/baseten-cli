@@ -499,7 +499,7 @@ func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.True(ok)
 	h.Require.Contains(name, "user@example.com")
-	gridCred, err := configDirStore(t).GetGridOAuthCredential(t.Context(), name)
+	gridCred, err := configDirStore(t).GetLongLivedCredential(t.Context(), auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: name})
 	h.Require.NoError(err)
 	h.Require.NotNil(gridCred)
 	h.Require.Equal("baseten-cli-long-lived", gridCred.ClientID)
@@ -536,7 +536,7 @@ func Test_Grid_Setup_UsesPrimaryCredentialAndReauthenticatesWhenExpired(t *testi
 	// Valid primary credential is used without prompting for browser login.
 	h.Require.NoError(h.Execute(args...))
 	h.Require.Empty(h.OpenedURLs)
-	gridCred, err := store.GetGridOAuthCredential(t.Context(), "alice")
+	gridCred, err := store.GetLongLivedCredential(t.Context(), auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: "alice"})
 	h.Require.NoError(err)
 	h.Require.Nil(gridCred)
 
@@ -566,11 +566,51 @@ func Test_Grid_Setup_UsesPrimaryCredentialAndReauthenticatesWhenExpired(t *testi
 
 	h.Require.NoError(h.Execute(args...))
 	h.Require.Equal([]string{"https://auth.example.com/device"}, h.OpenedURLs)
-	gridCred, err = store.GetGridOAuthCredential(t.Context(), "alice")
+	gridCred, err = store.GetLongLivedCredential(t.Context(), auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: "alice"})
 	h.Require.NoError(err)
 	h.Require.NotNil(gridCred)
 	h.Require.Equal("baseten-cli-long-lived", gridCred.ClientID)
 	h.Require.Equal("grid-access-xyz", gridCred.AccessToken)
+}
+
+func Test_Grid_LongLivedLoginServesGridCommandsOnly(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	h, api := fakeGridAPI(t)
+	store := configDirStore(t)
+	scope := auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: "grid-only"}
+	h.Require.NoError(store.AddLongLivedProfile(t.Context(), "grid-only", api.URL, false))
+	h.Require.NoError(store.SetLongLivedCredential(t.Context(), scope, auth.OAuthCredential{
+		AccessToken:  "long-access",
+		RefreshToken: "long-refresh",
+		Expiry:       time.Now().Add(time.Hour),
+		ClientID:     "baseten-cli-long-lived",
+	}, nil))
+	authorization := map[string]string{}
+	record := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			authorization[r.URL.Path] = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	api.SetRouteFunc("GET", "/v1/grid/routes", record(`{"items":[],"pagination":{"has_more":false}}`))
+	api.SetRouteFunc("POST", "/v1/users/auth/logout", record(`{}`))
+
+	h.Require.NoError(h.Execute("grid", "route", "list", "--profile", "grid-only", "--output", "json"))
+	h.Require.Equal("Bearer long-access", authorization["/v1/grid/routes"])
+
+	// A command outside the long-lived login's reach needs the profile's own.
+	err := h.Execute("grid", "route-classifier", "list", "--profile", "grid-only")
+	h.Require.ErrorContains(err, "this command requires a full login")
+
+	h.Require.NoError(h.Execute("auth", "logout", "--profile", "grid-only"))
+	h.Require.Equal("Bearer long-access", authorization["/v1/users/auth/logout"])
+	cred, err := store.GetLongLivedCredential(t.Context(), scope)
+	h.Require.NoError(err)
+	h.Require.Nil(cred)
+	_, ok := store.GetProfile("grid-only")
+	h.Require.False(ok)
 }
 
 func Test_Grid_Setup_RequiresHarnessWhenNotInteractive(t *testing.T) {

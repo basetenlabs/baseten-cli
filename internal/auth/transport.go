@@ -294,10 +294,6 @@ type Transport struct {
 	// OAuthConfig is the OAuth2 configuration used for token refresh.
 	OAuthConfig *oauth2.Config
 
-	// PreferGridOAuth prefers the profile's long-lived Grid OAuth credential
-	// before falling back to the profile's primary credential.
-	PreferGridOAuth bool
-
 	// WorkloadIdentity exchanges and caches access tokens for a workload
 	// identity session. Required when the session uses workload identity.
 	WorkloadIdentity client.Credentials
@@ -363,17 +359,6 @@ func refusedByBaseten(resp *http.Response) bool {
 // accepts either kind under the Bearer scheme, which is also the only shape the
 // truss CLI's forwarded credential accepts.
 func (t *Transport) Credential(ctx context.Context) (string, error) {
-	if t.Session.ephemeralAPIKey != "" {
-		return t.Session.APIKey(ctx)
-	}
-	if t.PreferGridOAuth && t.Session.UsesAPIKey() {
-		if token, ok, err := t.gridAccessToken(ctx); err != nil {
-			return "", err
-		} else if ok {
-			return token.Token, nil
-		}
-		return t.Session.APIKey(ctx)
-	}
 	if t.Session.UsesAPIKey() {
 		return t.Session.APIKey(ctx)
 	}
@@ -382,33 +367,6 @@ func (t *Transport) Credential(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return token.Token, nil
-}
-
-// gridAccessToken tries to obtain a token from the profile's Grid OAuth slot.
-// It returns (token, true, nil) on success, (zero, false, nil) when no Grid
-// slot is stored or its refresh failed, and a non-nil error only for context
-// cancellation or storage errors.
-func (t *Transport) gridAccessToken(ctx context.Context) (client.AccessToken, bool, error) {
-	if t.Session.profileName == "" || t.OAuthConfig == nil {
-		return client.AccessToken{}, false, nil
-	}
-	profileName := t.Session.profileName
-	profile, ok := t.Session.store.GetProfile(profileName)
-	if !ok {
-		return client.AccessToken{}, false, nil
-	}
-	gridCred, err := t.Session.store.GetGridOAuthCredential(ctx, profileName)
-	if err != nil {
-		return client.AccessToken{}, false, err
-	}
-	if gridCred == nil {
-		return client.AccessToken{}, false, nil
-	}
-	token, err := t.refreshOAuthCredential(ctx, profileName, profile, gridCred, true)
-	if err != nil {
-		return client.AccessToken{}, false, nil
-	}
-	return token, true, nil
 }
 
 // AccessToken returns a current access token for a workload identity or OAuth
@@ -467,93 +425,60 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		if t.OAuthConfig == nil {
 			return client.AccessToken{}, fmt.Errorf("OAuth credential requires OAuthConfig to be set on Transport")
 		}
-		if t.PreferGridOAuth {
-			gridCred, err := t.Session.store.GetGridOAuthCredential(ctx, profileName)
-			if err != nil {
-				return client.AccessToken{}, err
-			}
-			var gridRefreshErr error
-			if gridCred != nil {
-				token, err := t.refreshOAuthCredential(ctx, profileName, profile, gridCred, true)
-				if err == nil {
-					return token, nil
-				}
-				gridRefreshErr = err
-			}
-			cred, primaryErr := t.Session.store.GetOAuthCredential(ctx, profileName)
-			if primaryErr == nil {
-				return t.refreshOAuthCredential(ctx, profileName, profile, cred, false)
-			}
-			if gridRefreshErr != nil {
-				return client.AccessToken{}, gridRefreshErr
-			}
-			return client.AccessToken{}, primaryErr
-		}
 		cred, err := t.Session.store.GetOAuthCredential(ctx, profileName)
-		if err != nil {
-			if gridCred, gridErr := t.Session.store.GetGridOAuthCredential(ctx, profileName); gridErr == nil && gridCred != nil {
-				loginCommand, overridden := errorLoginCommand("baseten auth login")
-				if overridden {
-					return client.AccessToken{}, fmt.Errorf("this command requires a full login; run `%s`", loginCommand)
-				}
-				return client.AccessToken{}, fmt.Errorf("this command requires a full login; run `%s` or set BASETEN_API_KEY", loginCommand)
+		if errors.Is(err, errNoOAuthCredential) {
+			loginCommand, overridden := errorLoginCommand("baseten auth login")
+			if overridden {
+				return client.AccessToken{}, fmt.Errorf("this command requires a full login; run `%s`", loginCommand)
 			}
+			return client.AccessToken{}, fmt.Errorf("this command requires a full login; run `%s` or set BASETEN_API_KEY", loginCommand)
+		}
+		if err != nil {
 			return client.AccessToken{}, err
 		}
-		return t.refreshOAuthCredential(ctx, profileName, profile, cred, false)
+		updated, err := refreshOAuthCredential(ctx, t.OAuthConfig, t.base(), *cred)
+		if err != nil {
+			loginCommand, _ := errorLoginCommand("baseten auth login")
+			return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `%s` to re-authenticate)", err, loginCommand)
+		}
+		if updated.AccessToken != cred.AccessToken {
+			if err := t.Session.store.SetOAuthProfile(ctx, profileName, profile.RemoteURL, updated, false, nil); err != nil {
+				return client.AccessToken{}, fmt.Errorf("storing refreshed credential: %w", err)
+			}
+		}
+		return client.AccessToken{Token: updated.AccessToken, ExpiresAt: updated.Expiry}, nil
 
 	default:
 		return client.AccessToken{}, fmt.Errorf("unknown auth type %q", profile.AuthType)
 	}
 }
 
-func (t *Transport) refreshOAuthCredential(ctx context.Context, profileName string, profile Profile, cred *OAuthCredential, isGrid bool) (client.AccessToken, error) {
-	token := &oauth2.Token{
-		AccessToken:  cred.AccessToken,
-		RefreshToken: cred.RefreshToken,
-		Expiry:       cred.Expiry,
-		TokenType:    "Bearer",
-	}
+// refreshOAuthCredential returns cred with a current access token, refreshing
+// it at cfg's token endpoint when it has expired. The refresh is sent as the
+// client the credential was issued to, which is the only one that can renew it.
+func refreshOAuthCredential(ctx context.Context, cfg *oauth2.Config, base http.RoundTripper, cred OAuthCredential) (OAuthCredential, error) {
 	// A credential stored before the client ID was recorded was issued to the default client.
 	clientID := cred.ClientID
 	if clientID == "" {
 		clientID = defaultOAuthClientID
 	}
-	cfg := &oauth2.Config{
-		ClientID:     clientID,
-		ClientSecret: t.OAuthConfig.ClientSecret,
-		Endpoint:     t.OAuthConfig.Endpoint,
-		RedirectURL:  t.OAuthConfig.RedirectURL,
-		Scopes:       t.OAuthConfig.Scopes,
-	}
-	src := cfg.TokenSource(OAuthContext(ctx, t.base()), token)
-	newToken, err := src.Token()
+	issuer := *cfg
+	issuer.ClientID = clientID
+	token, err := issuer.TokenSource(OAuthContext(ctx, base), &oauth2.Token{
+		AccessToken:  cred.AccessToken,
+		RefreshToken: cred.RefreshToken,
+		Expiry:       cred.Expiry,
+		TokenType:    "Bearer",
+	}).Token()
 	if err != nil {
-		fallback := "baseten auth login"
-		if t.PreferGridOAuth || isGrid {
-			fallback = "baseten grid setup"
-		}
-		loginCommand, _ := errorLoginCommand(fallback)
-		return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `%s` to re-authenticate)", err, loginCommand)
+		return OAuthCredential{}, err
 	}
-	if newToken.AccessToken != cred.AccessToken {
-		updated := OAuthCredential{
-			AccessToken:  newToken.AccessToken,
-			RefreshToken: newToken.RefreshToken,
-			Expiry:       newToken.Expiry,
-			ClientID:     clientID,
-		}
-		var saveErr error
-		if isGrid {
-			saveErr = t.Session.store.SetGridOAuthProfile(ctx, profileName, profile.RemoteURL, updated, false, nil)
-		} else {
-			saveErr = t.Session.store.SetOAuthProfile(ctx, profileName, profile.RemoteURL, updated, false, nil)
-		}
-		if saveErr != nil {
-			return client.AccessToken{}, fmt.Errorf("storing refreshed credential: %w", saveErr)
-		}
-	}
-	return client.AccessToken{Token: newToken.AccessToken, ExpiresAt: newToken.Expiry}, nil
+	return OAuthCredential{
+		AccessToken:  token.AccessToken,
+		RefreshToken: token.RefreshToken,
+		Expiry:       token.Expiry,
+		ClientID:     clientID,
+	}, nil
 }
 
 // IsTokenExchangeRefused reports whether err carries the token exchange's
