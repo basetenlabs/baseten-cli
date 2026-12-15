@@ -32,6 +32,66 @@ func TestCodexCatalogCarriesRouteMetadata(t *testing.T) {
 	require.Equal(t, []any{"text"}, model["input_modalities"])
 }
 
+func TestCodexCatalogAutoCompactTokenLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int
+	}{
+		{"positive", 64000},
+		{"unset", 0},
+		{"negative", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := settingsPath(t, codexHarness{})
+			r := testRoute("acme/primary", "Primary")
+			r.AutoCompactTokenLimit = tc.limit
+			setup(t, codexHarness{}, path, []Route{r}, Selection{})
+			model := load(t, catalogPath(path))["models"].([]any)[0].(map[string]any)
+			require.Equal(t, json.Number("128000"), model["context_window"])
+			if tc.limit > 0 {
+				require.Equal(t, json.Number("64000"), model["auto_compact_token_limit"])
+			} else {
+				require.NotContains(t, model, "auto_compact_token_limit")
+			}
+			require.NotContains(t, load(t, path), "model_auto_compact_token_limit")
+		})
+	}
+}
+
+func TestCodexCatalogRefreshesAutoCompactTokenLimit(t *testing.T) {
+	path := settingsPath(t, codexHarness{})
+	r := testRoute("acme/primary", "Primary")
+	for _, limit := range []int{64000, 32000, 0} {
+		r.AutoCompactTokenLimit = limit
+		setup(t, codexHarness{}, path, []Route{r}, Selection{})
+		model := load(t, catalogPath(path))["models"].([]any)[0].(map[string]any)
+		require.Equal(t, json.Number("128000"), model["context_window"])
+		if limit == 0 {
+			require.NotContains(t, model, "auto_compact_token_limit")
+		} else {
+			actual, err := model["auto_compact_token_limit"].(json.Number).Int64()
+			require.NoError(t, err)
+			require.Equal(t, int64(limit), actual)
+		}
+	}
+}
+
+func TestAutoCompactTokenLimitLeavesOtherHarnessesUnchanged(t *testing.T) {
+	for _, h := range []Harness{claudeHarness{}, openCodeHarness{}, piHarness{}} {
+		t.Run(h.Name(), func(t *testing.T) {
+			path := settingsPath(t, h)
+			r := testRoute("acme/primary", "Primary")
+			opts := PrepareOptions{Endpoint: testEndpoint}
+			before, err := h.Prepare(path, []Route{r}, opts)
+			require.NoError(t, err)
+			r.AutoCompactTokenLimit = 64000
+			after, err := h.Prepare(path, []Route{r}, opts)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
 func TestClaudeWideContextRoutesMintWindowAliases(t *testing.T) {
 	huge := testRoute("acme/huge", "Huge")
 	huge.ContextWindow = 1000000

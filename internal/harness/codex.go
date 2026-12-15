@@ -338,7 +338,7 @@ func (codexHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([
 		}
 		low, _ := reasoningBounds(efforts)
 		// Codex requires every field.
-		models = append(models, map[string]any{
+		model := map[string]any{
 			"slug":                         string(r.Name),
 			"display_name":                 r.DisplayName,
 			"description":                  "Baseten route",
@@ -359,7 +359,11 @@ func (codexHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([
 			"supports_parallel_tool_calls": r.ParallelTools,
 			"supports_search_tool":         true,
 			"experimental_supported_tools": []any{},
-		})
+		}
+		if r.AutoCompactTokenLimit > 0 {
+			model["auto_compact_token_limit"] = r.AutoCompactTokenLimit
+		}
+		models = append(models, model)
 	}
 	catalog, err := prepareSettings(catalogPath(path), nil, func(map[string]any) ([]setting, error) {
 		return []setting{desired([]string{"models"}, models)}, nil
