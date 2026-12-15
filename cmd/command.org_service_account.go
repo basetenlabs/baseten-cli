@@ -14,8 +14,8 @@ var commandOrgServiceAccount = Command{
 		{
 			Name:    "create",
 			Summary: "Create a service account (PRE-RELEASE)",
-			Description: "Create a service account. Pass --team for a team account, including --type grid. " +
-				"Omit --team only for --type workspace-manage-api-keys. " +
+			Description: "Create a service account. Pass --team for all permission types " +
+				"except workspace-manage-api-keys. " +
 				"--model-id, --model-api-slug and, with workspace-invoke, " +
 				"--environment restrict the access; omit them for no restriction. With " +
 				"workspace-manage-all, --environment instead adds a restricted environment the " +
