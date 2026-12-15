@@ -104,7 +104,7 @@ type Harness interface {
 	SupportsSubagent() bool
 	// SupportsHelper reports whether the harness can run a [Helper] for its
 	// credential instead of storing a key.
-	SupportsHelper() bool
+	SupportsHelper(d Detection) bool
 	// Credential returns the routes API key setup wrote to the settings file at
 	// path, or "" if there is none.
 	Credential(path string) (string, error)

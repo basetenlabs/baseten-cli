@@ -640,7 +640,7 @@ func claudeTeardownPaths(data map[string]any) [][]string {
 
 func (claudeHarness) SupportsSubagent() bool { return true }
 
-func (claudeHarness) SupportsHelper() bool { return true }
+func (claudeHarness) SupportsHelper(Detection) bool { return true }
 
 func (claudeHarness) Credential(path string) (string, error) {
 	_, data, err := readConfig(path)

@@ -63,7 +63,7 @@ func (piHarness) Routes(routes []Route) []Route { return routes }
 
 func (piHarness) SupportsSubagent() bool { return false }
 
-func (piHarness) SupportsHelper() bool { return true }
+func (piHarness) SupportsHelper(Detection) bool { return true }
 
 func (piHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*Plan, error) {
 	s, endpoint, helper := opts.Selection, opts.Endpoint, opts.Helper
