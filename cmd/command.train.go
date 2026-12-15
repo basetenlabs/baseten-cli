@@ -99,8 +99,9 @@ var commandTrainWorkstation = Command{
 			Summary: "Create an SSH workstation",
 			Description: "Create an SSH workstation: a training job that holds GPUs for an " +
 				"interactive session instead of running a training script.\n\n" +
-				"Pass --node-count for a multi-node workstation, where each node has eight GPUs " +
-				"and SLURM is set up across them. Connect once the job is running.",
+				"Pass --node-count for a multi-node workstation, where SLURM is set up across the " +
+				"nodes and each node gets all its GPUs unless --gpu-count says otherwise. Connect once " +
+				"the job is running.",
 			Flags: TrainWorkstationCreateFlags{},
 			Output: &CommandOutput[TrussDelegatedResult]{
 				JSONOutputUnimportant: true,
@@ -653,6 +654,7 @@ type TrainPushFlags struct {
 	Entrypoint  string `flag:"entrypoint" desc:"Command the job runs. Overrides the config."`
 	Priority    int    `flag:"priority" desc:"Queue priority. Higher values are dequeued first."`
 	Spot        bool   `flag:"spot" desc:"Run on interruptible spot capacity, overriding the config. Checkpointing your own progress is up to you."`
+	RuntimeOIDC bool   `flag:"runtime-oidc" desc:"Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container, overriding the config."`
 
 	Interactive        string        `flag:"interactive" desc:"Start an interactive session on this trigger." enum:"on-startup,on-failure,on-demand"`
 	InteractiveTimeout time.Duration `flag:"interactive-timeout" desc:"How long an interactive session stays up, as a duration (e.g. '90m', '2h'). Rounded down to whole minutes; must be at least 1m."`
@@ -664,8 +666,8 @@ type TrainWorkstationCreateFlags struct {
 	TrussAuthFlags
 
 	Accelerator string `flag:"accelerator" desc:"GPU accelerator type." default:"H100"`
-	GPUCount    int    `flag:"gpu-count" desc:"Number of GPUs on a single node, 1 to 8. Mutually exclusive with --node-count."`
-	NodeCount   int    `flag:"node-count" desc:"Number of eight-GPU nodes. Mutually exclusive with --gpu-count."`
+	GPUCount    int    `flag:"gpu-count" desc:"Number of GPUs per node, 1 to 8. Defaults to 1, or to a full node with --node-count."`
+	NodeCount   int    `flag:"node-count" desc:"Number of nodes, for a multi-node workstation."`
 	Image       string `flag:"image" desc:"Docker base image the workstation runs."`
 	Spot        bool   `flag:"spot" desc:"Run on interruptible spot capacity."`
 

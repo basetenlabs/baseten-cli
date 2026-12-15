@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -55,6 +56,35 @@ const claudeDesktopConfigID = "b45e7e00-c0de-4000-8000-000000000001"
 // by a bare name on PATH.
 const linuxDesktopClaude = "/usr/bin/claude-desktop"
 
+func windowsLocalAppData() string {
+	if dir := os.Getenv("LOCALAPPDATA"); dir != "" {
+		return dir
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, "AppData", "Local")
+	}
+	return ""
+}
+
+// NB(nikhil): Claude Desktop ships as two Windows packages: the Microsoft Store one (`AnthropicPBC.Claude`)
+// and the direct download from claude.com (`Claude`). Each has its own launcher alias in `WindowsApps`.
+var claudeDesktopWindowsPackages = []struct{ alias, name string }{
+	{"claude-desktop-msstore.exe", "AnthropicPBC.Claude"},
+	{"Claude.exe", "Claude"},
+}
+
+func claudeDesktopWindowsAliases() []string {
+	local := windowsLocalAppData()
+	if local == "" {
+		return nil
+	}
+	var aliases []string
+	for _, pkg := range claudeDesktopWindowsPackages {
+		aliases = append(aliases, filepath.Join(local, "Microsoft", "WindowsApps", pkg.alias))
+	}
+	return aliases
+}
+
 func claudeDesktopBinaries() []string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -65,8 +95,56 @@ func claudeDesktopBinaries() []string {
 		return binaries
 	case "linux":
 		return []string{linuxDesktopClaude}
+	case "windows":
+		if local := windowsLocalAppData(); local != "" {
+			return append(claudeDesktopWindowsAliases(), filepath.Join(local, "AnthropicClaude", "claude.exe"))
+		}
+		return nil
 	}
 	return nil
+}
+
+// claudeDesktopWindowsVersion reads Claude Desktop's version in 3 ways:
+//
+//  1. Get-AppxPackage for the MSIX alias
+//  2. Sibling app-<ver> folders for Squirrel installs,
+//  3. PE FileVersion metadata.
+func claudeDesktopWindowsVersion(ctx context.Context, execer Execer, binary string) string {
+	for i, alias := range claudeDesktopWindowsAliases() {
+		if SamePath(binary, alias) {
+			return commandVersion(ctx, execer, "powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name "+claudeDesktopWindowsPackages[i].name+" | Select-Object -First 1 -ExpandProperty Version)")
+		}
+	}
+	if version := squirrelVersion(filepath.Dir(binary)); version != "" {
+		return version
+	}
+	escaped := strings.ReplaceAll(binary, "'", "''")
+	return commandVersion(ctx, execer, "powershell", "-NoProfile", "-Command", fmt.Sprintf("(Get-Item -LiteralPath '%s').VersionInfo.FileVersion", escaped))
+}
+
+func squirrelVersion(dir string) string {
+	entries, _ := os.ReadDir(dir)
+	var latest string
+	var highest []uint64
+	for _, entry := range entries {
+		version, ok := strings.CutPrefix(entry.Name(), "app-")
+		if !ok || !entry.IsDir() {
+			continue
+		}
+		var parts []uint64
+		for part := range strings.SplitSeq(version, ".") {
+			n, err := strconv.ParseUint(part, 10, 32)
+			if err != nil {
+				parts = nil
+				break
+			}
+			parts = append(parts, n)
+		}
+		if slices.Compare(parts, highest) > 0 {
+			highest, latest = parts, version
+		}
+	}
+	return latest
 }
 
 func claudeDesktopVersion(ctx context.Context, execer Execer, binary string) string {
@@ -114,6 +192,8 @@ func ClaudeDesktopLocations() string {
 		return "Claude.app"
 	case "linux":
 		return linuxDesktopClaude
+	case "windows":
+		return "Claude Desktop"
 	}
 	return ""
 }
@@ -130,18 +210,29 @@ func HasClaudeDesktop(installs []Install) bool {
 func claudeDesktopConfig(settingsPath string) string {
 	dir := filepath.Dir(settingsPath)
 	library := filepath.Join(dir, "Claude-3p", "configLibrary")
-	if def, err := configDir("", "CLAUDE_CONFIG_DIR", ".claude"); err == nil {
-		if abs, err := filepath.Abs(def); err == nil && abs == dir {
-			rel := []string{".config", "Claude-3p", "configLibrary"}
-			if runtime.GOOS == "darwin" {
-				rel = []string{"Library", "Application Support", "Claude-3p", "configLibrary"}
-			}
-			if native, err := configDir("", "", rel...); err == nil {
-				library = native
-			}
+	def, err := configDir("", "CLAUDE_CONFIG_DIR", ".claude")
+	if err == nil {
+		if abs, err := filepath.Abs(def); err == nil && SamePath(abs, dir) {
+			library = cmp.Or(claudeDesktopNativeLibrary(), library)
 		}
 	}
 	return filepath.Join(library, claudeDesktopConfigID+".json")
+}
+
+func claudeDesktopNativeLibrary() string {
+	switch runtime.GOOS {
+	case "windows":
+		if local := windowsLocalAppData(); local != "" {
+			return filepath.Join(local, "Claude-3p", "configLibrary")
+		}
+		return ""
+	case "darwin":
+		library, _ := configDir("", "", "Library", "Application Support", "Claude-3p", "configLibrary")
+		return library
+	default:
+		library, _ := configDir("", "", ".config", "Claude-3p", "configLibrary")
+		return library
+	}
 }
 
 func claudeDesktopOwned(data map[string]any) bool {
@@ -163,7 +254,7 @@ func claudeDesktopDeniedID(name string) bool {
 }
 
 func claudeDesktopModel(r Route, sonnetTier bool) map[string]any {
-	model := map[string]any{"name": r.ClaudeDesktopAlias, "labelOverride": cmp.Or(r.DisplayName, r.Name)}
+	model := map[string]any{"name": r.ClaudeDesktopAlias, "labelOverride": cmp.Or(r.DisplayName, string(r.Name))}
 	if r.Provider == ProviderAnthropic && r.UpstreamModel != "" {
 		model["behavesAs"] = r.UpstreamModel
 	}
@@ -354,7 +445,7 @@ func claudeDesktopInspect(path string) (Status, error) {
 		name, _ := row["name"].(string)
 		labels[name], _ = row["labelOverride"].(string)
 		if i == 0 {
-			r.DefaultRoute = name
+			r.DefaultRoute = RouteName(name)
 		}
 	}
 	r.addRoutes(labels)

@@ -12,7 +12,7 @@ var commandSandboxPreview = Command{
 	Description: sandboxPreRelease +
 		"Previews expose a port of a sandbox on an HTTPS URL. A public preview is reachable by " +
 		"anyone with the URL. A private preview, the default, needs a token from 'sandbox preview " +
-		"token create'.",
+		"token create', which says how to send it.",
 	Children: []Command{
 		{
 			Name:    "list",
@@ -61,8 +61,8 @@ var commandSandboxPreview = Command{
 			Summary: "Create a sandbox preview (PRE-RELEASE)",
 			Description: sandboxPreRelease +
 				"Exposes a port of a sandbox on an HTTPS URL. The preview is private unless --public " +
-				"is passed. Port 80 and the sandbox's reserved system ports are rejected, and port " +
-				"443 must stay private.",
+				"is passed. Port 80 and the sandbox's reserved system ports are rejected, and ports " +
+				"443 and 8080 must stay private.",
 			Flags: SandboxPreviewCreateFlags{},
 			Output: &CommandOutput[managementapi.SandboxPreview]{
 				TextDescription: "One field per line describing the preview. Empty fields are left out.",
@@ -154,7 +154,9 @@ var commandSandboxPreview = Command{
 					Name:    "create",
 					Summary: "Create a token for a private sandbox preview (PRE-RELEASE)",
 					Description: sandboxPreRelease +
-						"Creates a token granting access to a private preview until --expires-at.",
+						"Creates a token granting access to a private preview until --expires-at. Append " +
+						"it to the preview URL as ?preview_token=<token>; the first request sets a cookie " +
+						"so a browser can keep navigating without it.",
 					Flags: SandboxPreviewTokenCreateFlags{},
 					Output: &CommandOutput[managementapi.SandboxPreviewToken]{
 						TextDescription: "One field per line describing the token, then the preview URL with the " +
@@ -279,7 +281,7 @@ type SandboxPreviewCreateFlags struct {
 
 	Port        int    `flag:"port" desc:"Sandbox port to expose." required:"true"`
 	PreviewName string `flag:"preview-name" desc:"Name of the preview, unique within the sandbox. The server generates one when omitted."`
-	Public      bool   `flag:"public" desc:"Make the URL reachable without a token."`
+	Public      bool   `flag:"public" desc:"Make the URL reachable without a token from 'sandbox preview token create'."`
 	IfNotExists bool   `flag:"if-not-exists" desc:"Return the existing preview with this name, unchanged, instead of failing."`
 }
 

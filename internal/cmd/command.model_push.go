@@ -56,8 +56,40 @@ func commandModelPush(ctx *CommandContext, flags *cmd.ModelPushFlags) error {
 	if (flags.WatchHotReload || flags.WatchNoKeepalive) && !flags.Watch {
 		return cmd.NewErrUsagef("--watch-hot-reload and --watch-no-keepalive require --watch")
 	}
+	if flags.Deactivated {
+		switch {
+		case flags.Develop || flags.Watch:
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --develop/--watch")
+		case flags.Environment != "":
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --environment")
+		case flags.Wait:
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --wait")
+		case flags.Tail:
+			return cmd.NewErrUsagef("--deactivated cannot be combined with --tail")
+		}
+	}
 	if flags.InstanceType != "" && flags.PreserveEnvInstanceType {
 		return cmd.NewErrUsagef("--instance-type cannot be combined with --preserve-env-instance-type")
+	}
+	// The API rejects every push-time setting without an environment. Name the
+	// flags rather than the API fields it reports.
+	if flags.Environment == "" {
+		var set []string
+		for _, name := range []string{
+			"instance-type", "request-backpressure-policy", "autoscaling-schedule-update-json",
+			"min-replica", "max-replica", "autoscaling-window", "scale-down-delay", "concurrency-target",
+			"target-utilization-percentage", "target-in-flight-tokens", "max-scale-down-rate",
+			"override-redeploy-on-promotion", "override-rolling-deploy", "override-promotion-cleanup-strategy",
+			"override-rolling-deploy-strategy", "override-max-surge-percent", "override-max-unavailable-percent",
+			"override-stabilization-time-seconds", "override-replica-overhead-percent",
+		} {
+			if ctx.Command.Flags().Changed(name) {
+				set = append(set, "--"+name)
+			}
+		}
+		if len(set) > 0 {
+			return cmd.NewErrUsagef("%s can only be used with --environment", strings.Join(set, ", "))
+		}
 	}
 	// --file pushes the config alone, so there is no directory to combine it
 	// with or for --watch to patch from. Without either, the current directory
@@ -216,6 +248,7 @@ func buildModelPushOptions(ctx *CommandContext, flags *cmd.ModelPushFlags) (clie
 		Region:          flags.Region,
 		// --watch implies --develop: both push a development deployment.
 		IsDevelopment:              flags.Develop || flags.Watch,
+		Deactivated:                flags.Deactivated,
 		PreserveEnvInstanceType:    flags.PreserveEnvInstanceType,
 		InstanceTypeID:             flags.InstanceType,
 		CreateEnvironmentIfMissing: flags.CreateEnvironmentIfMissing,
@@ -449,9 +482,7 @@ func runModelPushGit(ctx context.Context, dir string, args ...string) (string, b
 }
 
 // applyModelPushSettings maps the deployment and promotion settings flags onto
-// the push, sending only the groups whose flags were passed. Which of them need
-// --environment is the server's call, so a push without it gets the server's
-// error rather than a CLI one.
+// the push, sending only the groups whose flags were passed.
 func applyModelPushSettings(opts *client.PushModelOptions, flags *cmd.ModelPushFlags) error {
 	opts.BasePayload.AutoscalingSettings = deploymentSettingsGroupOrNil(autoscalingSettingsFromFlags(flags.AutoscalingSettingsFlags))
 	if flags.RequestBackpressurePolicy.IsSet() {

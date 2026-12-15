@@ -85,8 +85,19 @@ fi`
 
 const claudeServedModelCommand = " grid claude-served-model"
 
-// Also match the pre-rename --router spelling so sync replaces settings older builds wrote.
-var claudeServedModelPattern = regexp.MustCompile(`^'(?:[^']|'\\'')*'` + claudeServedModelCommand + `(?: --(?:intelligent-route|router) '(?:[^']|'\\'')*')+(?: --hook)?$`)
+// NB(nikhil): A path with only characters that neither Git Bash nor PowerShell treat specially, so it can be
+// written unquoted.
+const claudeBarePath = `[A-Za-z0-9/._:-][A-Za-z0-9/._:~-]*`
+
+// NB(nikhil): A single-quoted POSIX word. An embedded quote closes the quote, adds an escaped quote, and reopens.
+const claudeQuotedArg = `'(?:[^']|'\\'')*'`
+
+var claudeBareCommandPattern = regexp.MustCompile(`^` + claudeBarePath + `$`)
+
+// NB(nikhil): Recognizes the served-model command setup wrote, so setup, sync and teardown can replace or
+// remove it without touching a status line or hook the user wrote.
+var claudeServedModelPattern = regexp.MustCompile(`^(?:` + claudeQuotedArg + `|` + claudeBarePath + `)` + claudeServedModelCommand +
+	`(?: --(?:intelligent-route|router) ` + claudeQuotedArg + `)+(?: --hook)?$`)
 
 const claudeTranscriptWindow = 64 << 10
 
@@ -116,6 +127,7 @@ var claudePaths = [][]string{
 	{"env", "CLAUDE_CODE_AUTO_MODE_MODEL"},
 	{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}, {"env", "ANTHROPIC_CUSTOM_HEADERS"},
 	{"env", "CLAUDE_CODE_GATEWAY_HINT_HEADERS"}, {"env", "ENABLE_TOOL_SEARCH"},
+	{"env", "CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT"},
 	{"env", "CLAUDE_CODE_TETHER_LIVE"},
 	{"env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"},
 }
@@ -130,7 +142,7 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 	if err != nil {
 		return Detection{}, err
 	}
-	d, err := detect(ctx, execer, h.Name(), []candidate{cliCandidate("claude")}, filepath.Join(dir, "settings.json"))
+	d, err := detect(ctx, execer, h.Name(), claudeCLICandidates(execer), filepath.Join(dir, "settings.json"))
 	if err != nil {
 		return d, err
 	}
@@ -142,6 +154,8 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 				install.Version = claudeDesktopVersion(ctx, execer, bin)
 			case "linux":
 				install.Version = claudeDesktopLinuxVersion(ctx, execer, bin)
+			case "windows":
+				install.Version = claudeDesktopWindowsVersion(ctx, execer, bin)
 			}
 			d.Installs = append(d.Installs, install)
 		}
@@ -150,8 +164,30 @@ func (h claudeHarness) Detect(ctx context.Context, execer Execer, dir string) (D
 	return d, nil
 }
 
-func (claudeHarness) BackgroundRoute(s Selection) string {
-	return cmp.Or(s.Background, defaultBackgroundRoute)
+func claudeCLICandidates(execer Execer) []candidate {
+	if runtime.GOOS != "windows" {
+		return []candidate{cliCandidate("claude")}
+	}
+	var candidates []candidate
+	if bin, err := execer.LookPath("claude"); err != nil || !slices.ContainsFunc(claudeDesktopWindowsAliases(), func(alias string) bool { return SamePath(bin, alias) }) {
+		candidates = append(candidates, cliCandidate("claude"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, cliCandidate(filepath.Join(home, ".local", "bin", "claude.exe")))
+	}
+	if local := windowsLocalAppData(); local != "" {
+		candidates = append(candidates, cliCandidate(filepath.Join(local, "Microsoft", "WinGet", "Links", "claude.exe")))
+	}
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		candidates = append(candidates, cliCandidate(filepath.Join(appData, "npm", "claude.cmd")))
+	}
+	return candidates
+}
+
+func (claudeHarness) HasBackgroundRole() bool { return true }
+
+func (claudeHarness) BackgroundRoute(s Selection) RouteName {
+	return cmp.Or(s.Background, s.Primary)
 }
 
 // Routes keeps the routes that serve the Anthropic Messages API, which Claude
@@ -191,14 +227,14 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	if err != nil {
 		return nil, err
 	}
-	background := cmp.Or(s.Background, defaultBackgroundRoute)
+	background := claudeHarness{}.BackgroundRoute(s)
 	// Claude Code sizes the context window from the model ID, and
 	// modelOverrides sends the plain route name.
-	modelID := func(name string) string {
+	modelID := func(name RouteName) string {
 		if r, ok := routeByName(routes, name); ok && r.ContextWindow >= extendedContextWindow {
-			return name + "[1m]"
+			return string(name) + "[1m]"
 		}
-		return name
+		return string(name)
 	}
 	options := []any{}
 	allowed := []any{}
@@ -216,10 +252,10 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 		// Claude Code checks a tier alias such as fable against the allowlist by its
 		// built-in model ID, which the gateway serves through a route alias.
 		for _, alias := range r.Aliases {
-			allow(alias)
+			allow(string(alias))
 		}
-		if id != r.Name {
-			overrides[id] = r.Name
+		if id != string(r.Name) {
+			overrides[id] = string(r.Name)
 		}
 		// Only the ceiling: a default effort would override Claude Code's own.
 		if _, high := reasoningBounds(r.ReasoningLevels); high != nil {
@@ -246,6 +282,7 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 		{"ANTHROPIC_CUSTOM_HEADERS", clientHeader + ": " + ClaudeCode},
 		{"CLAUDE_CODE_GATEWAY_HINT_HEADERS", "1"},
 		{"ENABLE_TOOL_SEARCH", "true"},
+		{"CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT", "0"},
 		{"CLAUDE_CODE_TETHER_LIVE", "0"},
 	} {
 		values = append(values, desired([]string{"env", kv[0]}, kv[1]))
@@ -263,7 +300,11 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	}
 	if helper != nil {
 		// Removed, not blanked: a static token overrides the helper.
-		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, helper.shellCommand(ClaudeCode)))
+		command, err := helper.shellCommand(ClaudeCode)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, setting{Path: claudeCredentialPath}, desired(claudeHelperPath, command))
 	} else {
 		// The helper is removed like teardown removes it; a static token
 		// overrides it anyway.
@@ -284,7 +325,7 @@ func claudeSettings(routes []Route, selection Selection, endpoint string, curren
 	}
 	var own map[string]any
 	if gitContext {
-		own = claudeCommandEntry(claudeSessionStartCommand)
+		own = map[string]any{"type": "command", "command": claudeSessionStartCommand, "shell": "bash"}
 	}
 	if start, ok := claudeHooksSetting(claudeSessionStartHooksPath, claudeSessionStartOwned, current, own); ok {
 		values = append(values, start)
@@ -307,11 +348,14 @@ func claudeServedModelSettings(routes []Route, current map[string]any, cli strin
 	if len(intelligentRoutes) == 0 {
 		return claudeServedModelRemoval(current)
 	}
-	command := claudeServedModelCommandLine(cli, intelligentRoutes)
-	if claudeStatusLineAvailable(current) {
+	if command, ok := claudeServedModelCommandLine(cli, intelligentRoutes); ok && claudeStatusLineAvailable(current) {
 		return append([]setting{desired(claudeStatusLinePath, claudeCommandEntry(command))}, claudeStopHookRemoval(current)...)
 	}
-	return claudeStopHookInstall(current, command+" --hook")
+	values := claudeStopHookInstall(current, claudeServedModelHook(cli, intelligentRoutes))
+	if claudeServedModelOwned(get(current, claudeStatusLinePath).Data) {
+		values = append(values, setting{Path: claudeStatusLinePath})
+	}
+	return values
 }
 
 func claudeIntelligentRouteFlagValues(routes []Route) []string {
@@ -319,20 +363,40 @@ func claudeIntelligentRouteFlagValues(routes []Route) []string {
 	for _, r := range routes {
 		switch {
 		case r.IntelligentRoute && r.DisplayName != "":
-			values = append(values, r.Name+"="+r.DisplayName)
+			values = append(values, string(r.Name)+"="+r.DisplayName)
 		case r.IntelligentRoute:
-			values = append(values, r.Name)
+			values = append(values, string(r.Name))
 		}
 	}
 	return values
 }
 
-func claudeServedModelCommandLine(cli string, intelligentRoutes []string) string {
-	command := shellQuote(cli) + claudeServedModelCommand
+// NB(nikhil): On Windows, Claude Code runs the status line in Git Bash if it's installed, else PowerShell.
+// PowerShell won't run a quoted first word, so we write the path unquoted with forward slashes, which
+// both shells accept. If that isn't safe, we return false and fall back to the Stop hook.
+func claudeServedModelCommandLine(cli string, intelligentRoutes []string) (string, bool) {
+	command := shellQuote(cli)
+	if runtime.GOOS == "windows" {
+		command = filepath.ToSlash(cli)
+		if !claudeBareCommandPattern.MatchString(command) || slices.ContainsFunc(intelligentRoutes, func(r string) bool { return strings.Contains(r, "'") }) {
+			return "", false
+		}
+	}
+	command += claudeServedModelCommand
 	for _, intelligentRoute := range intelligentRoutes {
 		command += " --intelligent-route " + shellQuote(intelligentRoute)
 	}
-	return command
+	return command, true
+}
+
+// NB(nikhil): Uses Claude Code's exec form (`command` + `args`), which skips the shell entirely.
+// no quoting on any OS.
+func claudeServedModelHook(cli string, intelligentRoutes []string) map[string]any {
+	args := []any{"grid", "claude-served-model"}
+	for _, intelligentRoute := range intelligentRoutes {
+		args = append(args, "--intelligent-route", intelligentRoute)
+	}
+	return map[string]any{"type": "command", "command": cli, "args": append(args, "--hook")}
 }
 
 func claudeCommandEntry(command string) map[string]any {
@@ -352,8 +416,8 @@ func claudeServedModelRemoval(current map[string]any) []setting {
 	return append(values, claudeStopHookRemoval(current)...)
 }
 
-func claudeStopHookInstall(current map[string]any, command string) []setting {
-	if stop, ok := claudeHooksSetting(claudeStopHooksPath, claudeServedModelOwned, current, claudeCommandEntry(command)); ok {
+func claudeStopHookInstall(current map[string]any, hook map[string]any) []setting {
+	if stop, ok := claudeHooksSetting(claudeStopHooksPath, claudeServedModelOwned, current, hook); ok {
 		return []setting{stop}
 	}
 	return nil
@@ -418,8 +482,26 @@ func claudeRewrittenHookGroup(owned func(any) bool, entry any, own map[string]an
 
 func claudeServedModelOwned(v any) bool {
 	entry, _ := v.(map[string]any)
+	if args, ok := entry["args"].([]any); ok {
+		return claudeServedModelArgs(args)
+	}
 	command, _ := entry["command"].(string)
 	return claudeServedModelPattern.MatchString(command)
+}
+
+func claudeServedModelArgs(args []any) bool {
+	if len(args) > 0 && args[len(args)-1] == "--hook" {
+		args = args[:len(args)-1]
+	}
+	if len(args) < 4 || len(args)%2 != 0 || args[0] != "grid" || args[1] != "claude-served-model" {
+		return false
+	}
+	for i := 2; i < len(args); i += 2 {
+		if _, ok := args[i+1].(string); !ok || (args[i] != "--intelligent-route" && args[i] != "--router") {
+			return false
+		}
+	}
+	return true
 }
 
 func claudeSessionStartOwned(v any) bool {
@@ -623,7 +705,8 @@ func (claudeHarness) Inspect(d Detection) (Status, error) {
 		if _, ok := claudeHooksSetting(claudeSessionStartHooksPath, claudeSessionStartOwned, data, nil); ok {
 			r.Managed = append(r.Managed, pathKey(claudeSessionStartHooksPath))
 		}
-		r.BackgroundRoute, _ = get(data, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"}).Data.(string)
+		background, _ := get(data, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"}).Data.(string)
+		r.BackgroundRoute = RouteName(background)
 		r.addRoutes(claudeRoutes(data))
 	}
 	// Claude Desktop's files belong to the same harness; they describe it when

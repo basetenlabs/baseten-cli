@@ -8,6 +8,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	public "github.com/basetenlabs/baseten-cli/cmd"
+	internalcmd "github.com/basetenlabs/baseten-cli/internal/cmd"
 )
 
 // driveTestRecord is a control plane drive record.
@@ -127,6 +130,26 @@ func Test_Drive_Describe_Text(t *testing.T) {
 	h.Require.Contains(out, "Created by:   me\n")
 	// Empty fields are left out.
 	h.Require.NotContains(out, "Updated")
+}
+
+func Test_Drive_Describe_AmbiguousTeam(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	sandboxTestAmbiguousTeamRoute(m, "GET", "/v1/drives/instances/drv", 200, driveTestRecord("DEPLOYED"))
+
+	// Off a terminal, the error says to pass --team without listing teams.
+	h.Require.Error(h.Execute("drive", "describe", "--name", "drv", "--output", "json"))
+	h.Require.Equal(int(public.ExitValidation), h.ExitCode)
+	h.Require.Contains(h.Stderr.String(), "you belong to multiple teams; pass --team")
+	h.Require.Equal(400, decodeJSONErrorEnvelope(h).APIStatusCode)
+	h.Require.Empty(sandboxTestCalls(m, "GET", "/v1/teams"))
+
+	// On a terminal, the teams are listed for the pick and the call runs again with it.
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+	h.Require.NoError(h.Execute("drive", "describe", "--name", "drv"))
+	h.Require.Len(sandboxTestCalls(m, "GET", "/v1/teams"), 1)
+	h.Require.Equal([]string{"", "", "team-b"}, sandboxTestTeamIDs(m, "GET", "/v1/drives/instances/drv"))
+	h.Require.Contains(h.Stdout.String(), "Name:         drv\n")
 }
 
 func Test_Drive_Create_SendsOnlySetFields(t *testing.T) {

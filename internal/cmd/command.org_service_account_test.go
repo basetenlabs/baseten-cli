@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
 func orgServiceAccountFixture(id, name, presetType string) map[string]any {
@@ -71,6 +73,31 @@ func Test_Org_ServiceAccount_Create_TeamAccount(t *testing.T) {
 	}, m.FindCall("POST", "/v1/service_accounts").BodyJSON(t))
 	h.Require.Equal("sa1\n", h.Stdout.String())
 	h.Require.Contains(h.Stderr.String(), "Created service account ci-deployer")
+}
+
+func Test_Org_ServiceAccount_GridPreset(t *testing.T) {
+	account := orgServiceAccountFixture("sa1", "ci-grid", string(managementapi.ServiceAccountPresetType_GRID))
+	account["team_id"] = "t123456"
+	t.Run("create", func(t *testing.T) {
+		h := NewCommandHarness(t)
+		gridRouteTeams(h)
+		m := h.MockManagementAPI()
+		m.SetRoute("POST", "/v1/service_accounts", 200, account)
+		h.Require.NoError(h.Execute("org", "service-account", "create", "--name", "ci-grid", "--team", "Engineering", "--type", "grid"))
+		h.Require.Equal(map[string]any{
+			"name": "ci-grid", "team_id": "t123456",
+			"preset_permissions": map[string]any{"type": "GRID"},
+		}, m.FindCall("POST", "/v1/service_accounts").BodyJSON(t))
+	})
+	t.Run("update", func(t *testing.T) {
+		h := NewCommandHarness(t)
+		m := h.MockManagementAPI()
+		m.SetRoute("PATCH", "/v1/service_accounts/sa1", 200, account)
+		h.Require.NoError(h.Execute("org", "service-account", "update", "--id", "sa1", "--type", "grid"))
+		h.Require.Equal(map[string]any{
+			"preset_permissions": map[string]any{"type": "GRID"},
+		}, m.FindCall("PATCH", "/v1/service_accounts/sa1").BodyJSON(t))
+	})
 }
 
 func Test_Org_ServiceAccount_Create_OrgAccountWithModels(t *testing.T) {

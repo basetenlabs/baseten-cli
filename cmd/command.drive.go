@@ -158,7 +158,7 @@ type DriveCreateFlags struct {
 
 	Name   string   `flag:"name" desc:"Unique name of the drive. The server generates one when omitted."`
 	Team   string   `flag:"team" desc:"Team name or ID to create the drive in. Defaults to your only team; required if you belong to more than one. Run 'baseten org team list' to see teams."`
-	Region string   `flag:"region" desc:"Region of the drive. Only sandboxes in the same region can mount it. Defaults to the default sandbox region."`
+	Region string   `flag:"region" desc:"Region of the drive, such as us-pdx-1, or auto. Only sandboxes in the same region can mount it. Defaults to auto: the closest region with drives."`
 	Label  []string `flag:"label" desc:"Label as KEY=VALUE. Repeatable."`
 }
 

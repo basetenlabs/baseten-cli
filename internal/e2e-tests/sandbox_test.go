@@ -628,12 +628,26 @@ func TestE2ESandboxImage(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &pushed))
 	require.Equal(t, "BUILT", pushed["status"])
 
-	require.Contains(t, mustCLI(t, "sandbox", "image", "describe", "--name", imageName), "Status:         BUILT")
+	image := cliJSON[struct {
+		Status   string `json:"status"`
+		TagCount int    `json:"tag_count"`
+	}](t, "sandbox", "image", "describe", "--name", imageName)
+	require.Equal(t, "BUILT", image.Status)
+	require.Positive(t, image.TagCount)
 	require.Contains(t, mustCLI(t, "sandbox", "image", "list"), imageName)
-	tags := cliJSON[struct {
-		Items []map[string]any `json:"items"`
-	}](t, "sandbox", "image", "list-tags", "--name", imageName)
-	require.NotEmpty(t, tags.Items)
+	// The tag list is eventually consistent, so right after a build it can
+	// briefly have fewer tags than the image.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		tags := cliJSON[struct {
+			Items []map[string]any `json:"items"`
+		}](t, "sandbox", "image", "list-tags", "--name", imageName)
+		if len(tags.Items) == image.TagCount {
+			break
+		}
+		require.False(t, time.Now().After(deadline), "listed %d tags, want %d", len(tags.Items), image.TagCount)
+		time.Sleep(time.Second)
+	}
 	// Build logs can be empty, so only the command is checked.
 	mustCLI(t, "sandbox", "image", "logs", "--name", imageName)
 

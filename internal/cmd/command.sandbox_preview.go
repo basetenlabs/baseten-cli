@@ -11,6 +11,7 @@ import (
 
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
+	"github.com/basetenlabs/baseten-go/sandbox"
 )
 
 func init() {
@@ -25,18 +26,18 @@ func init() {
 }
 
 func commandSandboxPreviewList(ctx *CommandContext, flags *cmd.SandboxPreviewListFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	params := managementapi.ListSandboxPreviewsParams{TeamId: teamID}
-	items, truncated, err := sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.SandboxPreview, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := client.API().ListSandboxPreviews(ctx, flags.Name, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	var truncated bool
+	items, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (items []managementapi.SandboxPreview, err error) {
+		params := managementapi.ListSandboxPreviewsParams{TeamId: teamID}
+		items, truncated, err = sandboxCollectPages(flags.Limit, func(cursor *string, pageLimit int) ([]managementapi.SandboxPreview, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := client.API().ListSandboxPreviews(ctx, flags.Name, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing previews of sandbox %s: %w", flags.Name, err)
@@ -74,15 +75,14 @@ func commandSandboxPreviewList(ctx *CommandContext, flags *cmd.SandboxPreviewLis
 }
 
 func commandSandboxPreviewDescribe(ctx *CommandContext, flags *cmd.SandboxPreviewDescribeFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	params := managementapi.GetSandboxPreviewParams{TeamId: teamID}
+	params := managementapi.GetSandboxPreviewParams{}
 	if flags.ShowSecrets {
 		params.ShowSecrets = &flags.ShowSecrets
 	}
-	record, err := client.API().GetSandboxPreview(ctx, flags.Name, flags.PreviewName, params)
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxPreview, error) {
+		params.TeamId = teamID
+		return client.API().GetSandboxPreview(ctx, flags.Name, flags.PreviewName, params)
+	})
 	if err != nil {
 		return fmt.Errorf("describing preview %s of sandbox %s: %w", flags.PreviewName, flags.Name, err)
 	}
@@ -96,10 +96,6 @@ func commandSandboxPreviewCreate(ctx *CommandContext, flags *cmd.SandboxPreviewC
 		return err
 	}
 	requestHeaders, err := sandboxPreviewHeaders("request-header", flags.RequestHeader)
-	if err != nil {
-		return err
-	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
 	if err != nil {
 		return err
 	}
@@ -118,7 +114,9 @@ func commandSandboxPreviewCreate(ctx *CommandContext, flags *cmd.SandboxPreviewC
 	if flags.IfNotExists {
 		request.CreateIfNotExists = &flags.IfNotExists
 	}
-	record, err := client.API().CreateSandboxPreview(ctx, flags.Name, managementapi.CreateSandboxPreviewParams{TeamId: teamID}, request)
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxPreview, error) {
+		return client.API().CreateSandboxPreview(ctx, flags.Name, managementapi.CreateSandboxPreviewParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("creating preview of sandbox %s: %w", flags.Name, err)
 	}
@@ -138,10 +136,6 @@ func commandSandboxPreviewUpdate(ctx *CommandContext, flags *cmd.SandboxPreviewU
 	if err != nil {
 		return err
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
 	ttl, expiresAt := sandboxPreviewExpiry(ctx, flags.SandboxPreviewExpiryFlags)
 	request := managementapi.UpdateSandboxPreviewRequest{
 		ResponseHeaders: responseHeaders,
@@ -152,7 +146,9 @@ func commandSandboxPreviewUpdate(ctx *CommandContext, flags *cmd.SandboxPreviewU
 	if flags.Public || flags.Private {
 		request.Public = &flags.Public
 	}
-	record, err := client.API().UpdateSandboxPreview(ctx, flags.Name, flags.PreviewName, managementapi.UpdateSandboxPreviewParams{TeamId: teamID}, request)
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxPreview, error) {
+		return client.API().UpdateSandboxPreview(ctx, flags.Name, flags.PreviewName, managementapi.UpdateSandboxPreviewParams{TeamId: teamID}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("updating preview %s of sandbox %s: %w", flags.PreviewName, flags.Name, err)
 	}
@@ -166,11 +162,9 @@ func commandSandboxPreviewDelete(ctx *CommandContext, flags *cmd.SandboxPreviewD
 			return err
 		}
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	record, err := client.API().DeleteSandboxPreview(ctx, flags.Name, flags.PreviewName, managementapi.DeleteSandboxPreviewParams{TeamId: teamID})
+	record, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (*managementapi.SandboxPreview, error) {
+		return client.API().DeleteSandboxPreview(ctx, flags.Name, flags.PreviewName, managementapi.DeleteSandboxPreviewParams{TeamId: teamID})
+	})
 	if err != nil {
 		return fmt.Errorf("deleting preview %s of sandbox %s: %w", flags.PreviewName, flags.Name, err)
 	}
@@ -183,15 +177,18 @@ func commandSandboxPreviewDelete(ctx *CommandContext, flags *cmd.SandboxPreviewD
 }
 
 func commandSandboxPreviewTokenCreate(ctx *CommandContext, flags *cmd.SandboxPreviewTokenCreateFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
 	request := managementapi.CreateSandboxPreviewTokenRequest{ExpiresAt: flags.ExpiresAt}
 	if flags.IfNotExists {
 		request.CreateIfNotExists = &flags.IfNotExists
 	}
-	token, err := client.API().CreateSandboxPreviewToken(ctx, flags.Name, flags.PreviewName, managementapi.CreateSandboxPreviewTokenParams{TeamId: teamID}, request)
+	// The client and team the token was made with, which after a pick are the
+	// chosen team's, also get the preview's URL.
+	var client *sandbox.Client
+	var teamID *string
+	token, err := sandboxCallWithTeam(ctx, flags.Team, func(c *sandbox.Client, id *string) (*managementapi.SandboxPreviewToken, error) {
+		client, teamID = c, id
+		return c.API().CreateSandboxPreviewToken(ctx, flags.Name, flags.PreviewName, managementapi.CreateSandboxPreviewTokenParams{TeamId: id}, request)
+	})
 	if err != nil {
 		return fmt.Errorf("creating token for preview %s of sandbox %s: %w", flags.PreviewName, flags.Name, err)
 	}
@@ -213,18 +210,17 @@ func commandSandboxPreviewTokenCreate(ctx *CommandContext, flags *cmd.SandboxPre
 }
 
 func commandSandboxPreviewTokenList(ctx *CommandContext, flags *cmd.SandboxPreviewTokenListFlags) error {
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	params := managementapi.ListSandboxPreviewTokensParams{TeamId: teamID}
-	items, _, err := sandboxCollectPages(0, func(cursor *string, pageLimit int) ([]managementapi.SandboxPreviewToken, managementapi.SandboxApiPagination, error) {
-		params.Cursor, params.Limit = cursor, &pageLimit
-		page, err := client.API().ListSandboxPreviewTokens(ctx, flags.Name, flags.PreviewName, params)
-		if err != nil {
-			return nil, managementapi.SandboxApiPagination{}, err
-		}
-		return page.Items, page.Pagination, nil
+	items, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) ([]managementapi.SandboxPreviewToken, error) {
+		params := managementapi.ListSandboxPreviewTokensParams{TeamId: teamID}
+		items, _, err := sandboxCollectPages(0, func(cursor *string, pageLimit int) ([]managementapi.SandboxPreviewToken, managementapi.SandboxApiPagination, error) {
+			params.Cursor, params.Limit = cursor, &pageLimit
+			page, err := client.API().ListSandboxPreviewTokens(ctx, flags.Name, flags.PreviewName, params)
+			if err != nil {
+				return nil, managementapi.SandboxApiPagination{}, err
+			}
+			return page.Items, page.Pagination, nil
+		})
+		return items, err
 	})
 	if err != nil {
 		return fmt.Errorf("listing tokens of preview %s of sandbox %s: %w", flags.PreviewName, flags.Name, err)
@@ -255,11 +251,9 @@ func commandSandboxPreviewTokenDelete(ctx *CommandContext, flags *cmd.SandboxPre
 			return err
 		}
 	}
-	client, teamID, err := ctx.NewSandboxClient(flags.Team)
-	if err != nil {
-		return err
-	}
-	if err := client.API().DeleteSandboxPreviewToken(ctx, flags.Name, flags.PreviewName, flags.TokenName, managementapi.DeleteSandboxPreviewTokenParams{TeamId: teamID}); err != nil {
+	if _, err := sandboxCallWithTeam(ctx, flags.Team, func(client *sandbox.Client, teamID *string) (struct{}, error) {
+		return struct{}{}, client.API().DeleteSandboxPreviewToken(ctx, flags.Name, flags.PreviewName, flags.TokenName, managementapi.DeleteSandboxPreviewTokenParams{TeamId: teamID})
+	}); err != nil {
 		return fmt.Errorf("deleting token %s of preview %s of sandbox %s: %w", flags.TokenName, flags.PreviewName, flags.Name, err)
 	}
 	ctx.Logf("Deleted token %s.\n", flags.TokenName)
