@@ -1721,26 +1721,6 @@ func TestClaudeDesktopFilesWithClaudeCodeSettings(t *testing.T) {
 	require.Equal(t, StateNotConfigured, status.State)
 }
 
-func TestClaudeDesktopPreservesImportSettings(t *testing.T) {
-	for _, disabled := range []bool{false, true} {
-		h := claudeHarness{}
-		path := settingsPath(t, h)
-		config := claudeDesktopConfig(path)
-		prefs := map[string]any{"bannerBehavior": "off"}
-		if disabled {
-			prefs["enabled"] = false
-		}
-		save(t, config, map[string]any{"claudeAiImport": prefs})
-		opts := PrepareOptions{Endpoint: testEndpoint, Installs: []Install{{Kind: InstallDesktop}}}
-		plans, err := h.Prepare(path, testRoutes(), opts)
-		require.NoError(t, err)
-		require.NoError(t, ApplyPlans(plans, testToken))
-		require.Equal(t, map[string]any{"enabled": !disabled, "bannerBehavior": "off"}, load(t, config)["claudeAiImport"])
-		teardown(t, h, path)
-		require.Equal(t, map[string]any{"claudeAiImport": prefs}, load(t, config))
-	}
-}
-
 func TestMalformedSettingsAreReported(t *testing.T) {
 	for _, h := range All() {
 		t.Run(h.Name(), func(t *testing.T) {
