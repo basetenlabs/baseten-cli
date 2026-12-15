@@ -10,13 +10,9 @@ const gridPrereleaseNotice = "PRE-RELEASE: Grid commands are not GA yet. " +
 	"Their arguments, flags, and output may change.\n\n"
 
 var commandGrid = Command{
-	Name:    "grid",
-	Summary: "Manage Baseten Grid (PRE-RELEASE)",
-	Description: "Configure harness integrations and manage routes with Baseten Grid. " +
-		"For automation, create a team service account and issue a key:\n" +
-		"baseten org service-account create --name ci-grid --team <team> --type grid\n" +
-		"baseten org api-key create --type service-account --service-account-id <id>\n\n" +
-		"These commands are pre-release; their arguments, flags, and output may change.",
+	Name:        "grid",
+	Summary:     "Manage Baseten Grid (PRE-RELEASE)",
+	Description: "Configure harness integrations and manage routes with Baseten Grid. These commands are pre-release; their arguments, flags, and output may change.",
 	Children: []Command{
 		{
 			Name:    "setup",
