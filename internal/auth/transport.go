@@ -542,11 +542,15 @@ func (t *Transport) refreshOAuthCredential(ctx context.Context, profileName stri
 
 // IsOAuthRefreshRefused reports whether err carries the token endpoint's
 // refusal of an OAuth refresh, which means the login has to be repeated, as
-// opposed to a failure that may pass, such as a server or network error.
+// opposed to a failure that may pass, such as a server or network error, a
+// timeout or a rate limit.
 func IsOAuthRefreshRefused(err error) bool {
 	var refused *oauth2.RetrieveError
-	return errors.As(err, &refused) && refused.Response != nil &&
-		refused.Response.StatusCode >= 400 && refused.Response.StatusCode < 500
+	if !errors.As(err, &refused) || refused.Response == nil {
+		return false
+	}
+	code := refused.Response.StatusCode
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
 // IsTokenExchangeRefused reports whether err carries the token exchange's

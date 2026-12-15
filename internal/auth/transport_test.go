@@ -572,6 +572,10 @@ func TestTransport_OAuthLogins(t *testing.T) {
 			standard: expired("standard"), longLived: &auth.OAuthCredential{RefreshToken: "unavailable"}, logins: preferred,
 			wantErr: "run `baseten grid login` to re-authenticate",
 		},
+		"preferred does not fall back after a rate limit": {
+			standard: expired("standard"), longLived: &auth.OAuthCredential{RefreshToken: "limited"}, logins: preferred,
+			wantErr: "run `baseten grid login` to re-authenticate",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			keyring.MockInit()
@@ -603,6 +607,9 @@ func TestTransport_OAuthLogins(t *testing.T) {
 					return
 				case "unavailable":
 					w.WriteHeader(http.StatusInternalServerError)
+					return
+				case "limited":
+					w.WriteHeader(http.StatusTooManyRequests)
 					return
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{

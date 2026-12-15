@@ -3,6 +3,7 @@ package auth_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -516,4 +517,11 @@ func TestStore_OAuthClientCredentials_ProfileFromBeforeClients(t *testing.T) {
 	got, err = s.GetOAuthCredential(t.Context(), profileA, cmd.OAuthClientIDDefault)
 	require.NoError(t, err)
 	require.Equal(t, "old-access", got.AccessToken)
+
+	// A keyring that cannot be read may still hold the credential.
+	keyring.MockInitWithError(errors.New("locked"))
+	t.Cleanup(keyring.MockInit)
+	_, err = s.GetOAuthCredential(t.Context(), profileA, cmd.OAuthClientIDDefault)
+	require.ErrorContains(t, err, "locked")
+	require.NotErrorIs(t, err, auth.ErrNoOAuthCredential)
 }

@@ -486,6 +486,11 @@ func (s *Store) GetOAuthCredential(ctx context.Context, profileName, clientID st
 	if _, ok := af.Profiles[profileName]; !ok {
 		return nil, fmt.Errorf("no profile named %q", profileName)
 	}
+	// Only a missing entry means there is no credential; a locked or
+	// unavailable keyring may still hold one.
+	if !errors.Is(keyringErr, keyring.ErrNotFound) {
+		return nil, fmt.Errorf("reading the system keyring: %w", keyringErr)
+	}
 	return nil, noCredential
 }
 
