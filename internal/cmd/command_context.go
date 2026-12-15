@@ -58,6 +58,10 @@ type CommandContext struct {
 	// authInfo lazily resolves the remote and auth session. Use the Remote and
 	// Session accessors; do not read its cached fields directly.
 	authInfo authInfo
+
+	// longLivedLogin is whether the command was registered with
+	// [RegisterLongLived].
+	longLivedLogin bool
 }
 
 // Output writes to stdout.
@@ -577,8 +581,18 @@ func (c *CommandContext) AuthTransport() (*auth.Transport, *Remote, error) {
 }
 
 // NewManagementClient creates a management API client that resolves
-// credentials via the auth store (env var > stored credential).
+// credentials via the auth store (env var > stored credential), or via the
+// long-lived login for a command registered with [RegisterLongLived].
 func (c *CommandContext) NewManagementClient() (*client.ManagementClient, error) {
+	if c.longLivedLogin {
+		return c.newLongLivedManagementClient()
+	}
+	return c.NewProfileManagementClient()
+}
+
+// NewProfileManagementClient is [CommandContext.NewManagementClient] with the
+// profile's own credential, whichever login the command is registered with.
+func (c *CommandContext) NewProfileManagementClient() (*client.ManagementClient, error) {
 	transport, remote, err := c.AuthTransport()
 	if err != nil {
 		return nil, err

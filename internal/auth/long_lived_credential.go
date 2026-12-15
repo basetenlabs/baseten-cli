@@ -20,7 +20,7 @@ const longLivedCredentialService = "baseten-long-lived-oauth"
 
 // ErrLongLivedLoginExpired reports a stored long-lived credential that could
 // not be refreshed, so its login has to be repeated.
-var ErrLongLivedLoginExpired = errors.New("long-lived login expired and refresh failed")
+var ErrLongLivedLoginExpired = errors.New("token expired and refresh failed")
 
 // LongLivedCredentialScope identifies a long-lived OAuth credential by issuing
 // endpoint and profile. It is stored apart from the profile's own credential,
@@ -187,7 +187,9 @@ type LongLivedTransport struct {
 	Scope LongLivedCredentialScope
 	// OAuthConfig is the OAuth2 configuration used for token refresh.
 	OAuthConfig *oauth2.Config
-	Base        http.RoundTripper
+	// LoginCommand is the command that signs in, named in errors.
+	LoginCommand string
+	Base         http.RoundTripper
 }
 
 func (t *LongLivedTransport) Do(req *http.Request) (*http.Response, error) {
@@ -196,11 +198,16 @@ func (t *LongLivedTransport) Do(req *http.Request) (*http.Response, error) {
 		base = http.DefaultTransport
 	}
 	token, err := t.Store.LongLivedAccessToken(req.Context(), t.Scope, t.OAuthConfig, base)
-	if err != nil {
+	loginCommand, overridden := errorLoginCommand(t.LoginCommand)
+	switch {
+	case errors.Is(err, ErrLongLivedLoginExpired):
+		return nil, fmt.Errorf("%w (run `%s` to re-authenticate)", err, loginCommand)
+	case err != nil:
 		return nil, err
-	}
-	if token == nil {
-		return nil, fmt.Errorf("no long-lived login is stored for profile %q", t.Scope.Profile)
+	case token == nil && overridden:
+		return nil, fmt.Errorf("not logged in; run `%s`", loginCommand)
+	case token == nil:
+		return nil, fmt.Errorf("not logged in; run `%s` or set BASETEN_API_KEY", loginCommand)
 	}
 	req = req.Clone(req.Context())
 	client.ApplyUserAgentHeader(req.Header)

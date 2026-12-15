@@ -516,37 +516,15 @@ func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
 	h.Require.Equal(name, harnessRecordFile(t).Harnesses["claude"].Profile)
 }
 
-func Test_Grid_Setup_UsesPrimaryCredentialAndReauthenticatesWhenExpired(t *testing.T) {
+func Test_Grid_Setup_SignsInWithTheLongLivedLoginBesideTheProfiles(t *testing.T) {
 	skipUnlessSupported(t)
 	keyring.MockInit()
 	t.Cleanup(keyring.MockInit)
 	h, api := fakeGridAPI(t)
 	store := configDirStore(t)
-	h.Require.NoError(store.SetOAuthProfile(t.Context(), "alice", api.URL, auth.OAuthCredential{
-		AccessToken:  "primary-access",
-		RefreshToken: "primary-refresh",
-		Expiry:       time.Now().Add(time.Hour),
-		ClientID:     "baseten-cli",
-	}, true, nil))
-
-	h.Context = internalcmd.WithPromptAnswers(h.Context)
-	dir := t.TempDir()
-	args := []string{"grid", "setup", "--harness", "claude", "--config-dir", dir, "--yes", "--output", "json"}
-
-	// Valid primary credential is used without prompting for browser login.
-	h.Require.NoError(h.Execute(args...))
-	h.Require.Empty(h.OpenedURLs)
-	gridCred, err := store.GetLongLivedCredential(t.Context(), auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: "alice"})
-	h.Require.NoError(err)
-	h.Require.Nil(gridCred)
-
-	// When the primary credential is expired and refresh fails, interactive setup
-	// signs in via browser with the long-lived Grid client into the Grid slot.
-	h.Require.NoError(store.SetOAuthProfile(t.Context(), "alice", api.URL, auth.OAuthCredential{
-		AccessToken:  "",
-		RefreshToken: "expired-refresh",
-		ClientID:     "baseten-cli",
-	}, true, nil))
+	own := auth.OAuthCredential{AccessToken: "own-access", RefreshToken: "own-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli"}
+	h.Require.NoError(store.SetOAuthProfile(t.Context(), "alice", api.URL, own, true, nil))
+	scope := auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: "alice"}
 	api.SetRoute("POST", "/v1/users/auth/device/authorize", 200, map[string]any{
 		"device_code": "dev-code", "user_code": "ABCD-EFGH", "verification_uri": "https://auth.example.com/device", "expires_in": 300, "interval": 1,
 	})
@@ -559,18 +537,68 @@ func Test_Grid_Setup_UsesPrimaryCredentialAndReauthenticatesWhenExpired(t *testi
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "grid-access-xyz", "refresh_token": "grid-refresh-xyz", "token_type": "Bearer", "expires_in": 3600,
+			"access_token": "long-access", "refresh_token": "long-refresh", "token_type": "Bearer", "expires_in": 3600,
 		})
 	})
 	api.SetRoute("GET", "/v1/users/me", 200, map[string]string{"user_id": "user-a", "email": "user@example.com", "workspace_name": "my-workspace"})
+	h.Context = internalcmd.WithPromptAnswers(h.Context)
+	args := []string{"grid", "setup", "--harness", "claude", "--config-dir", t.TempDir(), "--yes", "--output", "json"}
 
+	// The profile's own login is valid, and setup still signs in.
 	h.Require.NoError(h.Execute(args...))
 	h.Require.Equal([]string{"https://auth.example.com/device"}, h.OpenedURLs)
-	gridCred, err = store.GetLongLivedCredential(t.Context(), auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: "alice"})
+	longLived, err := store.GetLongLivedCredential(t.Context(), scope)
 	h.Require.NoError(err)
-	h.Require.NotNil(gridCred)
-	h.Require.Equal("baseten-cli-long-lived", gridCred.ClientID)
-	h.Require.Equal("grid-access-xyz", gridCred.AccessToken)
+	h.Require.Equal("baseten-cli-long-lived", longLived.ClientID)
+	h.Require.Equal("long-access", longLived.AccessToken)
+	gotOwn, err := store.GetOAuthCredential(t.Context(), "alice")
+	h.Require.NoError(err)
+	h.Require.Equal(own.AccessToken, gotOwn.AccessToken)
+	h.Require.Equal(own.RefreshToken, gotOwn.RefreshToken)
+	current, _, _, err := store.CurrentProfile()
+	h.Require.NoError(err)
+	h.Require.Equal("alice", current)
+
+	// A login that still works is reused.
+	h.Require.NoError(h.Execute(args...))
+	h.Require.Empty(h.OpenedURLs)
+
+	// One that can no longer be refreshed is replaced.
+	h.Require.NoError(store.SetLongLivedCredential(t.Context(), scope,
+		auth.OAuthCredential{RefreshToken: "revoked", ClientID: "baseten-cli-long-lived"}, nil))
+	h.Require.NoError(h.Execute(args...))
+	h.Require.Len(h.OpenedURLs, 1)
+}
+
+func Test_Grid_Login(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	h, api := fakeGridAPI(t)
+	t.Setenv("BASETEN_PROFILE", "")
+	h.Require.NoError(configDirStore(t).RemoveProfile(t.Context(), "alice"))
+	api.SetRoute("POST", "/v1/users/auth/device/authorize", 200, map[string]any{
+		"device_code": "dev-code", "user_code": "ABCD-EFGH", "verification_uri": "https://auth.example.com/device", "expires_in": 300, "interval": 1,
+	})
+	api.SetRoute("POST", "/v1/users/auth/device/token", 200, map[string]any{"access_token": "long-access", "refresh_token": "long-refresh", "token_type": "Bearer", "expires_in": 3600})
+	api.SetRoute("GET", "/v1/users/me", 200, map[string]string{"user_id": "user-a", "email": "user@example.com", "workspace_name": "my-workspace"})
+
+	h.Require.NoError(h.Execute("grid", "login"))
+	name, _, ok, err := configDirStore(t).CurrentProfile()
+	h.Require.NoError(err)
+	h.Require.True(ok)
+	h.Require.Contains(name, "user@example.com")
+	h.Require.Equal("Logged in as user@example.com (my-workspace) as profile "+name+"\n", h.Stdout.String())
+	h.Require.Contains(api.FindCall("POST", "/v1/users/auth/device/authorize").Body, "client_id=baseten-cli-long-lived")
+	cred, err := configDirStore(t).GetLongLivedCredential(t.Context(), auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: name})
+	h.Require.NoError(err)
+	h.Require.Equal("long-access", cred.AccessToken)
+	_, err = configDirStore(t).GetOAuthCredential(t.Context(), name)
+	h.Require.Error(err, "grid login gives the profile no credential of its own")
+
+	// An environment credential has no profile to store the login under.
+	t.Setenv("BASETEN_API_KEY", "env-key")
+	h.Require.Error(h.Execute("grid", "login"))
+	h.Require.Equal(int(public.ExitUsage), h.ExitCode)
 }
 
 func Test_Grid_LongLivedLoginServesGridCommandsOnly(t *testing.T) {
@@ -600,8 +628,15 @@ func Test_Grid_LongLivedLoginServesGridCommandsOnly(t *testing.T) {
 	h.Require.NoError(h.Execute("grid", "route", "list", "--profile", "grid-only", "--output", "json"))
 	h.Require.Equal("Bearer long-access", authorization["/v1/grid/routes"])
 
+	// The profile's own login does not stand in for a missing long-lived one.
+	h.Require.NoError(store.SetOAuthProfile(t.Context(), "own-only", api.URL, auth.OAuthCredential{
+		AccessToken: "own-access", RefreshToken: "own-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli",
+	}, false, nil))
+	err := h.Execute("grid", "route", "list", "--profile", "own-only")
+	h.Require.ErrorContains(err, "not logged in; run `baseten grid login`")
+
 	// A command outside the long-lived login's reach needs the profile's own.
-	err := h.Execute("grid", "route-classifier", "list", "--profile", "grid-only")
+	err = h.Execute("grid", "route-classifier", "list", "--profile", "grid-only")
 	h.Require.ErrorContains(err, "this command requires a full login")
 
 	h.Require.NoError(h.Execute("auth", "logout", "--profile", "grid-only"))
@@ -4792,6 +4827,8 @@ func Test_Grid_Setup_UseSessionCredentialRequiresAPIKey(t *testing.T) {
 
 	// An OAuth session has no embeddable key.
 	h.Require.NoError(configDirStore(t).SetOAuthProfile(t.Context(), "alice", api.URL, auth.OAuthCredential{AccessToken: "at", RefreshToken: "rt"}, true, nil))
+	h.Require.NoError(configDirStore(t).SetLongLivedCredential(t.Context(), auth.LongLivedCredentialScope{ManagementURL: api.URL, Profile: "alice"},
+		auth.OAuthCredential{AccessToken: "long-access", RefreshToken: "long-refresh", Expiry: time.Now().Add(time.Hour)}, nil))
 	h.Require.Error(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--use-session-credential", "--dry-run"))
 	h.Require.Contains(h.Stderr.String(), "no API key to install")
 	h.Require.NoFileExists(path)
@@ -5606,7 +5643,7 @@ func Test_Grid_Token(t *testing.T) {
 	}})
 	_, stderr, err = run()
 	h.Require.Error(err)
-	h.Require.Contains(stderr, "run `baseten auth login`")
+	h.Require.Contains(stderr, "run `baseten grid login`")
 	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
 	_, stderr, err = run()
 	h.Require.Error(err)

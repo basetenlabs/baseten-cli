@@ -13,6 +13,10 @@ import (
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
+func init() {
+	Register("grid login", commandGridLogin)
+}
+
 // longLivedOAuthClientID is the OAuth client whose sessions outlast the
 // default client's.
 const longLivedOAuthClientID = "baseten-cli-long-lived"
@@ -21,9 +25,78 @@ func longLivedScope(remote *Remote, profileName string) auth.LongLivedCredential
 	return auth.LongLivedCredentialScope{ManagementURL: remote.ManagementURL(), Profile: profileName}
 }
 
+func newLongLivedTransport(ctx *CommandContext, store *auth.Store, remote *Remote, profileName string) *auth.LongLivedTransport {
+	return &auth.LongLivedTransport{
+		Store:        store,
+		Scope:        longLivedScope(remote, profileName),
+		OAuthConfig:  OAuthConfig(remote.ManagementURL()),
+		LoginCommand: "baseten grid login",
+		Base:         ctx.httpClient().Transport,
+	}
+}
+
+// usesLongLivedLogin reports whether the session authenticates a command
+// registered with [RegisterLongLived] through the long-lived login. An API key
+// or workload identity session authenticates as itself.
+func usesLongLivedLogin(session *auth.Session) bool {
+	return !session.IsEphemeral() && !session.UsesAPIKey()
+}
+
+// longLivedTransport returns an HTTP client for the session profile's
+// long-lived login.
+func (c *CommandContext) longLivedTransport() (*auth.LongLivedTransport, error) {
+	session, err := c.authInfo.Session()
+	if err != nil {
+		return nil, err
+	}
+	remote, err := c.authInfo.Remote()
+	if err != nil {
+		return nil, err
+	}
+	store, err := NewAuthStore(false)
+	if err != nil {
+		return nil, err
+	}
+	return newLongLivedTransport(c, store, remote, session.ProfileName()), nil
+}
+
+func (c *CommandContext) newLongLivedManagementClient() (*client.ManagementClient, error) {
+	session, err := c.authInfo.Session()
+	if err != nil {
+		return nil, err
+	}
+	if !usesLongLivedLogin(session) {
+		return c.NewProfileManagementClient()
+	}
+	transport, err := c.longLivedTransport()
+	if err != nil {
+		return nil, err
+	}
+	return client.NewManagementClient(client.ManagementClientOptions{
+		BaseURL:    transport.Scope.ManagementURL,
+		DeferAuth:  true,
+		HTTPClient: transport,
+	})
+}
+
 // loginLongLived signs in with the browser as the long-lived client and saves
-// the credential apart from the profile's own, leaving the caller to report it.
-func loginLongLived(ctx *CommandContext, store *auth.Store, remote *Remote, flags *cmd.AuthLoginFlags) (string, *managementapi.UserInfo, error) {
+// the credential under the session's profile, or under a new current profile
+// named for the account when the session has none.
+func loginLongLived(ctx *CommandContext) (string, *managementapi.UserInfo, error) {
+	session, err := ctx.authInfo.Session()
+	if err != nil {
+		return "", nil, err
+	}
+	remote, err := ctx.authInfo.Remote()
+	if err != nil {
+		return "", nil, err
+	}
+	store, err := NewAuthStore(false)
+	if err != nil {
+		return "", nil, err
+	}
+	flags := &cmd.AuthLoginFlags{NoSwitch: session.ProfileName() != ""}
+	flags.Profile = session.ProfileName()
 	profileName, cred, user, err := deviceLogin(ctx, store, remote, flags, longLivedOAuthClientID)
 	if err != nil {
 		return "", nil, err
@@ -34,115 +107,55 @@ func loginLongLived(ctx *CommandContext, store *auth.Store, remote *Remote, flag
 	if err := store.SetLongLivedCredential(ctx, longLivedScope(remote, profileName), cred, ctx.Warn); err != nil {
 		return "", nil, err
 	}
+	ctx.authInfo.Reset()
 	return profileName, user, nil
 }
 
-// longLivedTransport returns an HTTP client for the session profile's
-// long-lived login, or nil when the session has no profile to hold one.
-func (c *CommandContext) longLivedTransport() (*auth.LongLivedTransport, error) {
-	session, err := c.authInfo.Session()
+func commandGridLogin(ctx *CommandContext, _ *cmd.GridLoginFlags) error {
+	session, err := ctx.authInfo.Session()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if session.ProfileName() == "" || session.IsEphemeral() {
-		return nil, nil
+	if session.IsEphemeral() {
+		return cmd.NewErrUsagef("grid login stores a browser login in a profile; unset BASETEN_API_KEY and the workload identity variables first")
 	}
-	remote, err := c.authInfo.Remote()
+	profileName, user, err := loginLongLived(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	store, err := NewAuthStore(false)
-	if err != nil {
-		return nil, err
-	}
-	return &auth.LongLivedTransport{
-		Store:       store,
-		Scope:       longLivedScope(remote, session.ProfileName()),
-		OAuthConfig: OAuthConfig(remote.ManagementURL()),
-		Base:        c.httpClient().Transport,
-	}, nil
+	return writeLoginResult(ctx, profileName, user)
 }
 
-// hasProfileCredential reports whether the session profile has a credential of
-// its own, as opposed to only a long-lived login.
-func (c *CommandContext) hasProfileCredential() (bool, error) {
-	session, err := c.authInfo.Session()
+// ensureLongLivedLogin signs in with the browser when the session needs the
+// long-lived login and has none that still works. Off a terminal it does
+// nothing, leaving the first request to report the missing login.
+func ensureLongLivedLogin(ctx *CommandContext) error {
+	session, err := ctx.authInfo.Session()
 	if err != nil {
-		return false, err
+		return err
 	}
-	if session.UsesAPIKey() {
-		return true, nil
+	if !usesLongLivedLogin(session) || !ctx.IsInteractive() {
+		return nil
 	}
-	store, err := NewAuthStore(false)
+	transport, err := ctx.longLivedTransport()
 	if err != nil {
-		return false, err
+		return err
 	}
-	_, err = store.GetOAuthCredential(c, session.ProfileName())
-	if ctxErr := c.Err(); ctxErr != nil {
-		return false, ctxErr
+	token, err := transport.Store.LongLivedAccessToken(ctx, transport.Scope, transport.OAuthConfig, transport.Base)
+	if err != nil && !errors.Is(err, auth.ErrLongLivedLoginExpired) {
+		return err
 	}
-	return err == nil, nil
-}
-
-// NewGridManagementClient creates a management API client for the Grid
-// commands the long-lived login covers. It uses that login when the session
-// profile has a valid one and the profile's own credential otherwise.
-func (c *CommandContext) NewGridManagementClient() (*client.ManagementClient, error) {
-	transport, err := c.longLivedTransport()
+	if token != nil {
+		return nil
+	}
+	ctx.LogLine("Signing in with your browser. To use an API key instead, run `baseten auth login --with-api-key` first.")
+	profileName, user, err := loginLongLived(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if transport == nil {
-		return c.NewManagementClient()
-	}
-	token, err := transport.Store.LongLivedAccessToken(c, transport.Scope, transport.OAuthConfig, transport.Base)
-	switch {
-	case errors.Is(err, auth.ErrLongLivedLoginExpired):
-		fallback, fallbackErr := c.hasProfileCredential()
-		if fallbackErr != nil {
-			return nil, fallbackErr
-		}
-		if !fallback {
-			return nil, fmt.Errorf("%w (run `baseten grid setup` to re-authenticate)", err)
-		}
-		return c.NewManagementClient()
-	case err != nil:
-		return nil, err
-	case token == nil:
-		return c.NewManagementClient()
-	}
-	return client.NewManagementClient(client.ManagementClientOptions{
-		BaseURL:    transport.Scope.ManagementURL,
-		DeferAuth:  true,
-		HTTPClient: transport,
-	})
-}
-
-// gridSignedIn reports whether the session profile can authenticate a Grid
-// command now, with its long-lived login or its own OAuth credential.
-func gridSignedIn(ctx *CommandContext) (bool, error) {
-	longLived, err := ctx.longLivedTransport()
-	if err != nil {
-		return false, err
-	}
-	if longLived != nil {
-		token, err := longLived.Store.LongLivedAccessToken(ctx, longLived.Scope, longLived.OAuthConfig, longLived.Base)
-		if err != nil && !errors.Is(err, auth.ErrLongLivedLoginExpired) {
-			return false, err
-		}
-		if token != nil {
-			return true, nil
-		}
-	}
-	transport, _, err := ctx.AuthTransport()
-	if err != nil {
-		return false, err
-	}
-	_, err = transport.AccessToken(ctx)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	return err == nil, nil
+	// Reported on stderr: stdout is for the command's own result.
+	ctx.Logf("Logged in as %s (%s), profile %s\n", deref(user.Email), deref(user.WorkspaceName), profileName)
+	return nil
 }
 
 // logoutLongLived revokes the long-lived session stored for profileName, if
@@ -152,21 +165,15 @@ func logoutLongLived(ctx *CommandContext, store *auth.Store, profileName, remote
 	if err != nil {
 		return err
 	}
-	scope := longLivedScope(remote, profileName)
-	cred, err := store.GetLongLivedCredential(ctx, scope)
+	transport := newLongLivedTransport(ctx, store, remote, profileName)
+	cred, err := store.GetLongLivedCredential(ctx, transport.Scope)
 	if err != nil || cred == nil {
 		return err
-	}
-	transport := &auth.LongLivedTransport{
-		Store:       store,
-		Scope:       scope,
-		OAuthConfig: OAuthConfig(remote.ManagementURL()),
-		Base:        ctx.httpClient().Transport,
 	}
 	if err := revokeLongLivedSession(ctx, transport); err != nil {
 		ctx.Warnf("server-side session revocation failed: %v", err)
 	}
-	return store.ClearLongLivedCredential(ctx, scope)
+	return store.ClearLongLivedCredential(ctx, transport.Scope)
 }
 
 func revokeLongLivedSession(ctx *CommandContext, transport *auth.LongLivedTransport) error {

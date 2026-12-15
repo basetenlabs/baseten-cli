@@ -15,7 +15,7 @@ import (
 )
 
 func init() {
-	Register("grid route list", commandGridRouteList)
+	RegisterLongLived("grid route list", commandGridRouteList)
 	Register("grid route describe", commandGridRouteDescribe)
 	Register("grid route create", commandGridRouteCreate)
 	Register("grid route update", commandGridRouteUpdate)
@@ -23,7 +23,7 @@ func init() {
 }
 
 func commandGridRouteList(ctx *CommandContext, flags *cmd.GridRouteListFlags) error {
-	cl, err := ctx.NewGridManagementClient()
+	cl, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}

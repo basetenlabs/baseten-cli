@@ -9,7 +9,7 @@ import (
 )
 
 func init() {
-	Register("grid connection list", commandGridConnectionList)
+	RegisterLongLived("grid connection list", commandGridConnectionList)
 	Register("grid connection describe", commandGridConnectionDescribe)
 	Register("grid connection create", commandGridConnectionCreate)
 	Register("grid connection update", commandGridConnectionUpdate)
@@ -17,7 +17,7 @@ func init() {
 }
 
 func commandGridConnectionList(ctx *CommandContext, f *cmd.GridConnectionListFlags) error {
-	cl, err := ctx.NewGridManagementClient()
+	cl, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}

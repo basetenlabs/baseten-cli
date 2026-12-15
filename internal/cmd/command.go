@@ -41,6 +41,8 @@ type runner struct {
 	// func(*CommandContext, *T) error stored as any
 	fn       any
 	flagType reflect.Type
+	// longLivedLogin is set by [RegisterLongLived].
+	longLivedLogin bool
 }
 
 var runners = map[string]runner{}
@@ -55,6 +57,15 @@ func Register[T any](path string, fn func(*CommandContext, *T) error) {
 		fn:       fn,
 		flagType: reflect.TypeOf((*T)(nil)).Elem(),
 	}
+}
+
+// RegisterLongLived is [Register] for a command that authenticates with the
+// long-lived login from `baseten grid login` instead of the profile's own.
+func RegisterLongLived[T any](path string, fn func(*CommandContext, *T) error) {
+	Register(path, fn)
+	r := runners[path]
+	r.longLivedLogin = true
+	runners[path] = r
 }
 
 // ExecuteOptions configures command execution.
@@ -242,6 +253,8 @@ func buildCommand(def cmd.Command, parentPath string, options *ExecuteOptions) *
 				OpenURL:      options.OpenURL,
 				strictOutput: options.StrictOutputChecks,
 				authInfo:     authInfo{profileFlag: cmdFlags.Profile},
+
+				longLivedLogin: r.longLivedLogin,
 			}
 			ctx.authInfo.selectProfile = ctx.selectExplicitProfile
 

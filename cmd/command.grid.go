@@ -100,6 +100,30 @@ var commandGrid = Command{
 			},
 		},
 		{
+			Name:    "login",
+			Summary: "Log in for Grid harness commands (PRE-RELEASE)",
+			Description: gridPrereleaseNotice +
+				"Log in to Baseten Grid via browser (OAuth device flow), so that harnesses stay signed in.\n\n" +
+				"This login is used by 'grid setup', 'grid sync' and the harnesses themselves. " +
+				"It is separate from 'baseten auth login', which other commands still need.\n\n" +
+				"The login is stored on the current profile, or the one --profile names. " +
+				"With no profile, a new one named after your email is created and becomes current.",
+			Flags: GridLoginFlags{},
+			Output: &CommandOutput[AuthLoginResult]{
+				TextDescription: "Prints \"Logged in as <email> (<workspace>) as profile <profile>\" to stdout on success.",
+				Examples: []CommandExample{
+					{
+						Description: "Log in for Grid.",
+						Command:     "baseten grid login",
+					},
+				},
+				JQExample: CommandExample{
+					Description: "Print just the profile name.",
+					Command:     "baseten grid login --jq '.profile'",
+				},
+			},
+		},
+		{
 			Name:    "status",
 			Summary: "Inspect local harness configuration (PRE-RELEASE)",
 			Description: gridPrereleaseNotice +
@@ -618,6 +642,11 @@ type GridStatusList struct {
 type GridHarnessFlags struct {
 	Harness   []string `flag:"harness" desc:"Harness to apply to. May be repeated." enum:"claude,codex,opencode,pi"`
 	ConfigDir string   `flag:"config-dir" desc:"Harness configuration directory. Requires exactly one --harness. Defaults to the harness's own location."`
+}
+
+// GridLoginFlags are the flags for `baseten grid login`.
+type GridLoginFlags struct {
+	CommandFlags
 }
 
 // GridTokenFlags are the flags for `baseten grid token`.
