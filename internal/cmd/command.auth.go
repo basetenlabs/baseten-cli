@@ -153,6 +153,12 @@ func revokeOAuthSession(ctx *CommandContext, profileName string) error {
 		OAuthConfig: OAuthConfig(mgmtURL),
 		Base:        ctx.httpClient().Transport,
 	}
+	return sendLogoutRequest(ctx, mgmtURL, transport)
+}
+
+func sendLogoutRequest(ctx *CommandContext, mgmtURL string, transport interface {
+	Do(*http.Request) (*http.Response, error)
+}) error {
 	req, err := http.NewRequestWithContext(
 		ctx.Context, http.MethodPost, mgmtURL+"/v1/users/auth/logout", nil,
 	)

@@ -2,10 +2,6 @@ package cmd
 
 import (
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"strings"
 
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/auth"
@@ -170,27 +166,8 @@ func logoutLongLived(ctx *CommandContext, store *auth.Store, profileName, remote
 	if err != nil || cred == nil {
 		return err
 	}
-	if err := revokeLongLivedSession(ctx, transport); err != nil {
+	if err := sendLogoutRequest(ctx, transport.Scope.ManagementURL, transport); err != nil {
 		ctx.Warnf("server-side session revocation failed: %v", err)
 	}
 	return store.ClearLongLivedCredential(ctx, transport.Scope)
-}
-
-func revokeLongLivedSession(ctx *CommandContext, transport *auth.LongLivedTransport) error {
-	req, err := http.NewRequestWithContext(
-		ctx.Context, http.MethodPost, transport.Scope.ManagementURL+"/v1/users/auth/logout", nil,
-	)
-	if err != nil {
-		return err
-	}
-	resp, err := transport.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return nil
 }

@@ -178,6 +178,23 @@ func keyringDo(ctx context.Context, fn func() error) error {
 	}
 }
 
+// A failed keyring write returns false so the caller can use its plaintext fallback.
+func writeKeyringOAuthCredential(ctx context.Context, service, account string, cred OAuthCredential, warnWriter func(string)) (bool, error) {
+	secret, err := json.Marshal(cred)
+	if err != nil {
+		return false, fmt.Errorf("marshaling credential: %w", err)
+	}
+	keyringErr := keyringDo(ctx, func() error { return keyring.Set(service, account, string(secret)) })
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	inKeyring := keyringErr == nil
+	if !inKeyring && warnWriter != nil {
+		warnWriter("could not store credentials in system keyring, storing in plain text")
+	}
+	return inKeyring, nil
+}
+
 // SetOAuthProfile stores an OAuth credential under name. When switchCurrent is
 // true and explicit profile selection is not required, the profile also becomes
 // the current profile. Tries the keyring first;
@@ -194,18 +211,11 @@ func (s *Store) SetOAuthProfile(ctx context.Context, profileName, remoteURL stri
 
 	profile := Profile{RemoteURL: remoteURL, AuthType: AuthTypeOAuth}
 	if !s.insecureStorage {
-		secretJSON, err := json.Marshal(cred)
+		inKeyring, err := writeKeyringOAuthCredential(ctx, keyringServiceName, profileName, cred, warnWriter)
 		if err != nil {
-			return fmt.Errorf("marshaling credential: %w", err)
+			return err
 		}
-		keyringErr := keyringDo(ctx, func() error { return keyring.Set(keyringServiceName, profileName, string(secretJSON)) })
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if keyringErr != nil {
-			if warnWriter != nil {
-				warnWriter("could not store credentials in system keyring, storing in plain text")
-			}
+		if !inKeyring {
 			profile.InsecureOAuthCredential = &cred
 		}
 	} else {
@@ -254,12 +264,11 @@ func (s *Store) SetAPIKeyProfile(ctx context.Context, profileName, remoteURL, ap
 	return s.saveLocked(af)
 }
 
-// GetOAuthCredential retrieves the OAuth credential for a profile, trying the
-// keyring first, then falling back to the auth.json plaintext field.
-func (s *Store) GetOAuthCredential(ctx context.Context, profileName string) (*OAuthCredential, error) {
+// A failed keyring lookup returns nil, nil so the caller can try its plaintext fallback.
+func readKeyringOAuthCredential(ctx context.Context, service, account string) (*OAuthCredential, error) {
 	var secret string
 	keyringErr := keyringDo(ctx, func() (err error) {
-		secret, err = keyring.Get(keyringServiceName, profileName)
+		secret, err = keyring.Get(service, account)
 		return err
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -271,6 +280,15 @@ func (s *Store) GetOAuthCredential(ctx context.Context, profileName string) (*OA
 			return nil, fmt.Errorf("parsing keyring credential: %w", err)
 		}
 		return &cred, nil
+	}
+	return nil, nil
+}
+
+// GetOAuthCredential retrieves the OAuth credential for a profile, trying the
+// keyring first, then falling back to the auth.json plaintext field.
+func (s *Store) GetOAuthCredential(ctx context.Context, profileName string) (*OAuthCredential, error) {
+	if cred, err := readKeyringOAuthCredential(ctx, keyringServiceName, profileName); err != nil || cred != nil {
+		return cred, err
 	}
 
 	af, err := s.Load()

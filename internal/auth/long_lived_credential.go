@@ -40,20 +40,8 @@ func (s LongLivedCredentialScope) account() string {
 // there is none. Tries the keyring first, then falls back to the auth.json
 // plaintext field.
 func (s *Store) GetLongLivedCredential(ctx context.Context, scope LongLivedCredentialScope) (*OAuthCredential, error) {
-	var secret string
-	keyringErr := keyringDo(ctx, func() (err error) {
-		secret, err = keyring.Get(longLivedCredentialService, scope.account())
-		return err
-	})
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	if keyringErr == nil {
-		var cred OAuthCredential
-		if err := json.Unmarshal([]byte(secret), &cred); err != nil {
-			return nil, fmt.Errorf("parsing keyring credential: %w", err)
-		}
-		return &cred, nil
+	if cred, err := readKeyringOAuthCredential(ctx, longLivedCredentialService, scope.account()); err != nil || cred != nil {
+		return cred, err
 	}
 	af, err := s.Load()
 	if err != nil {
@@ -79,17 +67,9 @@ func (s *Store) SetLongLivedCredential(ctx context.Context, scope LongLivedCrede
 	}
 	inKeyring := false
 	if !s.insecureStorage {
-		secret, err := json.Marshal(cred)
+		inKeyring, err = writeKeyringOAuthCredential(ctx, longLivedCredentialService, scope.account(), cred, warnWriter)
 		if err != nil {
-			return fmt.Errorf("marshaling credential: %w", err)
-		}
-		keyringErr := keyringDo(ctx, func() error { return keyring.Set(longLivedCredentialService, scope.account(), string(secret)) })
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		inKeyring = keyringErr == nil
-		if !inKeyring && warnWriter != nil {
-			warnWriter("could not store credentials in system keyring, storing in plain text")
+			return err
 		}
 	}
 	_, hadPlaintext := af.InsecureLongLivedCredentials[scope.account()]
