@@ -10,10 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/auth"
 	"github.com/basetenlabs/baseten-go/client"
 	"github.com/stretchr/testify/require"
+	"github.com/zalando/go-keyring"
 	"golang.org/x/oauth2"
 )
 
@@ -101,7 +104,9 @@ func TestTransport_APIKeyInjected(t *testing.T) {
 func TestTransport_OAuthBearerInjected(t *testing.T) {
 	s := storeWithConfigDir(t)
 	cred := auth.OAuthCredential{AccessToken: accessToken, RefreshToken: refreshToken}
-	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL, cred, true, nil))
+	require.NoError(t, s.SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+		ProfileName: profileA, RemoteURL: remoteURL, ClientID: cmd.OAuthClientIDDefault, Credential: cred, SwitchCurrent: true,
+	}))
 
 	es := newEchoServer(t)
 	tr := &auth.Transport{
@@ -159,8 +164,10 @@ func TestTransport_OAuthRefreshRotatesStoredToken(t *testing.T) {
 	s := storeWithConfigDir(t)
 	// Blank access token with a refresh token forces oauth2 to refresh
 	// immediately: the library treats a missing access token as invalid.
-	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
-		auth.OAuthCredential{AccessToken: "", RefreshToken: "old-refresh"}, true, nil))
+	require.NoError(t, s.SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+		ProfileName: profileA, RemoteURL: remoteURL, ClientID: cmd.OAuthClientIDDefault, SwitchCurrent: true,
+		Credential: auth.OAuthCredential{AccessToken: "", RefreshToken: "old-refresh"},
+	}))
 
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.NoError(t, r.ParseForm())
@@ -184,7 +191,7 @@ func TestTransport_OAuthRefreshRotatesStoredToken(t *testing.T) {
 	defer resp.Body.Close()
 	require.Equal(t, "Bearer new-access", es.LastAuthHeader)
 
-	stored, err := s.GetOAuthCredential(t.Context(), profileA)
+	stored, err := s.GetOAuthCredential(t.Context(), profileA, cmd.OAuthClientIDDefault)
 	require.NoError(t, err)
 	require.Equal(t, "new-access", stored.AccessToken)
 	require.Equal(t, "new-refresh", stored.RefreshToken)
@@ -192,8 +199,10 @@ func TestTransport_OAuthRefreshRotatesStoredToken(t *testing.T) {
 
 func TestTransport_OAuthRefreshFailureSurfacesError(t *testing.T) {
 	s := storeWithConfigDir(t)
-	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, remoteURL,
-		auth.OAuthCredential{AccessToken: "", RefreshToken: "bad-refresh"}, true, nil))
+	require.NoError(t, s.SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+		ProfileName: profileA, RemoteURL: remoteURL, ClientID: cmd.OAuthClientIDDefault, SwitchCurrent: true,
+		Credential: auth.OAuthCredential{AccessToken: "", RefreshToken: "bad-refresh"},
+	}))
 
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -282,7 +291,9 @@ func TestSession_UsesAPIKey(t *testing.T) {
 	require.False(t, mustResolve(t, "").UsesAPIKey(), "unauthenticated")
 
 	require.NoError(t, s.SetAPIKeyProfile(t.Context(), profileA, remoteURL, apiKeyA, true, nil))
-	require.NoError(t, s.SetOAuthProfile(t.Context(), profileB, remoteURL, auth.OAuthCredential{AccessToken: "token"}, false, nil))
+	require.NoError(t, s.SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+		ProfileName: profileB, RemoteURL: remoteURL, ClientID: cmd.OAuthClientIDDefault, Credential: auth.OAuthCredential{AccessToken: "token"},
+	}))
 	require.True(t, mustResolve(t, profileA).UsesAPIKey())
 	require.False(t, mustResolve(t, profileB).UsesAPIKey())
 
@@ -522,4 +533,99 @@ func TestSession_CacheIdentityWorkloadIdentity(t *testing.T) {
 
 	t.Setenv(auth.WorkloadIdentityTrustRuleIDEnv, "rule-2")
 	require.NotEqual(t, first, mustResolve(t, "").CacheIdentity())
+}
+
+func TestTransport_OAuthLogins(t *testing.T) {
+	current := func(prefix string) *auth.OAuthCredential {
+		return &auth.OAuthCredential{AccessToken: prefix + "-access", RefreshToken: prefix + "-refresh", Expiry: time.Now().Add(time.Hour)}
+	}
+	expired := func(prefix string) *auth.OAuthCredential {
+		return &auth.OAuthCredential{AccessToken: prefix + "-old", RefreshToken: prefix + "-refresh", Expiry: time.Now().Add(-time.Hour)}
+	}
+	preferred := []cmd.OAuthLogin{cmd.OAuthLoginGrid, cmd.OAuthLoginDefault}
+	for name, tc := range map[string]struct {
+		standard, longLived *auth.OAuthCredential
+		logins              []cmd.OAuthLogin
+		wantToken           string
+		wantRefreshClient   string
+		wantErr             string
+	}{
+		"standard by default":                    {standard: current("standard"), longLived: current("long"), wantToken: "standard-access"},
+		"standard refreshed as default client":   {standard: expired("standard"), wantToken: "refreshed-baseten-cli", wantRefreshClient: "baseten-cli"},
+		"standard ignores long-lived":            {longLived: current("long"), wantErr: "profile \"alice@example.com\" has no login for this command; run `baseten auth login`"},
+		"preferred uses current long-lived":      {standard: current("standard"), longLived: current("long"), logins: preferred, wantToken: "long-access"},
+		"preferred uses current standard":        {standard: current("standard"), longLived: expired("long"), logins: preferred, wantToken: "standard-access"},
+		"preferred refreshes long-lived first":   {standard: expired("standard"), longLived: expired("long"), logins: preferred, wantToken: "refreshed-baseten-cli-long-lived", wantRefreshClient: "baseten-cli-long-lived"},
+		"preferred falls back to standard":       {standard: expired("standard"), logins: preferred, wantToken: "refreshed-baseten-cli", wantRefreshClient: "baseten-cli"},
+		"preferred without either login":         {logins: preferred, wantErr: "run `baseten grid login`"},
+		"long-lived only ignores standard":       {standard: current("standard"), logins: []cmd.OAuthLogin{cmd.OAuthLoginGrid}, wantErr: "profile \"alice@example.com\" has no login for this command; run `baseten grid login`"},
+		"long-lived refresh failure names login": {longLived: &auth.OAuthCredential{RefreshToken: "revoked"}, logins: preferred, wantErr: "run `baseten grid login` to re-authenticate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keyring.MockInit()
+			s := storeWithConfigDir(t)
+			if tc.longLived != nil {
+				setOAuthLogin(t, s, remoteURL, "user-a", cmd.OAuthLoginGrid.ClientID, *tc.longLived)
+			}
+			if tc.standard != nil {
+				setOAuthLogin(t, s, remoteURL, "user-a", cmd.OAuthClientIDDefault, *tc.standard)
+			}
+			if tc.longLived == nil && tc.standard == nil {
+				// A long-lived login made the profile, then went missing.
+				setOAuthLogin(t, s, remoteURL, "user-a", cmd.OAuthLoginGrid.ClientID, auth.OAuthCredential{})
+				require.NoError(t, keyring.Delete(longLivedKeyringService, profileA))
+			}
+
+			var refreshClient string
+			tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, r.ParseForm())
+				refreshClient = r.Form.Get("client_id")
+				if user, _, ok := r.BasicAuth(); ok {
+					refreshClient = user
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if r.Form.Get("refresh_token") == "revoked" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": "refreshed-" + refreshClient, "refresh_token": "new-refresh", "token_type": "Bearer", "expires_in": 3600,
+				})
+			}))
+			defer tokenSrv.Close()
+
+			tr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig(tokenSrv.URL), OAuthLogins: tc.logins}
+			token, err := tr.AccessToken(t.Context())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantToken, token.Token)
+			require.Equal(t, tc.wantRefreshClient, refreshClient)
+			if tc.wantRefreshClient != "" {
+				// The refreshed credential is saved for the client that refreshed it.
+				stored, err := s.GetOAuthCredential(t.Context(), profileA, tc.wantRefreshClient)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantToken, stored.AccessToken)
+			}
+		})
+	}
+}
+
+func TestTransport_OAuthLogins_ErrorLoginCommandOverride(t *testing.T) {
+	keyring.MockInit()
+	s := storeWithConfigDir(t)
+	setOAuthLogin(t, s, remoteURL, "user-a", cmd.OAuthClientIDDefault, auth.OAuthCredential{AccessToken: "standard-access"})
+	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
+
+	tr := &auth.Transport{Session: mustResolve(t, profileA), OAuthConfig: newOAuthConfig("http://unused/token"), OAuthLogins: []cmd.OAuthLogin{cmd.OAuthLoginGrid}}
+	_, err := tr.AccessToken(t.Context())
+	require.ErrorContains(t, err, "run `baseten-internal grid login`")
+
+	require.NoError(t, s.RemoveProfile(t.Context(), profileA))
+	tr = &auth.Transport{Session: mustResolve(t, ""), OAuthLogins: []cmd.OAuthLogin{cmd.OAuthLoginGrid}}
+	_, err = tr.AccessToken(t.Context())
+	require.EqualError(t, err, "not logged in; run `baseten-internal grid login`")
 }

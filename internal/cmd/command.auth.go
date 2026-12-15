@@ -113,8 +113,12 @@ func commandAuthLogout(ctx *CommandContext, flags *cmd.AuthLogoutFlags) error {
 		return fmt.Errorf("profile %q not found", profileName)
 	}
 
-	if profile.AuthType == auth.AuthTypeOAuth {
-		if err := revokeOAuthSession(ctx, profileName); err != nil {
+	// Each OAuth login on the profile is its own server-side session.
+	for _, login := range knownOAuthLogins {
+		if !profile.HasOAuthCredential(login.ClientID) {
+			continue
+		}
+		if err := revokeOAuthSession(ctx, profileName, login); err != nil {
 			ctx.Warnf("server-side session revocation failed: %v", err)
 		}
 	}
@@ -134,7 +138,24 @@ func commandAuthLogout(ctx *CommandContext, flags *cmd.AuthLogoutFlags) error {
 	return nil
 }
 
-func revokeOAuthSession(ctx *CommandContext, profileName string) error {
+// knownOAuthLogins are the logins a profile may hold.
+var knownOAuthLogins = []cmd.OAuthLogin{cmd.OAuthLoginDefault, cmd.OAuthLoginGrid}
+
+// oauthLoginNames returns the names of the OAuth logins profile holds, or nil
+// when it does not authenticate with OAuth.
+func oauthLoginNames(profile auth.Profile) []string {
+	clientIDs := profile.OAuthClientIDs()
+	var names []string
+	for _, login := range knownOAuthLogins {
+		if slices.Contains(clientIDs, login.ClientID) {
+			names = append(names, login.Name)
+		}
+	}
+	return names
+}
+
+// revokeOAuthSession ends the server-side session of the profile's login.
+func revokeOAuthSession(ctx *CommandContext, profileName string, login cmd.OAuthLogin) error {
 	session, err := auth.ResolveSession(profileName, "")
 	if err != nil {
 		return err
@@ -147,6 +168,7 @@ func revokeOAuthSession(ctx *CommandContext, profileName string) error {
 	transport := &auth.Transport{
 		Session:     session,
 		OAuthConfig: OAuthConfig(mgmtURL),
+		OAuthLogins: []cmd.OAuthLogin{login},
 		Base:        ctx.httpClient().Transport,
 	}
 	req, err := http.NewRequestWithContext(
@@ -316,6 +338,7 @@ func commandAuthStatus(ctx *CommandContext, flags *cmd.AuthStatusFlags) error {
 		return auth.NewErrProfileNotFound(names, profileName)
 	}
 
+	logins := oauthLoginNames(profile)
 	if ctx.JSON {
 		ctx.OutputJSON(cmd.AuthStatusResult{
 			Profile:                profileName,
@@ -323,9 +346,14 @@ func commandAuthStatus(ctx *CommandContext, flags *cmd.AuthStatusFlags) error {
 			AuthType:               string(profile.AuthType),
 			RequireExplicitProfile: af.RequireExplicitProfile,
 			Source:                 "profile",
+			Logins:                 logins,
 		})
 	} else {
 		ctx.Outputf("%s\n  Remote: %s\n  Auth type: %s\n", profileName, hyperlink(ctx.Stdout, profile.RemoteURL), profile.AuthType)
+		// The standard login alone goes without saying.
+		if len(logins) > 0 && !slices.Equal(logins, []string{cmd.OAuthLoginDefault.Name}) {
+			ctx.Outputf("  Logins: %s\n", strings.Join(logins, ", "))
+		}
 		if af.RequireExplicitProfile {
 			ctx.OutputLine("  Explicit profile selection: required")
 		}
@@ -393,16 +421,24 @@ func commandAuthList(ctx *CommandContext, flags *cmd.AuthListFlags) error {
 	names := slices.Sorted(maps.Keys(af.Profiles))
 	result := cmd.AuthListResult{Profiles: make([]cmd.AuthListProfile, 0, len(names))}
 	allDefaultRemote := true
+	// The standard login alone goes without saying, so text output shows logins
+	// only when some profile has another.
+	showLogins := false
 	for _, name := range names {
 		profile := af.Profiles[name]
+		logins := oauthLoginNames(profile)
 		result.Profiles = append(result.Profiles, cmd.AuthListProfile{
 			Profile:   name,
 			RemoteURL: profile.RemoteURL,
 			AuthType:  string(profile.AuthType),
 			Current:   inUse == name,
+			Logins:    logins,
 		})
 		if profile.RemoteURL != "https://app.baseten.co" {
 			allDefaultRemote = false
+		}
+		if len(logins) > 0 && !slices.Equal(logins, []string{cmd.OAuthLoginDefault.Name}) {
+			showLogins = true
 		}
 	}
 
@@ -419,17 +455,23 @@ func commandAuthList(ctx *CommandContext, flags *cmd.AuthListFlags) error {
 	if allDefaultRemote {
 		headers = []string{"", "PROFILE", "AUTH TYPE"}
 	}
+	if showLogins {
+		headers = append(headers, "LOGINS")
+	}
 	rows := make([][]string, 0, len(result.Profiles))
 	for _, p := range result.Profiles {
 		marker := ""
 		if p.Current {
 			marker = "*"
 		}
+		row := []string{marker, p.Profile, p.RemoteURL, p.AuthType}
 		if allDefaultRemote {
-			rows = append(rows, []string{marker, p.Profile, p.AuthType})
-		} else {
-			rows = append(rows, []string{marker, p.Profile, p.RemoteURL, p.AuthType})
+			row = []string{marker, p.Profile, p.AuthType}
 		}
+		if showLogins {
+			row = append(row, strings.Join(p.Logins, ", "))
+		}
+		rows = append(rows, row)
 	}
 	ctx.OutputTable(TableOutput{Headers: headers, Rows: rows})
 	return nil
@@ -442,18 +484,34 @@ func openBrowserURL(url string) error {
 }
 
 func loginWeb(ctx *CommandContext, store *auth.Store, remote *Remote, flags *cmd.AuthLoginFlags) error {
-	profileName, user, err := loginWebProfile(ctx, store, remote, flags)
+	profileName, user, err := loginWebProfile(ctx, store, remote, webLoginOptions{
+		OAuthLogin: cmd.OAuthLoginDefault,
+		Profile:    flags.Profile,
+		NoSwitch:   flags.NoSwitch,
+	})
 	if err != nil {
 		return err
 	}
 	return writeLoginResult(ctx, profileName, user)
 }
 
+// webLoginOptions are the options for loginWebProfile.
+type webLoginOptions struct {
+	// OAuthLogin is the login to sign in with.
+	OAuthLogin cmd.OAuthLogin
+	// Profile is the profile to store the login under. Empty names one after
+	// the account's email.
+	Profile string
+	// NoSwitch keeps the current profile as it is.
+	NoSwitch bool
+}
+
 // loginWebProfile signs in with the browser and stores the profile, leaving
 // the caller to report it.
-func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, flags *cmd.AuthLoginFlags) (string, *managementapi.UserInfo, error) {
+func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, opts webLoginOptions) (string, *managementapi.UserInfo, error) {
 	mgmtURL := remote.ManagementURL()
 	cfg := OAuthConfig(mgmtURL)
+	cfg.ClientID = opts.OAuthLogin.ClientID
 	oauthCtx := auth.OAuthContext(ctx.Context, ctx.httpClient().Transport)
 	devResp, err := cfg.DeviceAuth(oauthCtx)
 	if err != nil {
@@ -478,7 +536,10 @@ func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, fla
 		ctx.VerboseLogf("access token claims: %s\n", claims)
 	}
 
-	cl, err := ctx.NewManagementClientWithAuth(mgmtURL, "Bearer "+token.AccessToken)
+	cl, err := ctx.NewManagementClientWithOptions(ManagementClientOptions{
+		ManagementURL: mgmtURL,
+		Authorization: "Bearer " + token.AccessToken,
+	})
 	if err != nil {
 		return "", nil, err
 	}
@@ -488,7 +549,7 @@ func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, fla
 	}
 
 	email := deref(user.Email)
-	profileName := flags.Profile
+	profileName := opts.Profile
 	if profileName == "" {
 		if email == "" {
 			return "", nil, fmt.Errorf("could not determine a profile name from the account; pass --profile")
@@ -496,17 +557,45 @@ func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, fla
 		profileName = defaultProfileName(email, remote)
 	}
 
-	warnWriter := ctx.Warn
+	// A profile stored before user IDs were recorded holds only a default
+	// login. Another client's login keeps it only if it is the same user's,
+	// which its own credential is asked for. If that fails, the profile is
+	// replaced, losing nothing that still worked.
+	if existing, ok := store.GetProfile(profileName); ok && opts.OAuthLogin.ClientID != cmd.OAuthClientIDDefault &&
+		existing.AuthType == auth.AuthTypeOAuth && existing.UserID == "" && existing.RemoteURL == remote.RemoteURL() {
+		existingCl, err := ctx.NewManagementClientWithOptions(ManagementClientOptions{
+			Profile:             profileName,
+			OAuthLoginsOverride: []cmd.OAuthLogin{cmd.OAuthLoginDefault},
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if existingUser, err := existingCl.API().GetUsersMe(ctx.Context); err == nil {
+			if err := store.SetProfileUserID(profileName, existingUser.UserId); err != nil {
+				return "", nil, err
+			}
+		} else {
+			ctx.VerboseLogf("could not identify the user of profile %s: %v\n", profileName, err)
+		}
+	}
+
 	// The profile may have been another user's.
 	if err := clearCachedTokens(ctx, store, profileName); err != nil {
 		return "", nil, err
 	}
-	cred := auth.OAuthCredential{
-		AccessToken:  token.AccessToken,
-		RefreshToken: token.RefreshToken,
-		Expiry:       token.Expiry,
-	}
-	if err := store.SetOAuthProfile(ctx, profileName, remote.RemoteURL(), cred, !flags.NoSwitch, warnWriter); err != nil {
+	if err := store.SetOAuthProfile(ctx, auth.SetOAuthProfileOptions{
+		ProfileName: profileName,
+		RemoteURL:   remote.RemoteURL(),
+		UserID:      user.UserId,
+		ClientID:    opts.OAuthLogin.ClientID,
+		Credential: auth.OAuthCredential{
+			AccessToken:  token.AccessToken,
+			RefreshToken: token.RefreshToken,
+			Expiry:       token.Expiry,
+		},
+		SwitchCurrent: !opts.NoSwitch,
+		WarnWriter:    ctx.Warn,
+	}); err != nil {
 		return "", nil, err
 	}
 
@@ -536,7 +625,10 @@ func loginAPIKey(ctx *CommandContext, store *auth.Store, remote *Remote, flags *
 		return fmt.Errorf("API key cannot be empty")
 	}
 
-	cl, err := ctx.NewManagementClientWithAuth(remote.ManagementURL(), "Api-Key "+apiKey)
+	cl, err := ctx.NewManagementClientWithOptions(ManagementClientOptions{
+		ManagementURL: remote.ManagementURL(),
+		Authorization: "Api-Key " + apiKey,
+	})
 	if err != nil {
 		return err
 	}

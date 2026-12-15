@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-go/client"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 	"golang.org/x/oauth2"
@@ -302,8 +304,13 @@ func (r oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 type Transport struct {
 	Session *Session
 
-	// OAuthConfig is the OAuth2 configuration used for token refresh.
+	// OAuthConfig is the OAuth2 configuration used for token refresh. Its
+	// client ID is replaced by the chosen login's.
 	OAuthConfig *oauth2.Config
+
+	// OAuthLogins are the logins an OAuth profile may authenticate with, most
+	// preferred first. Nil means [cmd.OAuthLoginDefault] alone.
+	OAuthLogins []cmd.OAuthLogin
 
 	// WorkloadIdentity exchanges and caches access tokens for a workload
 	// identity session. Required when the session uses workload identity.
@@ -410,8 +417,12 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		return token, err
 	}
 
+	logins := t.OAuthLogins
+	if len(logins) == 0 {
+		logins = []cmd.OAuthLogin{cmd.OAuthLoginDefault}
+	}
 	if t.Session.profileName == "" {
-		loginCommand, overridden := errorLoginCommand("baseten auth login")
+		loginCommand, overridden := errorLoginCommand(logins[0].Command)
 		if overridden {
 			return client.AccessToken{}, fmt.Errorf("not logged in; run `%s`", loginCommand)
 		}
@@ -436,7 +447,7 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		if t.OAuthConfig == nil {
 			return client.AccessToken{}, fmt.Errorf("OAuth credential requires OAuthConfig to be set on Transport")
 		}
-		cred, err := t.Session.store.GetOAuthCredential(ctx, profileName)
+		login, cred, err := t.chooseOAuthCredential(ctx, profileName, profile, logins)
 		if err != nil {
 			return client.AccessToken{}, err
 		}
@@ -446,10 +457,12 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 			Expiry:       cred.Expiry,
 			TokenType:    "Bearer",
 		}
-		src := t.OAuthConfig.TokenSource(OAuthContext(ctx, t.base()), token)
-		newToken, err := src.Token()
+		// A credential is refreshed by the client it was issued to.
+		config := *t.OAuthConfig
+		config.ClientID = login.ClientID
+		newToken, err := config.TokenSource(OAuthContext(ctx, t.base()), token).Token()
 		if err != nil {
-			loginCommand, _ := errorLoginCommand("baseten auth login")
+			loginCommand, _ := errorLoginCommand(login.Command)
 			return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `%s` to re-authenticate)", err, loginCommand)
 		}
 		if newToken.AccessToken != cred.AccessToken {
@@ -458,7 +471,7 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 				RefreshToken: newToken.RefreshToken,
 				Expiry:       newToken.Expiry,
 			}
-			if err := t.Session.store.SetOAuthProfile(ctx, profileName, profile.RemoteURL, updated, false, nil); err != nil {
+			if err := t.Session.store.SetOAuthCredential(ctx, profileName, login.ClientID, updated, nil); err != nil {
 				return client.AccessToken{}, fmt.Errorf("storing refreshed credential: %w", err)
 			}
 		}
@@ -467,6 +480,46 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 	default:
 		return client.AccessToken{}, fmt.Errorf("unknown auth type %q", profile.AuthType)
 	}
+}
+
+// chooseOAuthCredential returns the profile's credential for the first of
+// logins whose access token is still current, or else for the first of logins
+// it holds a credential for, which the caller refreshes. The other logins are
+// not tried if that refresh fails.
+func (t *Transport) chooseOAuthCredential(ctx context.Context, profileName string, profile Profile, logins []cmd.OAuthLogin) (cmd.OAuthLogin, *OAuthCredential, error) {
+	var fallback cmd.OAuthLogin
+	var fallbackCred *OAuthCredential
+	var firstErr error
+	for _, login := range logins {
+		if !profile.HasOAuthCredential(login.ClientID) {
+			continue
+		}
+		cred, err := t.Session.store.GetOAuthCredential(ctx, profileName, login.ClientID)
+		if errors.Is(err, ErrNoOAuthCredential) {
+			// The profile records a credential that is gone, such as one
+			// deleted from the keyring.
+			loginCommand, _ := errorLoginCommand(login.Command)
+			firstErr = cmp.Or(firstErr, fmt.Errorf("%w; run `%s`", err, loginCommand))
+			continue
+		}
+		if err != nil {
+			return cmd.OAuthLogin{}, nil, err
+		}
+		if (&oauth2.Token{AccessToken: cred.AccessToken, Expiry: cred.Expiry}).Valid() {
+			return login, cred, nil
+		}
+		if fallbackCred == nil {
+			fallback, fallbackCred = login, cred
+		}
+	}
+	switch {
+	case fallbackCred != nil:
+		return fallback, fallbackCred, nil
+	case firstErr != nil:
+		return cmd.OAuthLogin{}, nil, firstErr
+	}
+	loginCommand, _ := errorLoginCommand(logins[0].Command)
+	return cmd.OAuthLogin{}, nil, fmt.Errorf("profile %q has no login for this command; run `%s`", profileName, loginCommand)
 }
 
 // IsTokenExchangeRefused reports whether err carries the token exchange's
