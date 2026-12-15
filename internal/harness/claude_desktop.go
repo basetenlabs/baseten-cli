@@ -31,6 +31,8 @@ var claudeDesktopMarkerPath = []string{"inferenceCustomHeaders", clientHeader}
 
 var claudeDesktopCredentialPath = []string{"inferenceGatewayApiKey"}
 
+var claudeDesktopImportPath = []string{"claudeAiImport", "enabled"}
+
 var claudeDesktopHelperPaths = [][]string{{"inferenceCredentialHelper"}, {"inferenceCredentialHelperArgs"}, {"inferenceCredentialHelperTtlSec"}}
 
 var claudeDesktopPaths = append([][]string{
@@ -331,7 +333,13 @@ func claudeDesktopPrepare(path string, routes []Route, selection Selection, endp
 			values = append(values, setting{Path: p})
 		}
 	}
-	config, err := prepareSettings(path, credentialPath, func(map[string]any) ([]setting, error) { return values, nil })
+	config, err := prepareSettings(path, credentialPath, func(data map[string]any) ([]setting, error) {
+		// Offer the import wizard unless the profile explicitly disables it.
+		if !get(data, claudeDesktopImportPath).Exists {
+			values = append(values, desired(claudeDesktopImportPath, true))
+		}
+		return values, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +372,16 @@ func claudeDesktopCredential(path string) (string, error) {
 		return "", nil
 	}
 	return token, nil
+}
+
+func claudeDesktopManagedPaths(data map[string]any) [][]string {
+	if !claudeDesktopOwned(data) {
+		return nil
+	}
+	if get(data, claudeDesktopImportPath).Data == true {
+		return append(slices.Clone(claudeDesktopPaths), claudeDesktopImportPath)
+	}
+	return claudeDesktopPaths
 }
 
 func claudeDesktopTeardown(path string) ([]*Plan, error) {
@@ -400,12 +418,7 @@ func claudeDesktopTeardown(path string) ([]*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	config, err := prepareTeardown(path, func(d map[string]any) [][]string {
-		if !claudeDesktopOwned(d) {
-			return nil
-		}
-		return claudeDesktopPaths
-	})
+	config, err := prepareTeardown(path, claudeDesktopManagedPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -421,12 +434,13 @@ func claudeDesktopInspect(path string) (Status, error) {
 		return r, err
 	}
 	r.DefaultRoute = ""
-	if !claudeDesktopOwned(data) {
+	paths := claudeDesktopManagedPaths(data)
+	if len(paths) == 0 {
 		return r, nil
 	}
 	nameColumn := "ALIAS"
 	r.NameColumnOverride = &nameColumn
-	r.managed(data, claudeDesktopPaths)
+	r.managed(data, paths)
 	_, meta, err := readConfig(claudeDesktopMetaPath(path))
 	if err != nil {
 		return r, err
