@@ -449,9 +449,17 @@ func (s *Store) GetOAuthCredential(ctx context.Context, profileName, clientID st
 	noCredential := fmt.Errorf("%w found for profile %q", ErrNoOAuthCredential, profileName)
 	if clientID != cmd.OAuthClientIDDefault {
 		noCredential = fmt.Errorf("%w found for client %q in profile %q", ErrNoOAuthCredential, clientID, profileName)
+	}
+	if profile, ok := s.GetProfile(profileName); ok {
+		// A plaintext credential is the latest one saved, since saving one in
+		// the keyring removes it, so it wins over a keyring entry left from
+		// before.
+		if cred := profile.insecureOAuthCredential(clientID); cred != nil {
+			return cred, nil
+		}
 		// Only the default client's credential predates the recorded clients,
 		// so other clients' are not looked up in the keyring unless recorded.
-		if profile, ok := s.GetProfile(profileName); ok && !profile.HasOAuthCredential(clientID) {
+		if clientID != cmd.OAuthClientIDDefault && !profile.HasOAuthCredential(clientID) {
 			return nil, noCredential
 		}
 	}
@@ -475,15 +483,10 @@ func (s *Store) GetOAuthCredential(ctx context.Context, profileName, clientID st
 	if err != nil {
 		return nil, err
 	}
-	profile, ok := af.Profiles[profileName]
-	if !ok {
+	if _, ok := af.Profiles[profileName]; !ok {
 		return nil, fmt.Errorf("no profile named %q", profileName)
 	}
-	cred := profile.insecureOAuthCredential(clientID)
-	if cred == nil {
-		return nil, noCredential
-	}
-	return cred, nil
+	return nil, noCredential
 }
 
 // GetAPIKey retrieves the API key for a profile, trying the keyring first, then

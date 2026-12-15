@@ -559,8 +559,9 @@ func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, opt
 
 	// A profile stored before user IDs were recorded holds only a default
 	// login. Another client's login keeps it only if it is the same user's,
-	// which its own credential is asked for. If that fails, the profile is
-	// replaced, losing nothing that still worked.
+	// which its own credential is asked for. If that login no longer works, the
+	// profile is replaced, losing nothing; if the answer is unknown, nothing is
+	// changed.
 	if existing, ok := store.GetProfile(profileName); ok && opts.OAuthLogin.ClientID != cmd.OAuthClientIDDefault &&
 		existing.AuthType == auth.AuthTypeOAuth && existing.UserID == "" && existing.RemoteURL == remote.RemoteURL() {
 		existingCl, err := ctx.NewManagementClientWithOptions(ManagementClientOptions{
@@ -570,12 +571,19 @@ func loginWebProfile(ctx *CommandContext, store *auth.Store, remote *Remote, opt
 		if err != nil {
 			return "", nil, err
 		}
-		if existingUser, err := existingCl.API().GetUsersMe(ctx.Context); err == nil {
+		existingUser, err := existingCl.API().GetUsersMe(ctx.Context)
+		var rejected *managementapi.ResponseError
+		switch {
+		case err == nil:
 			if err := store.SetProfileUserID(profileName, existingUser.UserId); err != nil {
 				return "", nil, err
 			}
-		} else {
-			ctx.VerboseLogf("could not identify the user of profile %s: %v\n", profileName, err)
+		// The credential is gone, its refresh was refused, or its token was.
+		case errors.Is(err, auth.ErrNoOAuthCredential), auth.IsOAuthRefreshRefused(err),
+			errors.As(err, &rejected) && rejected.StatusCode == http.StatusUnauthorized:
+			ctx.VerboseLogf("the existing login of profile %s no longer works: %v\n", profileName, err)
+		default:
+			return "", nil, fmt.Errorf("checking whose profile %s is: %w; try again", profileName, err)
 		}
 	}
 

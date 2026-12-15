@@ -560,6 +560,18 @@ func TestTransport_OAuthLogins(t *testing.T) {
 		"preferred without either login":         {logins: preferred, wantErr: "run `baseten grid login`"},
 		"long-lived only ignores standard":       {standard: current("standard"), logins: []cmd.OAuthLogin{cmd.OAuthLoginGrid}, wantErr: "profile \"alice@example.com\" has no login for this command; run `baseten grid login`"},
 		"long-lived refresh failure names login": {longLived: &auth.OAuthCredential{RefreshToken: "revoked"}, logins: preferred, wantErr: "run `baseten grid login` to re-authenticate"},
+		"preferred falls back after a refused refresh": {
+			standard: expired("standard"), longLived: &auth.OAuthCredential{RefreshToken: "revoked"}, logins: preferred,
+			wantToken: "refreshed-baseten-cli", wantRefreshClient: "baseten-cli",
+		},
+		"long-lived only does not fall back": {
+			standard: expired("standard"), longLived: &auth.OAuthCredential{RefreshToken: "revoked"}, logins: []cmd.OAuthLogin{cmd.OAuthLoginGrid},
+			wantErr: "run `baseten grid login` to re-authenticate",
+		},
+		"preferred does not fall back after a server error": {
+			standard: expired("standard"), longLived: &auth.OAuthCredential{RefreshToken: "unavailable"}, logins: preferred,
+			wantErr: "run `baseten grid login` to re-authenticate",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			keyring.MockInit()
@@ -584,9 +596,13 @@ func TestTransport_OAuthLogins(t *testing.T) {
 					refreshClient = user
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if r.Form.Get("refresh_token") == "revoked" {
+				switch r.Form.Get("refresh_token") {
+				case "revoked":
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+					return
+				case "unavailable":
+					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{

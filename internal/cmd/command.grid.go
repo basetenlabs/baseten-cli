@@ -407,8 +407,12 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		return cmd.NewErrUsagef("harness setup needs a stored profile or an API key; workload identity " +
 			"credentials are short-lived and cannot be installed in a harness")
 	}
+	// Only an API key session has a key to install, which no login provides.
+	if f.UseSessionCredential && !session.UsesAPIKey() {
+		return errors.New("the session has no API key to install; set BASETEN_API_KEY or use an API-key profile")
+	}
 	// A dry run changes nothing, so it does not log in.
-	if !f.DryRun {
+	if !f.DryRun && !f.UseSessionCredential {
 		if err := gridEnsureLogin(ctx); err != nil {
 			return err
 		}

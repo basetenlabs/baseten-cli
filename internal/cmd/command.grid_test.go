@@ -689,6 +689,27 @@ func Test_Grid_Login_ProfileWithStandardLogin(t *testing.T) {
 	profile, _ = store.GetProfile("alice")
 	h.Require.Equal([]string{public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
 	h.Require.Equal("user-b", profile.UserID)
+
+	// When the old login's user cannot be told, nothing changes.
+	oldLoginStatus := http.StatusInternalServerError
+	api.SetRouteFunc("GET", "/v1/users/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer standard-access" {
+			w.WriteHeader(oldLoginStatus)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "user-a", "email": "user@example.com", "workspace_name": "my-workspace"})
+	})
+	setOAuthLogin(t, "alice", api.URL, "", public.OAuthLoginDefault, "standard-access")
+	h.Require.ErrorContains(h.Execute("grid", "login", "--profile", "alice"), "checking whose profile alice is")
+	profile, _ = store.GetProfile("alice")
+	h.Require.Equal([]string{public.OAuthClientIDDefault}, profile.OAuthClientIDs())
+
+	// An old login that is rejected is replaced.
+	oldLoginStatus = http.StatusUnauthorized
+	h.Require.NoError(h.Execute("grid", "login", "--profile", "alice"))
+	profile, _ = store.GetProfile("alice")
+	h.Require.Equal([]string{public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
 }
 
 func Test_Grid_CommandLogins(t *testing.T) {
@@ -772,6 +793,22 @@ func Test_Grid_Sync_LogsInWhenGridLoginExpired(t *testing.T) {
 	cred, err = store.GetOAuthCredential(t.Context(), "alice", public.OAuthClientIDDefault)
 	h.Require.NoError(err)
 	h.Require.Equal("standard-access", cred.AccessToken)
+}
+
+func Test_Grid_Setup_LogsInToTheSelectedProfile(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	store := configDirStore(t)
+	setOAuthLogin(t, "bob", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	h.Require.NoError(store.SetRequireExplicitProfile(true))
+	setDeviceLoginRoutes(api, "grid-access", nil)
+	// One answer selects bob; selecting again after logging in would find none.
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", t.TempDir(), "--yes"))
+	h.Require.Equal("bob", harnessRecordFile(t).Harnesses["claude"].Profile)
+	profile, _ := store.GetProfile("bob")
+	h.Require.Equal([]string{public.OAuthClientIDDefault, public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
 }
 
 func Test_Grid_Setup_RequiresHarnessWhenNotInteractive(t *testing.T) {
@@ -5006,10 +5043,18 @@ func Test_Grid_Setup_UseSessionCredentialRequiresAPIKey(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "no API key to install")
 	h.Require.NoFileExists(path)
 
-	// Neither does an unauthenticated session, which cannot list teams at all.
+	// Neither does an unauthenticated session.
 	h.Require.NoError(configDirStore(t).RemoveProfile(t.Context(), "alice"))
 	h.Require.Error(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--use-session-credential", "--dry-run"))
-	h.Require.Contains(h.Stderr.String(), "not logged in")
+	h.Require.Contains(h.Stderr.String(), "no API key to install")
+	h.Require.NoFileExists(path)
+
+	// On a terminal, setup does not log in for a key no login provides.
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	h.Context = internalcmd.WithPromptAnswers(h.Context)
+	h.Require.Error(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--use-session-credential", "--yes"))
+	h.Require.Contains(h.Stderr.String(), "no API key to install")
+	h.Require.Empty(h.OpenedURLs)
 	h.Require.NoFileExists(path)
 }
 

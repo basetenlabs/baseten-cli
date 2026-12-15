@@ -64,6 +64,9 @@ func gridLogin(ctx *CommandContext, remoteURL string, noSwitch, insecureStorage 
 	if err != nil {
 		return "", nil, err
 	}
+	// The rest of the command uses the profile logged in to, rather than
+	// selecting one again, which could prompt for a different one.
+	ctx.authInfo.profileFlag = profileName
 	ctx.authInfo.Reset()
 	return profileName, user, nil
 }

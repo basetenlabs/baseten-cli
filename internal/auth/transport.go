@@ -447,48 +447,37 @@ func (t *Transport) AccessToken(ctx context.Context) (client.AccessToken, error)
 		if t.OAuthConfig == nil {
 			return client.AccessToken{}, fmt.Errorf("OAuth credential requires OAuthConfig to be set on Transport")
 		}
-		login, cred, err := t.chooseOAuthCredential(ctx, profileName, profile, logins)
+		creds, err := t.oauthCredentials(ctx, profileName, profile, logins)
 		if err != nil {
 			return client.AccessToken{}, err
 		}
-		token := &oauth2.Token{
-			AccessToken:  cred.AccessToken,
-			RefreshToken: cred.RefreshToken,
-			Expiry:       cred.Expiry,
-			TokenType:    "Bearer",
-		}
-		// A credential is refreshed by the client it was issued to.
-		config := *t.OAuthConfig
-		config.ClientID = login.ClientID
-		newToken, err := config.TokenSource(OAuthContext(ctx, t.base()), token).Token()
-		if err != nil {
-			loginCommand, _ := errorLoginCommand(login.Command)
-			return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `%s` to re-authenticate)", err, loginCommand)
-		}
-		if newToken.AccessToken != cred.AccessToken {
-			updated := OAuthCredential{
-				AccessToken:  newToken.AccessToken,
-				RefreshToken: newToken.RefreshToken,
-				Expiry:       newToken.Expiry,
+		for i, c := range creds {
+			token, err := t.refreshOAuthCredential(ctx, profileName, c)
+			// Only the refresh is retried with the next login, and only when the
+			// token endpoint refused it; no request has been sent yet.
+			if err != nil && i < len(creds)-1 && IsOAuthRefreshRefused(err) {
+				continue
 			}
-			if err := t.Session.store.SetOAuthCredential(ctx, profileName, login.ClientID, updated, nil); err != nil {
-				return client.AccessToken{}, fmt.Errorf("storing refreshed credential: %w", err)
-			}
+			return token, err
 		}
-		return client.AccessToken{Token: newToken.AccessToken, ExpiresAt: newToken.Expiry}, nil
+		return client.AccessToken{}, ErrNoOAuthCredential
 
 	default:
 		return client.AccessToken{}, fmt.Errorf("unknown auth type %q", profile.AuthType)
 	}
 }
 
-// chooseOAuthCredential returns the profile's credential for the first of
-// logins whose access token is still current, or else for the first of logins
-// it holds a credential for, which the caller refreshes. The other logins are
-// not tried if that refresh fails.
-func (t *Transport) chooseOAuthCredential(ctx context.Context, profileName string, profile Profile, logins []cmd.OAuthLogin) (cmd.OAuthLogin, *OAuthCredential, error) {
-	var fallback cmd.OAuthLogin
-	var fallbackCred *OAuthCredential
+// oauthCredential is a profile's credential for one of its logins.
+type oauthCredential struct {
+	login cmd.OAuthLogin
+	cred  *OAuthCredential
+}
+
+// oauthCredentials returns the profile's credentials for logins in the order
+// to try them: those whose access token is still current, then the rest, each
+// in the order of logins.
+func (t *Transport) oauthCredentials(ctx context.Context, profileName string, profile Profile, logins []cmd.OAuthLogin) ([]oauthCredential, error) {
+	var current, expired []oauthCredential
 	var firstErr error
 	for _, login := range logins {
 		if !profile.HasOAuthCredential(login.ClientID) {
@@ -503,23 +492,61 @@ func (t *Transport) chooseOAuthCredential(ctx context.Context, profileName strin
 			continue
 		}
 		if err != nil {
-			return cmd.OAuthLogin{}, nil, err
+			return nil, err
 		}
 		if (&oauth2.Token{AccessToken: cred.AccessToken, Expiry: cred.Expiry}).Valid() {
-			return login, cred, nil
-		}
-		if fallbackCred == nil {
-			fallback, fallbackCred = login, cred
+			current = append(current, oauthCredential{login: login, cred: cred})
+		} else {
+			expired = append(expired, oauthCredential{login: login, cred: cred})
 		}
 	}
-	switch {
-	case fallbackCred != nil:
-		return fallback, fallbackCred, nil
-	case firstErr != nil:
-		return cmd.OAuthLogin{}, nil, firstErr
+	if creds := append(current, expired...); len(creds) > 0 {
+		return creds, nil
+	}
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	loginCommand, _ := errorLoginCommand(logins[0].Command)
-	return cmd.OAuthLogin{}, nil, fmt.Errorf("profile %q has no login for this command; run `%s`", profileName, loginCommand)
+	return nil, fmt.Errorf("profile %q has no login for this command; run `%s`", profileName, loginCommand)
+}
+
+// refreshOAuthCredential returns c's access token, refreshed and saved when it
+// has expired.
+func (t *Transport) refreshOAuthCredential(ctx context.Context, profileName string, c oauthCredential) (client.AccessToken, error) {
+	token := &oauth2.Token{
+		AccessToken:  c.cred.AccessToken,
+		RefreshToken: c.cred.RefreshToken,
+		Expiry:       c.cred.Expiry,
+		TokenType:    "Bearer",
+	}
+	// A credential is refreshed by the client it was issued to.
+	config := *t.OAuthConfig
+	config.ClientID = c.login.ClientID
+	newToken, err := config.TokenSource(OAuthContext(ctx, t.base()), token).Token()
+	if err != nil {
+		loginCommand, _ := errorLoginCommand(c.login.Command)
+		return client.AccessToken{}, fmt.Errorf("token expired and refresh failed: %w (run `%s` to re-authenticate)", err, loginCommand)
+	}
+	if newToken.AccessToken != c.cred.AccessToken {
+		updated := OAuthCredential{
+			AccessToken:  newToken.AccessToken,
+			RefreshToken: newToken.RefreshToken,
+			Expiry:       newToken.Expiry,
+		}
+		if err := t.Session.store.SetOAuthCredential(ctx, profileName, c.login.ClientID, updated, nil); err != nil {
+			return client.AccessToken{}, fmt.Errorf("storing refreshed credential: %w", err)
+		}
+	}
+	return client.AccessToken{Token: newToken.AccessToken, ExpiresAt: newToken.Expiry}, nil
+}
+
+// IsOAuthRefreshRefused reports whether err carries the token endpoint's
+// refusal of an OAuth refresh, which means the login has to be repeated, as
+// opposed to a failure that may pass, such as a server or network error.
+func IsOAuthRefreshRefused(err error) bool {
+	var refused *oauth2.RetrieveError
+	return errors.As(err, &refused) && refused.Response != nil &&
+		refused.Response.StatusCode >= 400 && refused.Response.StatusCode < 500
 }
 
 // IsTokenExchangeRefused reports whether err carries the token exchange's
