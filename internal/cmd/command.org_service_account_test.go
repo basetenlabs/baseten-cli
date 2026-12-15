@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
 func orgServiceAccountFixture(id, name, presetType string) map[string]any {
@@ -74,7 +76,7 @@ func Test_Org_ServiceAccount_Create_TeamAccount(t *testing.T) {
 }
 
 func Test_Org_ServiceAccount_GridPreset(t *testing.T) {
-	account := orgServiceAccountFixture("sa1", "ci-grid", "GRID")
+	account := orgServiceAccountFixture("sa1", "ci-grid", string(managementapi.ServiceAccountPresetType_GRID))
 	account["team_id"] = "t123456"
 	t.Run("create", func(t *testing.T) {
 		h := NewCommandHarness(t)
