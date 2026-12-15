@@ -19,7 +19,7 @@ func longLivedScope(remote string) auth.LongLivedCredentialScope {
 	return auth.LongLivedCredentialScope{ManagementURL: remote, Profile: profileA}
 }
 
-func TestStore_LongLivedCredentialIsStoredApartFromTheProfile(t *testing.T) {
+func TestStore_LongLivedCredentialIsolation(t *testing.T) {
 	for name, s := range map[string]*auth.Store{"keyring": newKeyringStore(t), "plaintext": newInsecureStore(t)} {
 		t.Run(name, func(t *testing.T) {
 			keyring.MockInit()
@@ -66,7 +66,7 @@ func TestStore_LongLivedCredentialIsStoredApartFromTheProfile(t *testing.T) {
 	}
 }
 
-func TestStore_AddLongLivedProfileReplacesAnotherRemotesProfile(t *testing.T) {
+func TestStore_AddLongLivedProfile_ReplacesProfileOnRemoteChange(t *testing.T) {
 	keyring.MockInit()
 	s := newKeyringStore(t)
 	require.NoError(t, s.SetOAuthProfile(t.Context(), profileA, otherRemote,
@@ -81,7 +81,7 @@ func TestStore_AddLongLivedProfileReplacesAnotherRemotesProfile(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestStore_LongLivedAccessToken(t *testing.T) {
+func TestStore_LongLivedAccessToken_RefreshAndExpiry(t *testing.T) {
 	keyring.MockInit()
 	s := storeWithConfigDir(t)
 	own := auth.OAuthCredential{AccessToken: "own-access", RefreshToken: "own-refresh", Expiry: time.Now().Add(time.Hour), ClientID: "baseten-cli"}

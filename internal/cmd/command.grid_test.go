@@ -516,7 +516,7 @@ func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
 	h.Require.Equal(name, harnessRecordFile(t).Harnesses["claude"].Profile)
 }
 
-func Test_Grid_Setup_SignsInWithTheLongLivedLoginBesideTheProfiles(t *testing.T) {
+func Test_Grid_Setup_PreservesExistingProfileLogin(t *testing.T) {
 	skipUnlessSupported(t)
 	keyring.MockInit()
 	t.Cleanup(keyring.MockInit)
@@ -570,7 +570,7 @@ func Test_Grid_Setup_SignsInWithTheLongLivedLoginBesideTheProfiles(t *testing.T)
 	h.Require.Len(h.OpenedURLs, 1)
 }
 
-func Test_Grid_Login(t *testing.T) {
+func Test_Grid_Login_CreatesGridOnlyProfile(t *testing.T) {
 	keyring.MockInit()
 	t.Cleanup(keyring.MockInit)
 	h, api := fakeGridAPI(t)
@@ -601,7 +601,7 @@ func Test_Grid_Login(t *testing.T) {
 	h.Require.Equal(int(public.ExitUsage), h.ExitCode)
 }
 
-func Test_Grid_LongLivedLoginServesGridCommandsOnly(t *testing.T) {
+func Test_Grid_LongLivedLoginOnlyWorksForSupportedCommands(t *testing.T) {
 	keyring.MockInit()
 	t.Cleanup(keyring.MockInit)
 	h, api := fakeGridAPI(t)
