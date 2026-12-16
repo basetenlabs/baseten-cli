@@ -22,6 +22,12 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/basetenlabs/baseten-cli/internal/cmd.Version={{.Version}}
+    # Authenticode-signs baseten.exe before it is archived and checksummed.
+    # A no-op for other operating systems and outside the release workflow.
+    hooks:
+      post:
+        - cmd: bash ./scripts/sign-windows.sh "{{ .Os }}" "{{ .Path }}"
+          output: true
 
 archives:
   - id: baseten
