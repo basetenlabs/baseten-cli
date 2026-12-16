@@ -472,7 +472,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 			ClaudeExtendedPromptCache: f.ClaudeExtendedPromptCache && selected[i].Name() == harness.Claude,
 			KeepChatGPTLogin:          keepChatGPT && selected[i].Name() == harness.Codex,
 		}
-		if credentialSource == harness.CredentialSourceHelper && !selected[i].SupportsHelper() {
+		if credentialSource == harness.CredentialSourceHelper && !selected[i].SupportsHelper(selected[i].detection) {
 			// A harness that cannot run the helper keeps a key.
 			record.CredentialSource = ""
 		}

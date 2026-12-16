@@ -1529,7 +1529,7 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 		// private one keeps the test off the developer's.
 		args := []string{"run", "--standalone", "Reply with OK."}
 		cases = append(cases,
-			harnessCase{label: "opencode2/v1", name: "opencode", binary: opencode2, args: args, seed: `{"snapshot": false}`},
+			harnessCase{label: "opencode2/v1", name: "opencode", binary: opencode2, args: args, seed: `{"provider": {}, "snapshot": false}`},
 			harnessCase{label: "opencode2/v2", name: "opencode", binary: opencode2, args: args, seed: `{"providers": {}, "snapshot": false}`},
 		)
 	}
@@ -2945,7 +2945,7 @@ var openCodePluginSources = []string{"routes.json", "server.js", "shared.js", "t
 
 func Test_Grid_Setup_OpenCodeServedModel(t *testing.T) {
 	skipUnlessSupported(t)
-	for name, seed := range map[string]string{"original": `{"theme":"dark"}`, "native": `{"providers":{"other":{"name":"Other"}},"theme":"dark"}`} {
+	for name, seed := range map[string]string{"original": `{"provider":{"other":{"name":"Other"}},"theme":"dark"}`, "native": `{"providers":{"other":{"name":"Other"}},"theme":"dark"}`} {
 		t.Run(name, func(t *testing.T) {
 			h, api := fakeGridAPI(t)
 			h.Context = internalcmd.WithExecer(h.Context, openCode2Execer)
@@ -5967,4 +5967,113 @@ func Test_Grid_Token_WorkloadIdentityNotCached(t *testing.T) {
 	token, err := store.GetGridToken(t.Context(), scope, "team-a")
 	h.Require.NoError(err)
 	h.Require.Equal("grid-seeded", token.Token)
+}
+
+func Test_Grid_Setup_OpenCodeCommandIdentity(t *testing.T) {
+	skipUnlessSupported(t)
+
+	t.Run("2.5.1 uses command identity without minting key", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		h.Context = internalcmd.WithExecer(h.Context, versionedHarnessExecer{"opencode": "opencode v2.5.1"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+		h.Require.NoError(os.WriteFile(path, []byte(`{"theme":"dark"}`), 0o600))
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(0, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Equal(harness.CredentialSourceHelper, harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.Equal(map[string]any{"identities": true}, settings["experimental"])
+		h.Require.Equal(map[string]any{
+			"baseten-grid": map[string]any{
+				"type":    "command",
+				"name":    "Baseten Grid",
+				"command": []any{os.Getenv("BASETEN_GRID_CLI_WRAPPER"), "grid", "token", "--harness", "opencode", "--profile", "alice"},
+			},
+		}, settings["identities"])
+		provider := settings["providers"].(map[string]any)["baseten-harness"].(map[string]any)
+		h.Require.Equal("baseten-grid", provider["identity"])
+		h.Require.NotContains(provider["settings"], "apiKey")
+		h.Require.Equal(map[string]any{"X-Baseten-Grid-Client": "opencode"}, provider["headers"])
+
+		h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--output", "json"))
+		var statuses public.GridStatusList
+		h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &statuses))
+		h.Require.Equal("configured", statuses.Items[0].State)
+
+		h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(map[string]any{"theme": "dark"}, readHarnessSettings(t, "opencode", path))
+	})
+
+	t.Run("mixed installs below 2.5.1 fall back to key", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		desktop := "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
+		switch runtime.GOOS {
+		case "linux":
+			desktop = "/opt/OpenCode/resources/opencode-cli"
+		case "windows":
+			local := t.TempDir()
+			t.Setenv("LOCALAPPDATA", local)
+			desktop = filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe")
+		}
+		h.Context = internalcmd.WithExecer(h.Context, versionedHarnessExecer{"opencode": "opencode v2.5.1", desktop: "opencode v2.5.0"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Empty(harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.NotContains(settings, "identities")
+		h.Require.NotContains(settings, "experimental")
+		provider := settings["providers"].(map[string]any)["baseten-harness"].(map[string]any)
+		h.Require.Equal("secret-team-a", provider["settings"].(map[string]any)["apiKey"])
+	})
+
+	t.Run("sync does not auto migrate and teardown then setup migrates", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		base := h.Context
+		h.Context = internalcmd.WithExecer(base, versionedHarnessExecer{"opencode": "1.19.5"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Empty(harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		h.Require.Contains(readHarnessSettings(t, "opencode", path), "provider")
+
+		h.Context = internalcmd.WithExecer(base, versionedHarnessExecer{"opencode": "opencode v2.5.1"})
+		h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+		h.Require.Empty(harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		h.Require.Contains(readHarnessSettings(t, "opencode", path), "provider")
+		h.Require.NotContains(readHarnessSettings(t, "opencode", path), "identities")
+
+		h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "DELETE", "/v1/api_keys/secret-team-a"))
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Equal(harness.CredentialSourceHelper, harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.Contains(settings, "identities")
+		h.Require.NotContains(settings, "provider")
+	})
+
+	t.Run("use-session-credential removes prior identity", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		h.Context = internalcmd.WithExecer(h.Context, versionedHarnessExecer{"opencode": "opencode v2.5.1"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Contains(readHarnessSettings(t, "opencode", path), "identities")
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--use-session-credential", "--yes"))
+		h.Require.Equal(0, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Equal(harness.CredentialSourceSession, harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.NotContains(settings, "identities")
+		h.Require.NotContains(settings, "experimental")
+	})
 }
