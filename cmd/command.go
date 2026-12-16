@@ -93,7 +93,31 @@ type Command struct {
 	// Hidden keeps the command out of help listings and completion. The command
 	// is still fully runnable.
 	Hidden bool
+	// OAuthLoginsOverride lists the OAuth profile logins the leaf command
+	// authenticates with, most preferred first. Nil means [OAuthLoginDefault]
+	// alone. API key and workload identity credentials authenticate every
+	// command regardless.
+	OAuthLoginsOverride []OAuthLogin
 }
+
+// OAuthClientIDDefault is the OAuth client `baseten auth login` signs in as.
+const OAuthClientIDDefault = "baseten-cli"
+
+// OAuthLogin is a way to sign in to a profile with OAuth. A profile holds at
+// most one credential per OAuth client.
+type OAuthLogin struct {
+	// ClientID is the OAuth client the credential is issued to.
+	ClientID string
+	// Name is how the login is shown to users.
+	Name string
+	// Command signs in as the client. Errors name it when the login is missing
+	// or can no longer be refreshed.
+	Command string
+}
+
+// OAuthLoginDefault is the login from `baseten auth login`, which every
+// command accepts unless it overrides its logins.
+var OAuthLoginDefault = OAuthLogin{ClientID: OAuthClientIDDefault, Name: "standard", Command: "baseten auth login"}
 
 // LoadFlags parses the Flags struct tags and returns the flag metadata. Returns
 // nil if Flags is nil.
