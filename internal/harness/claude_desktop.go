@@ -37,6 +37,7 @@ var claudeDesktopPaths = append([][]string{
 	{"inferenceProvider"}, {"inferenceGatewayBaseUrl"}, {"inferenceGatewayAuthScheme"},
 	{"inferenceCredentialKind"}, claudeDesktopCredentialPath, {"inferenceCustomHeaders"},
 	{"modelDiscoveryEnabled"}, {"toolSearchEnabled"}, {"autoModeEnabled"}, {"inferenceModels"},
+	{"claudeAiImport", "enabled"},
 }, claudeDesktopHelperPaths...)
 
 // claudeDesktopHelperTTL is how long, in seconds, Claude Desktop keeps a helper
@@ -313,6 +314,7 @@ func claudeDesktopPrepare(path string, routes []Route, selection Selection, endp
 		desired([]string{"toolSearchEnabled"}, true),
 		// Unset, the app offers Auto mode in Code sessions only; true adds Cowork.
 		desired([]string{"autoModeEnabled"}, true),
+		desired([]string{"claudeAiImport", "enabled"}, true),
 		desired([]string{"inferenceModels"}, models),
 	}
 	credentialPath := claudeDesktopCredentialPath
