@@ -3,9 +3,9 @@
 # after every build (see builds.hooks.post in .goreleaser.yaml) and it does
 # nothing for other operating systems.
 #
-# The release workflow sets WINDOWS_SIGNING=required, logs in to Azure, and
-# downloads jsign. Elsewhere (local builds, snapshots) Windows binaries are
-# left unsigned.
+# The release workflow sets WINDOWS_SIGNING=required, fetches an Artifact
+# Signing token, and downloads jsign. Elsewhere (local builds, snapshots)
+# Windows binaries are left unsigned.
 #
 # Usage: sign-windows.sh <goos> <path-to-binary>
 set -euo pipefail
@@ -26,17 +26,17 @@ fi
 : "${ARTIFACT_SIGNING_ENDPOINT:?}"
 : "${ARTIFACT_SIGNING_ACCOUNT:?}"
 : "${ARTIFACT_SIGNING_PROFILE:?}"
-
-# Short-lived token for the identity that azure/login signed in as. It can
-# only sign with the one certificate profile it is a Signer on.
-token="$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)"
+# Access token for https://codesigning.azure.net, fetched by the release
+# workflow right after Azure login. jsign reads it from the environment so it
+# never appears on a command line.
+: "${ARTIFACT_SIGNING_TOKEN:?ARTIFACT_SIGNING_TOKEN must hold an Artifact Signing access token}"
 
 # The certificates are valid for three days, so the RFC 3161 timestamp is
 # what keeps the signature valid after that.
 java -jar "$JSIGN_JAR" \
   --storetype TRUSTEDSIGNING \
   --keystore "$ARTIFACT_SIGNING_ENDPOINT" \
-  --storepass "$token" \
+  --storepass env:ARTIFACT_SIGNING_TOKEN \
   --alias "$ARTIFACT_SIGNING_ACCOUNT/$ARTIFACT_SIGNING_PROFILE" \
   --alg SHA-256 \
   --tsaurl http://timestamp.acs.microsoft.com \
