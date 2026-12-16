@@ -72,7 +72,8 @@ var commandOrg = Command{
 						"and cannot be retrieved later; capture or pipe it on creation. --model-id may be " +
 						"repeated to scope the key to specific models and is only valid with " +
 						"--type workspace-export-metrics or --type workspace-invoke. --type grid creates a " +
-						"personal Grid key in --team; its usage counts against your Grid budget in that team.",
+						"personal Grid key in --team; its usage counts against your Grid budget in that team. " +
+						"For automation, use --type service-account with --service-account-id. The key inherits the account's access.",
 					Flags: OrgAPIKeyCreateFlags{},
 					Output: &CommandOutput[managementapi.APIKey]{
 						TextDescription: "Prints the raw API key value on stdout (one line). Also prints " +
@@ -81,6 +82,9 @@ var commandOrg = Command{
 							{
 								Description: "Create a personal API key.",
 								Command:     "baseten org api-key create --type personal --name <label>",
+							}, {
+								Description: "Create a key for a service account.",
+								Command:     "baseten org api-key create --type service-account --service-account-id <id>",
 							},
 							{
 								Description: "Create a workspace-invoke key scoped to specific models.",
@@ -527,13 +531,15 @@ type OrgUserDescribeFlags struct {
 
 type OrgAPIKeyListFlags struct {
 	CommandFlags
-	Type string `flag:"type" desc:"Only list keys of this category." enum:"personal,workspace-export-metrics,workspace-invoke,workspace-manage-all,workspace-manage-api-keys,grid"`
+	ServiceAccountID string `flag:"service-account-id" desc:"Only list keys for this service account."`
+	Type             string `flag:"type" desc:"Only list keys of this category." enum:"personal,workspace-export-metrics,workspace-invoke,workspace-manage-all,workspace-manage-api-keys,grid,service-account"`
 }
 
 type OrgAPIKeyCreateFlags struct {
 	CommandFlags
+	ServiceAccountID string `flag:"service-account-id" desc:"ID of the service account the key acts as. Required with --type service-account instead of --team."`
 
-	Type      string    `flag:"type" desc:"API key category." required:"true" enum:"personal,workspace-export-metrics,workspace-invoke,workspace-manage-all,workspace-manage-api-keys,grid"`
+	Type      string    `flag:"type" desc:"API key category." required:"true" enum:"personal,workspace-export-metrics,workspace-invoke,workspace-manage-all,workspace-manage-api-keys,grid,service-account"`
 	Name      string    `flag:"name" desc:"Optional human-readable name for the key."`
 	ModelIDs  []string  `flag:"model-id" desc:"Restrict the key to a specific model. May be repeated. Only valid with --type workspace-export-metrics or workspace-invoke."`
 	Team      string    `flag:"team" desc:"Team name or ID to create the key in. Defaults to the organization's default team. Run 'baseten org team list' to see teams."`

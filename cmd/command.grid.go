@@ -494,7 +494,6 @@ var commandGrid = Command{
 				},
 			},
 		},
-		commandGridMachineUser,
 	},
 }
 
