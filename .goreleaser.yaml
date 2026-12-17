@@ -46,33 +46,29 @@ checksum:
 changelog:
   disable: true
 
+# GoReleaser doesn't publish: release.yml runs it with --skip=publish, and
+# publish.yml uploads the archives and formulas. This section only sets the
+# download URLs in the formulas.
 release:
   github:
     owner: basetenlabs
     name: baseten-cli
-  draft: false
-  prerelease: auto
-  # Keep the title of the existing release, which the release workflow
-  # validated, instead of overwriting it with the tag.
-  name_template: '{{ envOrDefault "RELEASE_TITLE" .Tag }}'
 
-# Publishes Formula/baseten.rb to the basetenlabs/homebrew-baseten tap on each
-# stable release, and Formula/baseten-rc.rb on every release including RCs.
-# Both install the `baseten` binary, so they conflict. Uses the deprecated
-# `brews` (formula) rather than `homebrew_casks` because the formula installs
-# on both macOS and Linuxbrew.
+# Writes Formula/baseten.rb and Formula/baseten-rc.rb to dist/homebrew. On each
+# stable release publish.yml commits both to the basetenlabs/homebrew-baseten
+# tap, and on an RC only baseten-rc.rb. Both install the `baseten` binary, so
+# they conflict. Uses the deprecated `brews` (formula) rather than
+# `homebrew_casks` because the formula installs on both macOS and Linuxbrew.
 brews:
   - name: baseten
     repository:
       owner: basetenlabs
       name: homebrew-baseten
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     directory: Formula
     homepage: "https://github.com/basetenlabs/baseten-cli"
     description: "CLI for Baseten"
     license: MIT
-    skip_upload: auto
     conflicts:
       - baseten-rc
     test: |
@@ -82,12 +78,10 @@ brews:
       owner: basetenlabs
       name: homebrew-baseten
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     directory: Formula
     homepage: "https://github.com/basetenlabs/baseten-cli"
     description: "CLI for Baseten, including unstable release candidates"
     license: MIT
-    skip_upload: false
     conflicts:
       - baseten
     test: |

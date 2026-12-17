@@ -45,13 +45,14 @@ BASETEN_E2E_TEST_REMOTE_URL=... \
 
 ## Releasing
 
-Releases are created and published in GitHub, which creates the tag. Never push a release tag directly. Publishing runs the [release workflow](.github/workflows/release.yml) in the background, which fails unless the tag, the pre-release checkbox, and the title agree. It then adds the binaries to the release a few minutes later and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten).
+Releases are created and published in GitHub, which creates the tag. Never push a release tag directly. The tag runs the [release workflow](.github/workflows/release.yml), which builds the binaries and signs the Windows ones. The [publish workflow](.github/workflows/publish.yml) then checks that the tag, the pre-release checkbox, and the title agree, adds the binaries to the release, and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten). This takes a few minutes.
 
 #### Stable releases
 
 Only repository admins can publish stable releases.
 
 1. Create a GitHub release with a new `vX.Y.Z` tag on `main`, titled `vX.Y.Z`, with release notes in the format below, and publish it.
+1. Ask someone else on the release approvers list to approve the `release` environment in the publish workflow's run. Nothing is uploaded until they do, and you can't approve your own release.
 1. Merge the README PR that the workflow automatically opens. Until the README links the new release, CI fails on every PR.
 
 Both the `baseten` and `baseten-rc` Homebrew formulas move to the new release.
@@ -81,7 +82,7 @@ Highlights describe user-visible changes per command, briefly. Leave out interna
 
 Anyone with write access can publish a release candidate for teams that need a build before the next stable release.
 
-1. Create a GitHub release with a new `vX.Y.Z-rc.N` tag on any branch, marked as a pre-release, titled starting with `[UNSTABLE] vX.Y.Z-rc.N`, and publish it.
+1. Create a GitHub release with a new `vX.Y.Z-rc.N` tag on any branch, marked as a pre-release, titled starting with `[UNSTABLE] vX.Y.Z-rc.N`, and publish it. No approval is needed.
 
 Release candidate notes have no required format, but must state the purpose of the candidate, such as which team needs it and for what.
 

@@ -1,23 +1,29 @@
 name: release
 
+# Builds and signs a release when its tag is pushed, and saves the archives,
+# checksums and Homebrew formulas as an artifact of this run. publish.yml then
+# checks them and publishes them (see there).
+#
+# GitHub runs this workflow from the tagged commit. Anyone with write access
+# can create an RC tag on any branch, so this workflow holds no publishing
+# credentials: it can only read the repository and sign Windows binaries.
+
 on:
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  goreleaser:
+  build:
     runs-on: ubuntu-latest
-    # The Azure identity that signs baseten.exe trusts only jobs in this
-    # environment, which needs a reviewer's approval and only runs for v* tags.
-    environment: windows-signing
+    # The github-action-signer Azure identity trusts only jobs in this
+    # environment. It has no reviewers, so RCs are signed too.
+    environment: signing
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
       id-token: write # Azure login through GitHub OIDC
     env:
       WINDOWS_SIGNING: required
@@ -26,55 +32,13 @@ jobs:
       ARTIFACT_SIGNING_PROFILE: baseten-cli
       JSIGN_VERSION: "7.6"
       JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
-    outputs:
-      published: ${{ steps.goreleaser.outcome == 'success' }}
     steps:
-      # Fail before building anything unless the tag, the prerelease checkbox,
-      # and the title agree, so an RC never becomes "Latest" or updates the
-      # stable formula.
-      - name: Check the release matches the tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          if ! RELEASE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,name); then
-            echo "No GitHub release for $TAG. Create the release in GitHub, which creates the tag, instead of pushing a tag."
-            exit 1
-          fi
-          IS_PRERELEASE=$(jq -r .isPrerelease <<<"$RELEASE")
-          NAME=$(jq -r .name <<<"$RELEASE")
-          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-            if [[ "$IS_PRERELEASE" != true || "$NAME" != "[UNSTABLE] $TAG"* ]]; then
-              echo "$TAG is a prerelease tag, so the release must be marked as a pre-release with a title starting with \"[UNSTABLE] $TAG\"."
-              exit 1
-            fi
-          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            if [[ "$IS_PRERELEASE" == true || "$NAME" != "$TAG" ]]; then
-              echo "$TAG is a stable tag, so the release must not be marked as a pre-release and must be titled \"$TAG\"."
-              exit 1
-            fi
-          else
-            echo "$TAG is not a vX.Y.Z or vX.Y.Z-rc.N tag."
-            exit 1
-          fi
-          # GoReleaser sets the release title from release.name_template,
-          # which keeps this one.
-          echo "RELEASE_TITLE=$NAME" >> "$GITHUB_ENV"
-
       - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
         with:
           fetch-depth: 0
       - uses: chainguard-actions/actions-setup-go@320f6f2294d8e82641a27424fb8def0a2a1e80e6 # v5.6.0
         with:
           go-version-file: go.mod
-      - name: Generate a token scoped to homebrew-baseten
-        id: app-token
-        uses: chainguard-actions/actions-create-github-app-token@15b37cc57a685e864ed64f9fd595932cdfc6ed2e # v3.3.0
-        with:
-          client-id: ${{ secrets.APP_HOMEBREW_UPDATER_CLIENT_ID }}
-          private-key: ${{ secrets.APP_HOMEBREW_UPDATER_PRIVATE_KEY }}
-          owner: basetenlabs
-          repositories: homebrew-baseten
       # Signs in as the github-action-signer managed identity, whose only role
       # is Artifact Signing Certificate Profile Signer on baseten-cli/baseten-cli.
       - name: Log in to Azure for code signing
@@ -103,71 +67,24 @@ jobs:
           echo "${JSIGN_SHA256}  $RUNNER_TEMP/jsign.jar" | sha256sum --check
           echo "JSIGN_JAR=$RUNNER_TEMP/jsign.jar" >> "$GITHUB_ENV"
 
-      - id: goreleaser
-        uses: chainguard-actions/goreleaser-goreleaser-action@0e236da93b36df8d970858ee54627745eb28fa62 # v7.3.0
+      # Builds, signs, archives and checksums, and writes both formulas to
+      # dist/homebrew/Formula, without publishing anything.
+      - uses: chainguard-actions/goreleaser-goreleaser-action@0e236da93b36df8d970858ee54627745eb28fa62 # v7.3.0
         with:
           # Pinned: this step can sign as Baseten, so it must not pick up a new
           # GoReleaser release unreviewed.
           version: v2.20.3
-          args: release --clean
+          args: release --clean --skip=publish
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ steps.app-token.outputs.token }}
           ARTIFACT_SIGNING_TOKEN: ${{ steps.signing-token.outputs.token }}
 
-      - name: Open a README version-bump pull request
-        if: ${{ !contains(github.ref_name, '-') }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch --quiet origin main
-          git checkout --quiet -B "readme-$TAG" origin/main
-          sed -i "s|releases/download/v[0-9][0-9.]*/baseten_[0-9][0-9.]*_|releases/download/$TAG/baseten_${VERSION}_|g" README.md
-          if git diff --quiet README.md; then
-            echo "README already references $TAG"
-            exit 0
-          fi
-          git add README.md
-          git commit -m "Point the README install links at $TAG"
-          git push origin "HEAD:readme-$TAG"
-          gh pr create --title "Point the README install links at $TAG"             --body "Automated follow-up to the $TAG release: the release-verification CI check fails on every PR until the README references the newest release."             --reviewer "${GITHUB_TRIGGERING_ACTOR}"
-
-  # Fails the run if a published Windows binary is not Authenticode-signed by
-  # Baseten with a timestamp. Runs after publishing, so it is an alarm, not a
-  # gate. It still runs when a later step of the goreleaser job (the README
-  # pull request) fails, as long as GoReleaser itself published.
-  verify-windows-signature:
-    needs: goreleaser
-    if: ${{ !cancelled() && needs.goreleaser.outputs.published == 'true' }}
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Check the signature on each published baseten.exe
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern '*_windows_*.zip' --dir dl
-          if ($LASTEXITCODE -ne 0) { throw "could not download the Windows archives" }
-          $zips = Get-ChildItem dl -Filter *.zip
-          if ($zips.Count -eq 0) { throw "no Windows archives in the release" }
-          $failed = $false
-          foreach ($zip in $zips) {
-            $dir = Join-Path dl $zip.BaseName
-            Expand-Archive $zip.FullName -DestinationPath $dir
-            $sig = Get-AuthenticodeSignature (Join-Path $dir baseten.exe)
-            Write-Host "$($zip.Name): $($sig.Status) / $($sig.SignerCertificate.Subject) / timestamped: $($null -ne $sig.TimeStamperCertificate)"
-            if ($sig.Status -ne 'Valid' -or
-                $sig.SignerCertificate.Subject -notlike '*O="Baseten Labs, Inc."*' -or
-                $null -eq $sig.TimeStamperCertificate) {
-              Write-Host "::error::$($zip.Name) is not signed and timestamped by Baseten Labs, Inc."
-              $failed = $true
-            }
-          }
-          if ($failed) { exit 1 }
+      - uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+            dist/homebrew/Formula/*.rb
+          if-no-files-found: error
+          retention-days: 1
