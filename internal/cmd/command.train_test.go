@@ -1173,6 +1173,7 @@ func Test_Train_WorkstationCreate_ForwardsFlags(t *testing.T) {
 		"--team", "research",
 		"--image", "myrepo/base:1",
 		"--spot",
+		"--rdma",
 		"--enable-checkpointing",
 		"--checkpoint-path", "/checkpoints",
 		"--checkpoint-volume-size", "512",
@@ -1187,6 +1188,7 @@ func Test_Train_WorkstationCreate_ForwardsFlags(t *testing.T) {
 		"--node-count", "4",
 		"--image", "myrepo/base:1",
 		"--spot",
+		"--rdma",
 		// The project is named, not identified, which is what truss's flag means.
 		"--project-id", "my-workstation",
 		"--team", "research",
