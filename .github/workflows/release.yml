@@ -1,8 +1,8 @@
 name: release
 
-# Builds and signs a release when its tag is pushed, and saves the archives,
-# checksums and Homebrew formulas as an artifact of this run. publish.yml then
-# checks them and publishes them (see there).
+# Builds and signs a release when its tag is pushed, and saves the archives
+# and checksums as an artifact of this run. publish.yml then checks and
+# publishes them, and updates the Homebrew tap (see there).
 #
 # GitHub runs this workflow from the tagged commit. Anyone with write access
 # can create an RC tag on any branch, so this workflow holds no publishing
@@ -67,8 +67,7 @@ jobs:
           echo "${JSIGN_SHA256}  $RUNNER_TEMP/jsign.jar" | sha256sum --check
           echo "JSIGN_JAR=$RUNNER_TEMP/jsign.jar" >> "$GITHUB_ENV"
 
-      # Builds, signs, archives and checksums, and writes both formulas to
-      # dist/homebrew/Formula, without publishing anything.
+      # Builds, signs, archives and checksums without publishing anything.
       - uses: chainguard-actions/goreleaser-goreleaser-action@0e236da93b36df8d970858ee54627745eb28fa62 # v7.3.0
         with:
           # Pinned: this step can sign as Baseten, so it must not pick up a new
@@ -85,6 +84,5 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/checksums.txt
-            dist/homebrew/Formula/*.rb
           if-no-files-found: error
           retention-days: 1

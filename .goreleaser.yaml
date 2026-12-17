@@ -46,46 +46,9 @@ checksum:
 changelog:
   disable: true
 
-# GoReleaser doesn't publish: release.yml runs it with --skip=publish, and
-# publish.yml uploads the archives and formulas. This section only sets the
-# download URLs in the formulas.
-release:
-  github:
-    owner: basetenlabs
-    name: baseten-cli
-
-# Writes Formula/baseten.rb and Formula/baseten-rc.rb to dist/homebrew. On each
-# stable release publish.yml commits both to the basetenlabs/homebrew-baseten
-# tap, and on an RC only baseten-rc.rb. Both install the `baseten` binary, so
-# they conflict. Uses the deprecated `brews` (formula) rather than
-# `homebrew_casks` because the formula installs on both macOS and Linuxbrew.
-brews:
-  - name: baseten
-    repository:
-      owner: basetenlabs
-      name: homebrew-baseten
-      branch: main
-    directory: Formula
-    homepage: "https://github.com/basetenlabs/baseten-cli"
-    description: "CLI for Baseten"
-    license: MIT
-    conflicts:
-      - baseten-rc
-    test: |
-      system "#{bin}/baseten", "--version"
-  - name: baseten-rc
-    repository:
-      owner: basetenlabs
-      name: homebrew-baseten
-      branch: main
-    directory: Formula
-    homepage: "https://github.com/basetenlabs/baseten-cli"
-    description: "CLI for Baseten, including unstable release candidates"
-    license: MIT
-    conflicts:
-      - baseten
-    test: |
-      system "#{bin}/baseten", "--version"
+# GoReleaser doesn't publish anything: release.yml runs it with
+# --skip=publish, and publish.yml uploads the archives and writes the Homebrew
+# formulas.
 
 # TODO: Publish a Docker image to the official Baseten Docker Hub namespace.
 # dockers:
