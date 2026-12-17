@@ -23,6 +23,7 @@ var (
 		"workspace-manage-all":      managementapi.APIKeyCategory_WORKSPACE_MANAGE_ALL,
 		"workspace-manage-api-keys": managementapi.APIKeyCategory_WORKSPACE_MANAGE_API_KEYS,
 		"grid":                      managementapi.APIKeyCategory_GRID,
+		"service-account":           managementapi.APIKeyCategory_SERVICE_ACCOUNT,
 	}
 	apiKeyTypeFromBackend = map[managementapi.APIKeyCategory]string{
 		managementapi.APIKeyCategory_PERSONAL:                  "personal",
@@ -31,16 +32,23 @@ var (
 		managementapi.APIKeyCategory_WORKSPACE_MANAGE_ALL:      "workspace-manage-all",
 		managementapi.APIKeyCategory_WORKSPACE_MANAGE_API_KEYS: "workspace-manage-api-keys",
 		managementapi.APIKeyCategory_GRID:                      "grid",
+		managementapi.APIKeyCategory_SERVICE_ACCOUNT:           "service-account",
 	}
 )
 
 func commandOrgAPIKeyList(ctx *CommandContext, flags *cmd.OrgAPIKeyListFlags) error {
+	var params managementapi.GetV1ApiKeysParams
+	if flags.ServiceAccountID != "" {
+		if flags.Type != "" && flags.Type != "service-account" {
+			return cmd.NewErrUsagef("--service-account-id cannot be combined with --type %s", flags.Type)
+		}
+		params.ServiceAccountId = &flags.ServiceAccountID
+	}
 	cl, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}
 
-	var params managementapi.GetV1ApiKeysParams
 	if flags.Type != "" {
 		keyType := apiKeyTypeToBackend[flags.Type]
 		params.Type = &keyType
@@ -53,7 +61,6 @@ func commandOrgAPIKeyList(ctx *CommandContext, flags *cmd.OrgAPIKeyListFlags) er
 	return nil
 }
 
-// outputAPIKeys prints API key metadata, shared by every API key list command.
 func outputAPIKeys(ctx *CommandContext, keys *managementapi.APIKeys) {
 	if ctx.JSON {
 		ctx.OutputJSON(keys)
@@ -97,7 +104,18 @@ func outputAPIKeys(ctx *CommandContext, keys *managementapi.APIKeys) {
 }
 
 func commandOrgAPIKeyCreate(ctx *CommandContext, flags *cmd.OrgAPIKeyCreateFlags) error {
-	// --model-id only makes sense for the two scopes that key on it.
+	req := managementapi.CreateAPIKeyRequest{Type: apiKeyTypeToBackend[flags.Type]}
+	if flags.Type == "service-account" {
+		if flags.ServiceAccountID == "" {
+			return cmd.NewErrUsagef("--service-account-id is required with --type service-account")
+		}
+		if flags.Team != "" {
+			return cmd.NewErrUsagef("--team is not supported with --type service-account")
+		}
+		req.ServiceAccountId = &flags.ServiceAccountID
+	} else if flags.ServiceAccountID != "" {
+		return cmd.NewErrUsagef("--service-account-id is only valid with --type service-account")
+	}
 	if len(flags.ModelIDs) > 0 && flags.Type != "workspace-export-metrics" && flags.Type != "workspace-invoke" {
 		return cmd.NewErrUsagef("--model-id is only valid with --type workspace-export-metrics or workspace-invoke")
 	}
@@ -111,7 +129,6 @@ func commandOrgAPIKeyCreate(ctx *CommandContext, flags *cmd.OrgAPIKeyCreateFlags
 		return err
 	}
 
-	req := managementapi.CreateAPIKeyRequest{Type: apiKeyTypeToBackend[flags.Type]}
 	if flags.Name != "" {
 		req.Name = &flags.Name
 	}
@@ -133,7 +150,12 @@ func commandOrgAPIKeyCreate(ctx *CommandContext, flags *cmd.OrgAPIKeyCreateFlags
 		return fmt.Errorf("creating API key: %w", err)
 	}
 
-	outputCreatedAPIKey(ctx, key, key.ApiKey)
+	if ctx.JSON {
+		ctx.OutputJSON(key)
+	} else {
+		ctx.LogLine("Save this key now. It will not be shown again.")
+		ctx.OutputLine(key.ApiKey)
+	}
 	return nil
 }
 
@@ -182,16 +204,4 @@ func apiKeyPrefixByName(keys []managementapi.APIKeyInfo, name string) (string, e
 		return "", fmt.Errorf("no API key named %q", name)
 	}
 	return prefix, nil
-}
-
-// outputCreatedAPIKey prints a creation response, or under text output only its
-// key value, which the API returns only once.
-func outputCreatedAPIKey(ctx *CommandContext, response any, apiKey string) {
-	if ctx.JSON {
-		ctx.OutputJSON(response)
-		return
-	}
-	// One-time warning to stderr so piping captures only the key value.
-	ctx.LogLine("Save this key now. It will not be shown again.")
-	ctx.OutputLine(apiKey)
 }

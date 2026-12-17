@@ -214,3 +214,38 @@ func Test_Org_APIKey_Create_GridPersonalKey(t *testing.T) {
 	h.Require.Equal(map[string]any{"type": "GRID", "name": "review-bot"}, m.FindCall("POST", "/v1/teams/t123456/api_keys").BodyJSON(t))
 	h.Require.Equal("bsnt_grid.secret\n", h.Stdout.String())
 }
+
+func Test_Org_APIKey_Create_ServiceAccount(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("POST", "/v1/api_keys", 200, map[string]any{"api_key": "bsnt_secret"})
+	h.Require.NoError(h.Execute("org", "api-key", "create", "--type", "service-account", "--service-account-id", "sa1", "--name", "ci"))
+	h.Require.JSONEq(`{"type":"SERVICE_ACCOUNT","service_account_id":"sa1","name":"ci"}`, string(m.FindCall("POST", "/v1/api_keys").Body))
+	h.Require.Equal("bsnt_secret\n", h.Stdout.String())
+}
+
+func Test_Org_APIKey_List_ServiceAccount(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/api_keys", 200, map[string]any{"keys": []any{map[string]any{"prefix": "bsnt_ci", "type": "SERVICE_ACCOUNT", "service_account_id": "sa1"}}})
+	h.Require.NoError(h.Execute("org", "api-key", "list", "--service-account-id", "sa1"))
+	h.Require.Equal("sa1", m.Calls()[0].Query().Get("service_account_id"))
+	h.Require.Contains(h.Stdout.String(), "service-account")
+	h.Require.NoError(h.Execute("org", "api-key", "list", "--type", "service-account"))
+	h.Require.Equal("SERVICE_ACCOUNT", m.Calls()[1].Query().Get("type"))
+}
+
+func Test_Org_APIKey_ServiceAccount_InvalidFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"create", "--type", "service-account"},
+		{"create", "--type", "service-account", "--service-account-id", "sa1", "--team", "Engineering"},
+		{"create", "--type", "grid", "--service-account-id", "sa1"},
+		{"list", "--type", "grid", "--service-account-id", "sa1"},
+	} {
+		h := NewCommandHarness(t)
+		m := h.MockManagementAPI()
+		err := h.Execute(append([]string{"org", "api-key"}, args...)...)
+		h.Require.ErrorContains(err, "service-account")
+		h.Require.Empty(m.Calls())
+	}
+}

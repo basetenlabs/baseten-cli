@@ -6,8 +6,14 @@ import (
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
-const gridPrereleaseNotice = "PRE-RELEASE: Grid commands are not GA yet and support only macOS and Linux for now. " +
+const gridPrereleaseNotice = "PRE-RELEASE: Grid commands are not GA yet. " +
 	"Their arguments, flags, and output may change.\n\n"
+
+// OAuthLoginGrid is the login from `baseten grid login`. Its sessions outlast
+// the standard login's, but Baseten accepts its tokens only for what harnesses
+// need: minting Grid tokens and reading routes, connections, teams and team
+// settings.
+var OAuthLoginGrid = OAuthLogin{ClientID: "baseten-cli-long-lived", Name: "grid", Command: "baseten grid login"}
 
 var commandGrid = Command{
 	Name:        "grid",
@@ -28,14 +34,16 @@ var commandGrid = Command{
 				"The Grid API key is created on first setup and reused afterward. With --use-session-credential, the session's API key is installed instead and never created or deleted by this CLI. " +
 				"Setup records its team and options so 'grid sync' can replay them. Restart the harness after setup. " +
 				"For Codex, setup also signs Codex out of ChatGPT and turns off ChatGPT login while Grid is set up, unless you answer No or pass --keep-chatgpt-login, and restarts Codex's background server if one is running, asking first when Codex sessions are attached to it. " +
-				"For OpenCode, setup writes the original settings format, which OpenCode 1 and 2 both read, unless the file already has OpenCode 2's native settings, in which case it writes those. " +
+				"For OpenCode, setup writes OpenCode 2's native settings format unless the file has V1 settings or an OpenCode 1 install is present; when using the native format and all OpenCode installs are 2.5.1 or newer, setup configures a command identity running 'baseten grid token' instead of a long-lived Grid API key. " +
 				"For Oh My Pi (omp), setup adds the baseten-harness provider to models.yml and sets modelRoles.default in config.yml if unset. Use --primary-route-id to switch from another provider. The background route sets modelRoles.tiny for titles and summaries. Use --background-route-id to replace an existing tiny model. Other roles, including smol, are left alone. " +
 				"For Claude Desktop, setup adds a config to the app's third-party config library and switches the app to third-party mode; quit and reopen the app to load it.\n\n" +
 				"Setup also adds a served-model indicator for intelligent routes in Claude Code, Pi, and OpenCode 2. " +
 				"To turn it off, set BASETEN_CLAUDE_SERVED_MODEL, BASETEN_PI_SERVED_MODEL, or BASETEN_OPENCODE_SERVED_MODEL to 0.\n\n" +
 				"With --git-context, setup makes each harness add the git origin URL, branch, and commit to the session context when a session starts inside a git repository. This is used for training an improved custom router.\n\n" +
-				"With --claude-extended-prompt-cache, setup gives Claude Code's main conversation a 1-hour prompt cache, while subagents and background requests keep 5 minutes. One-hour cache writes cost more than five-minute ones.",
-			Flags: GridSetupFlags{},
+				"With --claude-extended-prompt-cache, setup gives Claude Code's main conversation a 1-hour prompt cache, while subagents and background requests keep 5 minutes. One-hour cache writes cost more than five-minute ones.\n\n" +
+				"Setup uses a separate, longer-lasting login for Grid, and logs in with the browser when it is missing.",
+			Flags:               GridSetupFlags{},
+			OAuthLoginsOverride: []OAuthLogin{OAuthLoginGrid},
 			Output: &CommandOutput[GridPlanList]{
 				TextDescription: "Which harnesses were set up and what to restart. --dry-run lists each setting setup will add, update or remove and stops; --verbose lists the same changes before asking to apply.",
 				Examples: []CommandExample{
@@ -84,8 +92,10 @@ var commandGrid = Command{
 				"Using --hide-served-model-indicator, --git-context, and --claude-extended-prompt-cache overrides the flags set in previous harness configurations.\n" +
 				"When nothing changes, sync does nothing and exits 0, so it is safe to run from a schedule; pass --yes to skip the prompt when changes are found. " +
 				"For Codex, sync restarts the app-server daemon like setup does, asking first when sessions are attached unless --yes is passed; an in-progress turn is interrupted, " +
-				"and thread history is preserved. A declined or failed restart is retried on the next sync.",
-			Flags: GridSyncFlags{},
+				"and thread history is preserved. A declined or failed restart is retried on the next sync.\n\n" +
+				"Sync uses a separate, longer-lasting login for Grid, and logs in with the browser when it is missing.",
+			Flags:               GridSyncFlags{},
+			OAuthLoginsOverride: []OAuthLogin{OAuthLoginGrid},
 			Output: &CommandOutput[GridPlanList]{
 				TextDescription: "The refreshed configuration of each harness, like setup. --dry-run lists each setting sync will add, update or remove and stops; --verbose lists the same changes before asking to apply.",
 				Examples: []CommandExample{
@@ -101,6 +111,30 @@ var commandGrid = Command{
 				JQExample: CommandExample{
 					Description: "Print the configuration files a sync would change.",
 					Command:     "baseten grid sync --dry-run --jq '.items[] | select(.changed) | .config'",
+				},
+			},
+		},
+		{
+			Name:    "login",
+			Summary: "Log in for Grid harnesses (PRE-RELEASE)",
+			Description: gridPrereleaseNotice +
+				"Log in to Baseten Grid via browser (OAuth device flow), so that harnesses stay logged in.\n\n" +
+				"This login is used by 'grid setup', 'grid sync' and the harnesses themselves; setup and sync log in on their own when it is missing. " +
+				"It is separate from 'baseten auth login', which other commands still need, and 'baseten auth logout' removes both.\n\n" +
+				"The login is stored on the current profile, or the one --profile names. " +
+				"With no profile, a new one named after your email is created and becomes current unless --no-switch is passed.",
+			Flags: GridLoginFlags{},
+			Output: &CommandOutput[AuthLoginResult]{
+				TextDescription: "Prints \"Logged in to Grid as <email> (<workspace>) as profile <profile>\" to stdout on success.",
+				Examples: []CommandExample{
+					{
+						Description: "Log in for Grid.",
+						Command:     "baseten grid login",
+					},
+				},
+				JQExample: CommandExample{
+					Description: "Print just the profile name.",
+					Command:     "baseten grid login --jq '.profile'",
 				},
 			},
 		},
@@ -168,6 +202,8 @@ var commandGrid = Command{
 					Summary:     "Show a team's harness defaults and spend limits (PRE-RELEASE)",
 					Description: gridPrereleaseNotice + gridTeamDescription,
 					Flags:       GridTeamSettingsDescribeFlags{},
+					// Users with only the Grid login can see what their harnesses use.
+					OAuthLoginsOverride: []OAuthLogin{OAuthLoginGrid, OAuthLoginDefault},
 					Output: &CommandOutput[managementapi.GridTeamSettings]{
 						TextDescription: "Team name, monthly spend limits, and a table of harness default routes and their sources.",
 						Examples: []CommandExample{{
@@ -286,6 +322,8 @@ var commandGrid = Command{
 					Summary:     "List provider connections (PRE-RELEASE)",
 					Description: gridPrereleaseNotice + "List connections across your teams; use --team to select one.",
 					Flags:       GridConnectionListFlags{},
+					// Users with only the Grid login can see what their harnesses use.
+					OAuthLoginsOverride: []OAuthLogin{OAuthLoginGrid, OAuthLoginDefault},
 					Output: &CommandOutput[GridConnectionList]{
 						TextDescription: "Table with ID, TEAM, PROVIDER, and SECRET NAME columns. Lists all pages; secret values are never returned.",
 						Examples: []CommandExample{{
@@ -383,7 +421,8 @@ var commandGrid = Command{
 			Summary: "Print a short-lived Grid token",
 			Description: "Print a Grid token for the team a harness was set up with, or the team --team names. " +
 				"The token is scoped to you and the team and lasts four hours. It is replaced when fewer than 15 minutes remain. stdout is only the token.",
-			Flags: GridTokenFlags{},
+			Flags:               GridTokenFlags{},
+			OAuthLoginsOverride: []OAuthLogin{OAuthLoginGrid, OAuthLoginDefault},
 			Output: &CommandOutput[JSONUndefined]{
 				JSONOutputUnimportant: true,
 				TextDescription:       "The token followed by a newline, whatever --output says. On failure, nothing on stdout, the reason on stderr, and exit code 1.",
@@ -460,7 +499,6 @@ var commandGrid = Command{
 				},
 			},
 		},
-		commandGridMachineUser,
 	},
 }
 
@@ -623,6 +661,14 @@ type GridStatusList struct {
 type GridHarnessFlags struct {
 	Harness   []string `flag:"harness" desc:"Harness to apply to. May be repeated." enum:"claude,codex,opencode,pi,omp"`
 	ConfigDir string   `flag:"config-dir" desc:"Harness configuration directory. Requires exactly one --harness. Defaults to the harness's own location."`
+}
+
+// GridLoginFlags are the flags for `baseten grid login`.
+type GridLoginFlags struct {
+	CommandFlags
+	RemoteURL       string `flag:"remote-url" desc:"Baseten remote URL for this profile (default: the profile's, or https://app.baseten.co)"`
+	NoSwitch        bool   `flag:"no-switch" desc:"Store a new profile without making it the current profile"`
+	InsecureStorage bool   `flag:"insecure-storage" desc:"Store credentials in plain text instead of system keyring"`
 }
 
 // GridTokenFlags are the flags for `baseten grid token`.

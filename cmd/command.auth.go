@@ -43,7 +43,8 @@ var commandAuth = Command{
 			Name:    "logout",
 			Summary: "Remove a stored profile",
 			Description: "Remove a stored profile and its credentials. Defaults to the current profile; pass --profile to choose another. " +
-				"When explicit profile selection is required, prompts for a profile on a terminal. For OAuth credentials, also revokes the session.",
+				"When explicit profile selection is required, prompts for a profile on a terminal. For OAuth credentials, also revokes the session. " +
+				"This also removes the profile's Grid login.",
 			Flags: AuthLogoutFlags{},
 			Output: &CommandOutput[AuthLogoutResult]{
 				TextDescription: "Prints \"Logged out <profile>\" to stdout on success.",
@@ -236,6 +237,9 @@ type AuthStatusResult struct {
 	RemoteURL              string `json:"remote_url"`
 	AuthType               string `json:"auth_type"`
 	RequireExplicitProfile bool   `json:"require_explicit_profile"`
+	// Logins names the OAuth logins the profile holds, such as "standard" and
+	// "grid".
+	Logins []string `json:"logins,omitempty"`
 	// Source is the active credential source: "profile", "api_key_env", or
 	// "workload_identity".
 	Source string `json:"source"`
@@ -265,6 +269,9 @@ type AuthListProfile struct {
 	RemoteURL string `json:"remote_url"`
 	AuthType  string `json:"auth_type"`
 	Current   bool   `json:"current"`
+	// Logins names the OAuth logins the profile holds, such as "standard" and
+	// "grid".
+	Logins []string `json:"logins,omitempty"`
 }
 
 // AuthLoginFlags are the flags for baseten auth login.

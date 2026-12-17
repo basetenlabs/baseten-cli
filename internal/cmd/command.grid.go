@@ -24,6 +24,7 @@ import (
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/auth"
 	"github.com/basetenlabs/baseten-cli/internal/harness"
+	"github.com/basetenlabs/baseten-go/client"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -97,7 +98,7 @@ type gridSyncRun struct {
 // the harness is no longer installed.
 func gridSelectHarnesses(ctx *CommandContext, flags cmd.GridHarnessFlags, setup bool) ([]gridSelectedHarness, error) {
 	if !harness.Supported() {
-		return nil, errors.New("Grid harness integrations support only macOS and Linux for now")
+		return nil, errors.New("Grid harness integrations are not supported on this platform")
 	}
 	explicit := len(flags.Harness) > 0
 	if flags.ConfigDir != "" && len(flags.Harness) != 1 {
@@ -245,13 +246,12 @@ func gridHelperPath() (helper, warning string, err error) {
 	if err != nil {
 		return helper, fmt.Sprintf("baseten is not on your PATH; harnesses will run %s", helper), nil
 	}
-	resolve := func(path string) string {
-		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			return resolved
-		}
-		return path
-	}
-	if resolve(onPath) == resolve(helper) {
+
+	// NB(nikhil): Checks to see whether the version of `baseten` on the PATH is the same one
+	// that is currently running. Extra protection for what we write into harness config files.
+	onPathInfo, onPathErr := os.Stat(onPath)
+	helperInfo, helperErr := os.Stat(helper)
+	if onPathErr == nil && helperErr == nil && os.SameFile(onPathInfo, helperInfo) {
 		return onPath, "", nil
 	}
 	return helper, fmt.Sprintf("harnesses will run %s, not the baseten on your PATH (%s)", helper, onPath), nil
@@ -397,6 +397,10 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 }
 
 func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
+	quotedDir, err := harness.QuoteShellArg("--config-dir", f.ConfigDir)
+	if err != nil {
+		return cmd.NewErrUsagef("%s", err)
+	}
 	if f.UseSessionCredential && f.KeyName != "" {
 		return cmd.NewErrUsagef("--key-name is not used with --use-session-credential; the session's API key already exists")
 	}
@@ -417,27 +421,16 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		return cmd.NewErrUsagef("harness setup needs a stored profile or an API key; workload identity " +
 			"credentials are short-lived and cannot be installed in a harness")
 	}
-	// With no current profile, sign in here instead of sending the user to
-	// auth login. The new profile becomes the current one, as auth login's
-	// would; there is none to displace. A dry run changes nothing, so it does
-	// not sign in.
-	if session.ProfileName() == "" && !session.IsEphemeral() && !f.DryRun && ctx.IsInteractive() {
-		store, err := NewAuthStore(false)
-		if err != nil {
+	// Only an API key session has a key to install, which no login provides.
+	if f.UseSessionCredential && !session.UsesAPIKey() {
+		return errors.New("the session has no API key to install; set BASETEN_API_KEY or use an API-key profile")
+	}
+	// A dry run changes nothing, so it does not log in.
+	if !f.DryRun && !f.UseSessionCredential {
+		if err := gridEnsureLogin(ctx); err != nil {
 			return err
 		}
-		remote, err := ctx.authInfo.Remote()
-		if err != nil {
-			return err
-		}
-		ctx.LogLine("Not logged in; signing in with your browser. To use an API key instead, run `baseten auth login --with-api-key` first.")
-		// Reported on stderr: stdout is for setup's own result.
-		profileName, user, err := loginWebProfile(ctx, store, remote, &cmd.AuthLoginFlags{})
-		if err != nil {
-			return err
-		}
-		ctx.Logf("Logged in as %s (%s), profile %s\n", deref(user.Email), deref(user.WorkspaceName), profileName)
-		ctx.authInfo.Reset()
+		// Logging in may have created the session's profile.
 		if session, err = ctx.authInfo.Session(); err != nil {
 			return err
 		}
@@ -493,7 +486,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 			ClaudeExtendedPromptCache: f.ClaudeExtendedPromptCache && selected[i].Name() == harness.Claude,
 			KeepChatGPTLogin:          keepChatGPT && selected[i].Name() == harness.Codex,
 		}
-		if credentialSource == harness.CredentialSourceHelper && !selected[i].SupportsHelper() {
+		if credentialSource == harness.CredentialSourceHelper && !selected[i].SupportsHelper(selected[i].detection) {
 			// A harness that cannot run the helper keeps a key.
 			record.CredentialSource = ""
 		}
@@ -560,6 +553,15 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 		}
 		return nil
 	}
+	// A harness that keeps a Grid API key needs a login that can create one,
+	// which the Grid login cannot; this is checked before anything changes.
+	if i := slices.IndexFunc(targets, func(t gridHarnessTarget) bool { return t.record.CredentialSource == "" }); i >= 0 && sessionToken == "" {
+		if err := gridAPIKeyLoginError(ctx); err != nil {
+			ctx.VerboseLogf("standard login unavailable: %v\n", err)
+			return fmt.Errorf("%s needs a Grid API key, which only the standard login can create; run `%s`, then set up again",
+				gridHarnessLabel(targets[i].Name()), cmd.OAuthLoginDefault.Command)
+		}
+	}
 	if !f.Yes {
 		if err := ctx.ConfirmYesNo("Set up Grid?"); err != nil {
 			return err
@@ -574,7 +576,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 			helperTargets = append(helperTargets, t.gridSelectedHarness)
 		case "":
 			if token == "" {
-				if token, err = gridEnsureHarnessToken(ctx, api, team, f.KeyName); err != nil {
+				if token, err = gridEnsureHarnessToken(ctx, team, f.KeyName); err != nil {
 					return err
 				}
 			}
@@ -612,7 +614,12 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 	}
 	var deleted []string
 	if len(replaced) > 0 {
-		if deleted, err = gridDeleteHarnessKeys(ctx, replaced); err != nil {
+		// Setup has succeeded; only the cleanup needs the standard login.
+		if err := gridAPIKeyLoginError(ctx); err != nil {
+			ctx.VerboseLogf("standard login unavailable: %v\n", err)
+			ctx.Warnf("the %d Grid API keys these harnesses used before were not deleted, which needs the standard login; "+
+				"delete them in your Baseten API key settings", len(replaced))
+		} else if deleted, err = gridDeleteHarnessKeys(ctx, replaced); err != nil {
 			return err
 		}
 	}
@@ -623,7 +630,7 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 	// The notice's plain teardown command misses a custom --config-dir.
 	if f.ConfigDir != "" {
 		for i := range targets {
-			ctx.Logf("Undo with: %s\n", gridFollowupCommand("teardown", targets[i].gridSelectedHarness, f.ConfigDir))
+			ctx.Logf("Undo with: baseten grid teardown --harness %s --config-dir %s\n", targets[i].Name(), quotedDir)
 		}
 	}
 	return nil
@@ -726,7 +733,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 		return err
 	}
 	if !harness.Supported() {
-		return errors.New("Grid harness integrations support only macOS and Linux for now")
+		return errors.New("Grid harness integrations are not supported on this platform")
 	}
 	cl, err := ctx.NewManagementClient()
 	if err != nil {
@@ -758,7 +765,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 		if err != nil {
 			return err
 		}
-		if d.Path != record.Config {
+		if !harness.SamePath(d.Path, record.Config) {
 			continue
 		}
 		status, err := h.Inspect(d)
@@ -783,6 +790,13 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 			ctx.LogLine("No harnesses to sync. Run 'baseten grid setup' first.")
 		}
 		return nil
+	}
+	// A dry run changes nothing, so it does not log in. The client sends
+	// nothing until here, and reads the stored login on each request.
+	if !f.DryRun {
+		if err := gridEnsureLogin(ctx); err != nil {
+			return err
+		}
 	}
 
 	// NB(nikhil): Group targets that share a team and Grid API key, so each group is
@@ -851,6 +865,17 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 		}
 		return nil
 	}
+	// A harness that keeps a Grid API key needs a login that can read or create
+	// one, which the Grid login cannot; this is checked before anything changes.
+	if i := slices.IndexFunc(runs, func(run gridSyncRun) bool {
+		return run.token == "" && run.targets[0].record.CredentialSource != harness.CredentialSourceHelper
+	}); i >= 0 {
+		if err := gridAPIKeyLoginError(ctx); err != nil {
+			ctx.VerboseLogf("standard login unavailable: %v\n", err)
+			return fmt.Errorf("%s needs a Grid API key, which only the standard login can create; run `%s`, then sync again",
+				gridHarnessLabel(runs[i].targets[0].Name()), cmd.OAuthLoginDefault.Command)
+		}
+	}
 	if !f.Yes {
 		if err := ctx.ConfirmYesNo("Update harness settings?"); err != nil {
 			return err
@@ -861,7 +886,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 		// The Grid API key is only read or created once the user has confirmed.
 		token := run.token
 		if token == "" && run.targets[0].record.CredentialSource != harness.CredentialSourceHelper {
-			if token, err = gridEnsureHarnessToken(ctx, api, run.team, run.targets[0].record.KeyName); err != nil {
+			if token, err = gridEnsureHarnessToken(ctx, run.team, run.targets[0].record.KeyName); err != nil {
 				return err
 			}
 		}
@@ -1395,15 +1420,6 @@ func commandGridTeardown(ctx *CommandContext, f *cmd.GridTeardownFlags) error {
 	return nil
 }
 
-// gridFollowupCommand repeats --config-dir so follow-ups target the same files.
-func gridFollowupCommand(action string, h gridSelectedHarness, configDir string) string {
-	command := "baseten grid " + action + " --harness " + h.Name()
-	if configDir != "" {
-		command += " --config-dir '" + strings.ReplaceAll(configDir, "'", `'\''`) + "'"
-	}
-	return command
-}
-
 func outputGridPlansJSON(ctx *CommandContext, plans []*harness.Plan, deletedKeys []string) {
 	items := make([]cmd.GridPlan, 0, len(plans))
 	for _, p := range plans {
@@ -1516,7 +1532,9 @@ func gridUnusedHarnessKeys(ctx *CommandContext, selected []gridSelectedHarness) 
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(selected, func(s gridSelectedHarness) bool { return s.Name() == h.Name() && s.detection.Path == d.Path }) {
+		if slices.ContainsFunc(selected, func(s gridSelectedHarness) bool {
+			return s.Name() == h.Name() && harness.SamePath(s.detection.Path, d.Path)
+		}) {
 			continue
 		}
 		token, err := h.Credential(d.Path)
@@ -1546,7 +1564,7 @@ func gridProtectedHarnessCredentials(ctx *CommandContext, selected []gridSelecte
 	kept := false
 	for i, s := range selected {
 		record, ok := file.Harnesses[s.Name()]
-		if ok && record.CredentialSource == harness.CredentialSourceSession && record.Config == s.detection.Path {
+		if ok && record.CredentialSource == harness.CredentialSourceSession && harness.SamePath(record.Config, s.detection.Path) {
 			protected[i] = true
 			kept = true
 		}
@@ -1568,9 +1586,28 @@ func listGridRouteAPIKeys(ctx context.Context, api *managementapi.Client) (*mana
 	return keys, nil
 }
 
+// gridAPIKeyManagementClient returns a management client for Grid API keys,
+// which Baseten lets only the standard login manage, not the Grid login.
+func gridAPIKeyManagementClient(ctx *CommandContext) (*client.ManagementClient, error) {
+	return ctx.NewManagementClientWithOptions(ManagementClientOptions{
+		OAuthLoginsOverride: []cmd.OAuthLogin{cmd.OAuthLoginDefault},
+	})
+}
+
+// gridAPIKeyLoginError returns why the session cannot manage Grid API keys, or
+// nil when it can.
+func gridAPIKeyLoginError(ctx *CommandContext) error {
+	transport, _, err := ctx.authTransport([]cmd.OAuthLogin{cmd.OAuthLoginDefault})
+	if err != nil {
+		return err
+	}
+	_, err = transport.Credential(ctx)
+	return err
+}
+
 // gridDeleteHarnessKeys deletes the Grid API keys with these values.
 func gridDeleteHarnessKeys(ctx *CommandContext, tokens []string) ([]string, error) {
-	cl, err := ctx.NewManagementClient()
+	cl, err := gridAPIKeyManagementClient(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1605,7 +1642,12 @@ func gridDefaultHarnessKeyName(hostname string) string {
 // gridEnsureHarnessToken returns the Grid API key setup installs: the one saved
 // on this machine for this profile, user, and team while it still exists, or
 // else a new one.
-func gridEnsureHarnessToken(ctx *CommandContext, api *managementapi.Client, team *managementapi.Team, name string) (string, error) {
+func gridEnsureHarnessToken(ctx *CommandContext, team *managementapi.Team, name string) (string, error) {
+	cl, err := gridAPIKeyManagementClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	api := cl.API()
 	remote, err := ctx.authInfo.Remote()
 	if err != nil {
 		return "", err

@@ -23,6 +23,9 @@ var commandLoops = Command{
 				"By default, Truss makes BASETEN_API_KEY available to the job from a per-team workspace " +
 				"secret, creating the credential and secret on first use when necessary. Pass --no-api-key " +
 				"to disable this behavior, or set BASETEN_API_KEY explicitly with --env or --secret.\n\n" +
+				"To use workload identity instead, pass --runtime-oidc with --no-api-key and set " +
+				"BASETEN_TRUST_RULE_ID with --env. The job script builds its workload identity credentials " +
+				"from that rule ID and the token file at B10_OIDC_TOKEN_PATH.\n\n" +
 				"Pass --no-ssh to submit a job without an interactive SSH session. Otherwise, Training SSH " +
 				"must be enabled for the workspace.\n\n" +
 				"Returns once the job is created. Pass --tail to stream logs to stderr using the Baseten " +
@@ -51,6 +54,13 @@ var commandLoops = Command{
 							"--image pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel --with-uv",
 							"--env MODE=train --secret HF_TOKEN=hf-token",
 							"-- uv run --python 3.12 --with baseten-loops python train.py",
+						},
+					},
+					{
+						Description: "Run a client that authenticates with workload identity instead of an API key.",
+						CommandLines: []string{
+							"baseten loops exec --dir . --runtime-oidc --no-api-key",
+							"--env BASETEN_TRUST_RULE_ID=<trust-rule-id> -- python train.py",
 						},
 					},
 				},
@@ -482,13 +492,14 @@ type LoopsExecFlags struct {
 	ExcludeDir  []string `flag:"exclude-dir" desc:"Top-level directory of the workspace root to leave out of the upload. Repeatable."`
 	ExternalDir []string `flag:"external-dir" desc:"Directory outside --dir to include in the upload. Relative paths resolve from the caller's current directory. Repeatable."`
 
-	Env      []string `flag:"env" desc:"Environment variable for the job as KEY=VALUE. Repeatable."`
-	Secret   []string `flag:"secret" desc:"Environment variable sourced from a Baseten workspace secret as KEY=SECRET_NAME. Repeatable."`
-	NoAPIKey bool     `flag:"no-api-key" desc:"Do not provision BASETEN_API_KEY in the job from a per-team workspace secret."`
-	NoSSH    bool     `flag:"no-ssh" desc:"Do not create an interactive SSH session. The job can run without Training SSH enabled for the workspace."`
-	WithUV   bool     `flag:"with-uv" desc:"Make uv available in the job image. The start command must invoke uv itself."`
-	Team     string   `flag:"team" desc:"Team name that owns the training project."`
-	Tail     bool     `flag:"tail" desc:"Stream job logs to stderr until the job stops or you press Ctrl-C. Cannot be combined with --truss-no-forward-auth."`
+	Env         []string `flag:"env" desc:"Environment variable for the job as KEY=VALUE. Repeatable."`
+	Secret      []string `flag:"secret" desc:"Environment variable sourced from a Baseten workspace secret as KEY=SECRET_NAME. Repeatable."`
+	NoAPIKey    bool     `flag:"no-api-key" desc:"Do not provision BASETEN_API_KEY in the job from a per-team workspace secret."`
+	RuntimeOIDC bool     `flag:"runtime-oidc" desc:"Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container."`
+	NoSSH       bool     `flag:"no-ssh" desc:"Do not create an interactive SSH session. The job can run without Training SSH enabled for the workspace."`
+	WithUV      bool     `flag:"with-uv" desc:"Make uv available in the job image. The start command must invoke uv itself."`
+	Team        string   `flag:"team" desc:"Team name or ID that owns the training project. Run 'baseten org team list' to see teams."`
+	Tail        bool     `flag:"tail" desc:"Stream job logs to stderr until the job stops or you press Ctrl-C. Cannot be combined with --truss-no-forward-auth."`
 }
 
 // LoopsExecResult is the structured result returned by Truss loops exec.

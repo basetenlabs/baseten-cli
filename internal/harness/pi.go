@@ -63,7 +63,7 @@ func (piHarness) Routes(routes []Route) []Route { return routes }
 
 func (piHarness) SupportsSubagent() bool { return false }
 
-func (piHarness) SupportsHelper() bool { return true }
+func (piHarness) SupportsHelper(Detection) bool { return true }
 
 // Pi and omp share the provider layout and credential helper convention, but
 // use different model metadata, file formats, and default model settings.
@@ -92,7 +92,11 @@ func preparePiModels(path, client string, routes []Route, opts PrepareOptions) (
 	}
 	apiKey, credentialPath := "", piCredentialPath
 	if helper != nil {
-		apiKey, credentialPath = "!"+helper.shellCommand(client), nil
+		command, err := helper.shellCommand(client)
+		if err != nil {
+			return nil, "", err
+		}
+		apiKey, credentialPath = "!"+command, nil
 	}
 	provider := map[string]any{
 		"name":    "Baseten",

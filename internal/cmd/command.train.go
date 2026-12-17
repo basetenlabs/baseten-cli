@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -27,6 +28,7 @@ func init() {
 	Register("train job update", commandTrainJobUpdate)
 	Register("train job download", commandTrainJobDownload)
 	Register("train job session describe", commandTrainJobSessionDescribe)
+	Register("train job session update", commandTrainJobSessionUpdate)
 	Register("train project list", commandTrainProjectList)
 	Register("train project cache describe", commandTrainProjectCacheDescribe)
 	Register("train push", commandTrainPush)
@@ -872,6 +874,89 @@ func commandTrainJobSessionDescribe(ctx *CommandContext, flags *cmd.TrainJobSess
 	return nil
 }
 
+func commandTrainJobSessionUpdate(ctx *CommandContext, flags *cmd.TrainJobSessionUpdateFlags) error {
+	setTimeout := ctx.Command.Flags().Changed("timeout")
+	if !setTimeout && !flags.NoTimeout && flags.Trigger == "" {
+		return cmd.NewErrUsagef("pass at least one of --timeout, --no-timeout, or --trigger")
+	}
+	if setTimeout && flags.NoTimeout {
+		return cmd.NewErrUsagef("--timeout cannot be combined with --no-timeout")
+	}
+	var req managementapi.PatchInteractiveSessionRequest
+	if setTimeout {
+		if flags.Timeout <= 0 || flags.Timeout%time.Minute != 0 {
+			return cmd.NewErrUsagef("--timeout must be a positive whole number of minutes, such as '90m'")
+		}
+		minutes := int(flags.Timeout.Minutes())
+		req.TimeoutMinutes = &minutes
+	}
+	if flags.NoTimeout {
+		// The API's sentinel for no timeout.
+		minutes := -1
+		req.TimeoutMinutes = &minutes
+	}
+	if flags.Trigger != "" {
+		trigger := managementapi.V1InteractiveSessionTrigger(strings.ReplaceAll(flags.Trigger, "-", "_"))
+		req.Trigger = &trigger
+	}
+
+	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	ref, err := resolveTrainJob(ctx, cl.API(), flags.JobID)
+	if err != nil {
+		return err
+	}
+	// Sessions are addressed one at a time, and only live ones are listed.
+	codes, err := cl.API().GetTrainingProjectsJobsAuthCodes(ctx, ref.ProjectID, ref.JobID)
+	if err != nil {
+		return fmt.Errorf("list interactive sessions for training job %s: %w", flags.JobID, err)
+	}
+	if len(codes.AuthCodes) == 0 {
+		return fmt.Errorf("training job %s has no live interactive sessions to update", flags.JobID)
+	}
+
+	// Every session is attempted so one failure does not leave the rest
+	// unchanged, but any failure fails the command.
+	result := cmd.TrainJobSessionUpdateResult{JobID: ref.JobID}
+	var errs []error
+	for _, code := range codes.AuthCodes {
+		resp, err := cl.API().PatchTrainingProjectsJobsInteractiveSessions(ctx, ref.ProjectID, ref.JobID, code.SessionId, req)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("replica %s: %w", code.ReplicaId, err))
+			continue
+		}
+		ctx.Logf("%s: %s\n", code.ReplicaId, resp.Message)
+		result.Sessions = append(result.Sessions, cmd.TrainJobSessionUpdateItem{
+			ReplicaID:                       code.ReplicaId,
+			PatchInteractiveSessionResponse: *resp,
+		})
+	}
+	if len(errs) > 0 {
+		err := fmt.Errorf("update interactive sessions for training job %s: %w", flags.JobID, errors.Join(errs...))
+		if len(result.Sessions) == 0 {
+			return err
+		}
+		updated := make([]string, len(result.Sessions))
+		for i, s := range result.Sessions {
+			updated[i] = s.ReplicaID
+		}
+		note := fmt.Sprintf("replicas %s were updated", strings.Join(updated, ", "))
+		if setTimeout {
+			// --timeout adds to an on-startup session's expiry, so a rerun would
+			// extend the sessions that already succeeded a second time.
+			note += "; rerunning with --timeout extends their on-startup sessions again"
+		}
+		return fmt.Errorf("%w (%s)", err, note)
+	}
+
+	if ctx.JSON {
+		ctx.OutputJSON(result)
+	}
+	return nil
+}
+
 func commandTrainProjectList(ctx *CommandContext, flags *cmd.TrainProjectListFlags) error {
 	cl, err := ctx.NewManagementClient()
 	if err != nil {
@@ -984,15 +1069,17 @@ func commandTrainProjectCacheDescribe(ctx *CommandContext, flags *cmd.TrainProje
 // refreshed by the child process, so a long tail would outlive it. The command's
 // output points at `baseten train job logs --tail` instead.
 func commandTrainPush(ctx *CommandContext, flags *cmd.TrainPushFlags) error {
-	// A sub-minute timeout truncates to zero, which trussIntArg drops as "not
-	// given": truss would silently apply its default instead of the request.
-	if d := flags.InteractiveTimeout; d != 0 && int(d.Minutes()) == 0 {
-		return cmd.NewErrUsagef("--interactive-timeout must be at least 1m")
+	if ctx.Command.Flags().Changed("interactive-timeout") &&
+		(flags.InteractiveTimeout <= 0 || flags.InteractiveTimeout%time.Minute != 0) {
+		return cmd.NewErrUsagef("--interactive-timeout must be a positive whole number of minutes, such as '90m'")
 	}
 
 	args := []string{"train", "push", flags.Config}
 	args = trussArg(args, "job-name", flags.JobName)
-	args = trussArg(args, "team", flags.Team)
+	args, err := trussTeamArg(ctx, args, flags.Team, !flags.TrussNoForwardAuth)
+	if err != nil {
+		return err
+	}
 	args = trussArg(args, "accelerator", flags.Accelerator)
 	args = trussIntArg(args, "node-count", flags.NodeCount)
 	args = trussArg(args, "entrypoint", flags.Entrypoint)
@@ -1025,7 +1112,10 @@ func commandTrainWorkstationCreate(ctx *CommandContext, flags *cmd.TrainWorkstat
 	// The workstation's project is named rather than identified: it is created
 	// when no project of that name exists yet.
 	args = trussArg(args, "project-id", flags.Project)
-	args = trussArg(args, "team", flags.Team)
+	args, err := trussTeamArg(ctx, args, flags.Team, !flags.TrussNoForwardAuth)
+	if err != nil {
+		return err
+	}
 	args = trussArg(args, "orchestrator", flags.Orchestrator)
 	args = trussBoolArg(args, "enable-checkpointing", flags.EnableCheckpointing)
 	args = trussArg(args, "checkpoint-path", flags.CheckpointPath)

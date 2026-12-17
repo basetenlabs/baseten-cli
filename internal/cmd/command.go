@@ -242,6 +242,7 @@ func buildCommand(def cmd.Command, parentPath string, options *ExecuteOptions) *
 				OpenURL:      options.OpenURL,
 				strictOutput: options.StrictOutputChecks,
 				authInfo:     authInfo{profileFlag: cmdFlags.Profile},
+				oauthLogins:  def.OAuthLoginsOverride,
 			}
 			ctx.authInfo.selectProfile = ctx.selectExplicitProfile
 

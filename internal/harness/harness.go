@@ -105,7 +105,7 @@ type Harness interface {
 	SupportsSubagent() bool
 	// SupportsHelper reports whether the harness can run a [Helper] for its
 	// credential instead of storing a key.
-	SupportsHelper() bool
+	SupportsHelper(d Detection) bool
 	// Credential returns the routes API key setup wrote to the settings file at
 	// path, or "" if there is none.
 	Credential(path string) (string, error)
@@ -147,17 +147,56 @@ func (h *Helper) args(name string) []string {
 	return []string{"grid", "token", "--harness", name, "--profile", h.Profile}
 }
 
-// shellCommand is the credential command as one sh line.
-func (h *Helper) shellCommand(name string) string {
-	return shellQuote(h.Path) + " grid token --harness " + name + " --profile " + shellQuote(h.Profile)
+func (h *Helper) shellCommand(name string) (string, error) {
+	exe, err := QuoteShellArg("Grid helper path", h.Path)
+	if err != nil {
+		return "", err
+	}
+	profile, err := QuoteShellArg("profile name", h.Profile)
+	if err != nil {
+		return "", err
+	}
+	return exe + " grid token --harness " + name + " --profile " + profile, nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Supported reports whether harness settings locations are verified on this
-// platform.
+// NB(nikhil): Rejects `%`, `!` and `"` on Windows instead of escaping them, since there's no
+// escaping that's safe everywhere. Low risk to reject these characters for now.
+func QuoteShellArg(field, value string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return shellQuote(value), nil
+	}
+	if strings.ContainsAny(value, "%!\"\r\n") {
+		return "", fmt.Errorf("%s cannot contain %%, !, double quotes or line breaks on Windows", field)
+	}
+	return cmdQuote(value), nil
+}
+
+var commandContext = exec.CommandContext
+
+func CommandContext(ctx context.Context, binary string, args ...string) *exec.Cmd {
+	return commandContext(ctx, binary, args...)
+}
+
+func cmdQuote(s string) string {
+	parts := strings.Split(s, `"`)
+	for i, part := range parts {
+		trailing := len(part) - len(strings.TrimRight(part, `\`))
+		parts[i] += strings.Repeat(`\`, trailing)
+	}
+	return `"` + strings.Join(parts, `\"`) + `"`
+}
+
+func SamePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return a == b
+}
+
 func Supported() bool {
-	return runtime.GOOS == "darwin" || runtime.GOOS == "linux"
+	return runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"
 }
 
 // All returns every supported harness.
@@ -204,15 +243,16 @@ type Route struct {
 	Aliases            []RouteName
 	// Provider is the route's upstream provider, such as ProviderAnthropic.
 	// It is "" when unknown, as for an intelligent route that picks a model per request.
-	Provider         string
-	UpstreamModel    string
-	IntelligentRoute bool
-	ContextWindow    int
-	OutputLimit      int
-	InputModalities  []string
-	Tools            bool
-	ReasoningLevels  []string
-	ParallelTools    bool
+	Provider              string
+	UpstreamModel         string
+	IntelligentRoute      bool
+	ContextWindow         int
+	AutoCompactTokenLimit int
+	OutputLimit           int
+	InputModalities       []string
+	Tools                 bool
+	ReasoningLevels       []string
+	ParallelTools         bool
 	// Messages and Responses report whether the route serves the Anthropic
 	// Messages API and the OpenAI Responses API.
 	Messages  bool
@@ -274,6 +314,7 @@ func NewRoute(api managementapi.GridRoute, providers Providers, aliases ...Route
 		return r, fmt.Errorf("route %q prefers unknown API format %q", r.Name, formats[0])
 	}
 	r.ContextWindow, r.OutputLimit = deref(m.ContextWindow), deref(m.MaxOutputTokens)
+	r.AutoCompactTokenLimit = deref(m.AutoCompactTokenLimit)
 	r.InputModalities = slices.DeleteFunc(slices.Clone(m.InputModalities), func(modality string) bool {
 		return modality != "text" && modality != "image"
 	})
@@ -514,10 +555,14 @@ func detect(ctx context.Context, execer Execer, name string, candidates []candid
 		if real, err := filepath.EvalSymlinks(bin); err == nil {
 			resolved = real
 		}
-		if seen[resolved] {
+		key := resolved
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(resolved)
+		}
+		if seen[key] {
 			continue
 		}
-		seen[resolved] = true
+		seen[key] = true
 		d.Installs = append(d.Installs, Install{Kind: c.kind, Binary: bin, Version: version(ctx, execer, bin)})
 	}
 	d.Installed = len(d.Installs) > 0
@@ -532,7 +577,7 @@ func commandVersion(ctx context.Context, execer Execer, name string, args ...str
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	command := exec.CommandContext(ctx, name, args...)
+	command := CommandContext(ctx, name, args...)
 	command.Stdout = &out
 	if execer.Exec(command) != nil {
 		return ""

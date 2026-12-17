@@ -62,6 +62,39 @@ func TestNewRouteAcceptsMirroredOutputLimit(t *testing.T) {
 	require.ErrorContains(t, err, "no usable context and output limits")
 }
 
+func TestNewRouteAutoCompactTokenLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		metadata string
+		want     int
+	}{
+		{"missing", "", 0},
+		{"null", `, "auto_compact_token_limit": null`, 0},
+		{"positive", `, "auto_compact_token_limit": 64000`, 64000},
+		{"zero", `, "auto_compact_token_limit": 0`, 0},
+		{"negative", `, "auto_compact_token_limit": -1`, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var api managementapi.GridRoute
+			require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{
+				"name": "acme/primary",
+				"metadata": {
+					"context_window": 128000,
+					"max_output_tokens": 4096,
+					"input_modalities": ["text"],
+					"tools": true,
+					"api_formats": ["responses"]%s
+				}
+			}`, tc.metadata)), &api))
+			route, err := NewRoute(api, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, route.AutoCompactTokenLimit)
+			require.Equal(t, 128000, route.ContextWindow)
+			require.Equal(t, 4096, route.OutputLimit)
+		})
+	}
+}
+
 func TestNewRouteMarksIntelligentRoutes(t *testing.T) {
 	tools, ctx, out := true, 128000, 4096
 	metadata := &managementapi.GridRouteMetadata{ContextWindow: &ctx, MaxOutputTokens: &out, InputModalities: []string{"text"}, Tools: &tools, ApiFormats: chatCompletionsFormats}
@@ -150,6 +183,9 @@ func TestNewRouteKeepsOnlyTextAndImageInputModalities(t *testing.T) {
 }
 
 func TestClaudeServedModelOwnsOnlyGeneratedCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows writes an unquoted executable path")
+	}
 	routes := []Route{
 		{Name: "acme/o'brien", IntelligentRoute: true}, {Name: "acme/plain", DisplayName: "Plain"},
 		{Name: "b10-internal/auto-XP9WlBD", DisplayName: "Auto (Baseten Internal Dogfooding)", IntelligentRoute: true},
@@ -175,6 +211,64 @@ func TestClaudeServedModelOwnsOnlyGeneratedCommands(t *testing.T) {
 		{`echo "$(baseten grid claude-served-model --intelligent-route acme/auto) | custom stats"`, false},
 	} {
 		require.Equal(t, tc.want, claudeServedModelOwned(map[string]any{"command": tc.command}), tc.command)
+	}
+}
+
+func TestClaudeServedModelHookOwnership(t *testing.T) {
+	hook := claudeServedModelHook("/opt/my tools/baseten", []string{"acme/auto=Auto (Internal)", "acme/it's"})
+	require.Equal(t, map[string]any{"type": "command", "command": "/opt/my tools/baseten", "args": []any{
+		"grid", "claude-served-model", "--intelligent-route", "acme/auto=Auto (Internal)", "--intelligent-route", "acme/it's", "--hook",
+	}}, hook)
+	require.True(t, claudeServedModelOwned(hook))
+	for _, args := range [][]any{
+		{"grid", "claude-served-model", "--router", "acme/auto"},
+		{"grid", "claude-served-model", "--intelligent-route", "acme/auto"},
+	} {
+		require.True(t, claudeServedModelOwned(map[string]any{"command": "baseten", "args": args}), args)
+	}
+	for _, args := range [][]any{
+		{"grid", "claude-served-model"},
+		{"grid", "claude-served-model", "--hook"},
+		{"grid", "claude-served-model", "--intelligent-route"},
+		{"grid", "claude-served-model", "--intelligent-route", "acme/auto", "--hook", "--hook"},
+		{"grid", "claude-served-model", "--intelligent-route", "acme/auto", "--verbose", "x"},
+		{"grid", "claude-served-model", "--intelligent-route", 1},
+		{"grid", "token", "--intelligent-route", "acme/auto"},
+	} {
+		require.False(t, claudeServedModelOwned(map[string]any{"command": "baseten", "args": args}), args)
+	}
+	require.False(t, claudeServedModelOwned(map[string]any{"command": "'/opt/baseten' grid claude-served-model --intelligent-route 'acme/auto'", "args": []any{"x"}}))
+}
+
+func TestClaudeServedModelWindowsStatusLine(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the unquoted form is only written on Windows")
+	}
+	routes := []Route{{Name: "acme/auto", DisplayName: "Auto (Internal)", IntelligentRoute: true}}
+	values := claudeServedModelSettings(routes, map[string]any{}, `C:\Users\RUNNER~1\baseten.exe`)
+	require.Len(t, values, 1)
+	command := values[0].Installed.Data.(map[string]any)["command"].(string)
+	require.Equal(t, `C:/Users/RUNNER~1/baseten.exe grid claude-served-model --intelligent-route 'acme/auto=Auto (Internal)'`, command)
+	require.True(t, claudeServedModelOwned(map[string]any{"command": command}))
+	require.True(t, claudeServedModelOwned(map[string]any{"command": command + " --hook"}))
+
+	for name, tc := range map[string]struct {
+		cli    string
+		routes []Route
+	}{
+		"space in path":       {`C:\Program Files\baseten\baseten.exe`, routes},
+		"quote in route":      {`C:\tools\baseten.exe`, []Route{{Name: "acme/it's", IntelligentRoute: true}}},
+		"parenthesis in path": {`C:\Program Files (x86)\baseten.exe`, routes},
+		"ampersand in path":   {`C:\a&b\baseten.exe`, routes},
+		"leading tilde":       {`~\baseten.exe`, routes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			owned := map[string]any{"statusLine": map[string]any{"type": "command", "command": command}}
+			values := claudeServedModelSettings(tc.routes, owned, tc.cli)
+			require.Len(t, values, 2)
+			require.Equal(t, claudeStopHooksPath, values[0].Path)
+			require.Equal(t, setting{Path: claudeStatusLinePath}, values[1])
+		})
 	}
 }
 
@@ -300,6 +394,7 @@ func TestCodexDesktopDetection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("CODEX_HOME", "")
 	path := filepath.Join(home, ".codex", "config.toml")
 	save(t, path, map[string]any{})
@@ -311,11 +406,15 @@ func TestCodexDesktopDetection(t *testing.T) {
 	}
 	chatgpt := bundled("/Applications", "ChatGPT.app")
 	linuxChatGPT := "/usr/lib/chatgpt/resources/codex"
+	winCodex := filepath.Join(home, "AppData", "Local", "OpenAI", "Codex", "bin", "687af9035ca1144a", "codex.exe")
+	require.NoError(t, os.MkdirAll(filepath.Dir(winCodex), 0o700))
+	require.NoError(t, os.WriteFile(winCodex, nil, 0o700))
 	one := func(binary string, goos string) desktopDetectionCase {
 		return desktopDetectionCase{name: binary, binaries: map[string]any{binary: true}, want: []Install{desktop(binary, "1.2.3")}, goos: []string{goos}}
 	}
 	darwin := map[string]any{"codex": "0.1.0", chatgpt: "0.2.0"}
 	linux := map[string]any{"codex": "0.1.0", linuxChatGPT: "0.3.0"}
+	windows := map[string]any{"codex": "0.1.0", winCodex: "0.4.0"}
 	testDesktopDetection(t, codexHarness{}, path, []desktopDetectionCase{
 		one(chatgpt, "darwin"),
 		one(newBundled("/Applications", "ChatGPT.app"), "darwin"),
@@ -326,8 +425,10 @@ func TestCodexDesktopDetection(t *testing.T) {
 		one(bundled(filepath.Join(home, "Applications"), "Codex.app"), "darwin"),
 		one(newBundled(filepath.Join(home, "Applications"), "Codex.app"), "darwin"),
 		one(linuxChatGPT, "linux"),
+		one(winCodex, "windows"),
 		{name: "CLI and desktop on darwin", binaries: darwin, want: []Install{cli(onPATH("codex"), "0.1.0"), desktop(chatgpt, "0.2.0")}, goos: []string{"darwin"}, elsewhere: []Install{cli(onPATH("codex"), "0.1.0")}},
 		{name: "CLI and desktop on linux", binaries: linux, want: []Install{cli(onPATH("codex"), "0.1.0"), desktop(linuxChatGPT, "0.3.0")}, goos: []string{"linux"}, elsewhere: []Install{cli(onPATH("codex"), "0.1.0")}},
+		{name: "CLI and desktop on windows", binaries: windows, want: []Install{cli(onPATH("codex"), "0.1.0"), desktop(winCodex, "0.4.0")}, goos: []string{"windows"}, elsewhere: []Install{cli(onPATH("codex"), "0.1.0")}},
 		{name: "config alone is not an installation"},
 		{name: "classic app without bundled codex", binaries: map[string]any{"/Applications/ChatGPT.app/Contents/MacOS/ChatGPT": true}},
 	})
@@ -484,7 +585,7 @@ func TestCredential(t *testing.T) {
 }
 
 func TestHelperCredential(t *testing.T) {
-	for _, h := range []Harness{claudeHarness{}, codexHarness{}, piHarness{}, ompHarness{}} {
+	for _, h := range []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}, ompHarness{}} {
 		t.Run(h.Name(), func(t *testing.T) {
 			path := settingsPath(t, h)
 			setup(t, h, path, testRoutes(), Selection{})
@@ -726,7 +827,7 @@ func TestClaudeSessionStartHookIsInstalledOnce(t *testing.T) {
 	h := claudeHarness{}
 	path := settingsPath(t, h)
 	save(t, path, map[string]any{"theme": "dark"})
-	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand}}}
+	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand, "shell": "bash"}}}
 	setup(t, h, path, testRoutes(), Selection{})
 	require.NotContains(t, load(t, path), "hooks")
 	setupGitContext(t, h, path)
@@ -757,7 +858,7 @@ func TestClaudeSessionStartHookKeepsUserHooks(t *testing.T) {
 		map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "date"}}},
 	}
 	save(t, path, map[string]any{"hooks": map[string]any{"SessionStart": user}})
-	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand}}}
+	ours := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": claudeSessionStartCommand, "shell": "bash"}}}
 	for range 2 {
 		plans := setupGitContext(t, h, path)
 		require.Empty(t, plans[0].Replaced)
@@ -1058,6 +1159,7 @@ func TestOpenCodeFormatFollowsTheFile(t *testing.T) {
 		{"permissions", map[string]any{"permissions": []any{}}, openCodeV2},
 		{"plugins", map[string]any{"plugins": []any{}}, openCodeV2},
 		{"commands", map[string]any{"commands": map[string]any{}}, openCodeV2},
+		{"identities", map[string]any{"identities": map[string]any{}}, openCodeV2},
 		{"mixed", map[string]any{"provider": map[string]any{}, "providers": map[string]any{}}, openCodeV2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1165,6 +1267,164 @@ func TestOpenCodeV2Settings(t *testing.T) {
 	require.Equal(t, want, load(t, path))
 }
 
+func TestOpenCodeFormatDefaultsToV2OnOpenCode2(t *testing.T) {
+	v2 := []Install{{Version: "opencode v2.2.5"}}
+	v1 := []Install{{Version: "1.19.5"}}
+	mixed := []Install{{Version: "opencode v2.5.1"}, {Version: "1.19.5"}}
+	for _, tc := range []struct {
+		name     string
+		file     map[string]any
+		installs []Install
+		want     openCodeFormat
+	}{
+		{"v2 empty file", nil, v2, openCodeV2},
+		{"v2 shared keys only", map[string]any{"theme": "dark", "model": "x/y", "mcp": map[string]any{}}, v2, openCodeV2},
+		{"v2 provider key stays v1", map[string]any{"provider": map[string]any{}}, v2, openCodeV1},
+		{"v2 agent key stays v1", map[string]any{"agent": map[string]any{}}, v2, openCodeV1},
+		{"v2 permission key stays v1", map[string]any{"permission": map[string]any{}}, v2, openCodeV1},
+		{"v2 plugin key stays v1", map[string]any{"plugin": []any{}}, v2, openCodeV1},
+		{"v2 command key stays v1", map[string]any{"command": map[string]any{}}, v2, openCodeV1},
+		{"v2 small_model key stays v1", map[string]any{"small_model": "x/y"}, v2, openCodeV1},
+		{"v2 mode key stays v1", map[string]any{"mode": map[string]any{}}, v2, openCodeV1},
+		{"v2 mixed keys picks v2", map[string]any{"provider": map[string]any{}, "providers": map[string]any{}}, v2, openCodeV2},
+		{"v1 empty file stays v1", nil, v1, openCodeV1},
+		{"mixed installs empty file stays v1", nil, mixed, openCodeV1},
+		{"unknown version empty file stays v1", nil, []Install{{Version: ""}}, openCodeV1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := settingsPath(t, openCodeHarness{})
+			if tc.file != nil {
+				save(t, path, tc.file)
+			}
+			plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Installs: tc.installs})
+			require.NoError(t, err)
+			require.NoError(t, ApplyPlans(plans, testToken))
+			d := load(t, path)
+			require.Equal(t, tc.want == openCodeV2, get(d, openCodeV2ProviderPath).Exists)
+			require.Equal(t, tc.want == openCodeV1, get(d, openCodeV1ProviderPath).Exists)
+		})
+	}
+}
+
+func TestOpenCodeSupportsHelper(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		file     map[string]any
+		installs []Install
+		want     bool
+	}{
+		{"2.5.1 empty", nil, []Install{{Version: "opencode v2.5.1"}}, true},
+		{"2.5.1 bare semver v2 file", map[string]any{"providers": map[string]any{}}, []Install{{Version: "2.5.1"}}, true},
+		{"2.5.1 build metadata", nil, []Install{{Version: "opencode v2.5.1+build.1"}}, true},
+		{"2.5.2 prerelease", nil, []Install{{Version: "opencode v2.5.2-beta.1"}}, true},
+		{"multiple >= 2.5.1", nil, []Install{{Version: "opencode v2.5.1"}, {Version: "opencode v2.6.0"}}, true},
+		{"3.0.0", nil, []Install{{Version: "opencode v3.0.0"}}, true},
+		{"2.5.1 prerelease rejected", nil, []Install{{Version: "opencode v2.5.1-beta.1"}}, false},
+		{"2.5.0 rejected", nil, []Install{{Version: "opencode v2.5.0"}}, false},
+		{"2.4.6 rejected", nil, []Install{{Version: "opencode v2.4.6"}}, false},
+		{"1.19.5 rejected", nil, []Install{{Version: "1.19.5"}}, false},
+		{"mixed 2.5.1 and 2.5.0 rejected", nil, []Install{{Version: "opencode v2.5.1"}, {Version: "opencode v2.5.0"}}, false},
+		{"mixed 2.5.1 and 1.19.5 rejected", nil, []Install{{Version: "opencode v2.5.1"}, {Version: "1.19.5"}}, false},
+		{"mixed 2.5.1 and empty rejected", nil, []Install{{Version: "opencode v2.5.1"}, {Version: ""}}, false},
+		{"no installs rejected", nil, nil, false},
+		{"2.5.1 with v1 file rejected", map[string]any{"provider": map[string]any{}}, []Install{{Version: "opencode v2.5.1"}}, false},
+		{"2.5.1 with small_model rejected", map[string]any{"small_model": "a/b"}, []Install{{Version: "opencode v2.5.1"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := settingsPath(t, openCodeHarness{})
+			if tc.file != nil {
+				save(t, path, tc.file)
+			}
+			got := openCodeHarness{}.SupportsHelper(Detection{Name: OpenCode, Path: path, Installs: tc.installs})
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestOpenCodeCommandIdentity(t *testing.T) {
+	cli := &Helper{Path: "/opt/my tools/baseten", Profile: "alice"}
+	installs := []Install{{Version: "opencode v2.5.1"}}
+
+	t.Run("setup inspect and teardown", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		save(t, path, map[string]any{"theme": "dark"})
+		plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(plans, ""))
+
+		d := load(t, path)
+		require.Equal(t, map[string]any{"identities": true}, d["experimental"])
+		require.Equal(t, map[string]any{
+			openCodeIdentityID: map[string]any{
+				"type":    "command",
+				"name":    openCodeIdentityName,
+				"command": []any{cli.Path, "grid", "token", "--harness", OpenCode, "--profile", cli.Profile},
+			},
+		}, d["identities"])
+
+		provider := get(d, openCodeV2ProviderPath).Data.(map[string]any)
+		require.Equal(t, openCodeIdentityID, provider["identity"])
+		require.Equal(t, map[string]any{"baseURL": testEndpoint + "/v1"}, provider["settings"])
+		require.Equal(t, map[string]any{clientHeader: OpenCode}, provider["headers"])
+
+		token, err := openCodeHarness{}.Credential(path)
+		require.NoError(t, err)
+		require.Empty(t, token)
+
+		status, err := openCodeHarness{}.Inspect(Detection{Name: OpenCode, Path: path, Installs: installs})
+		require.NoError(t, err)
+		require.Equal(t, StateConfigured, status.State)
+		require.Contains(t, status.Managed, "providers."+providerID)
+		require.Contains(t, status.Managed, "identities."+openCodeIdentityID)
+		require.Contains(t, status.Managed, "experimental.identities")
+
+		rerun, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		for _, p := range rerun {
+			require.False(t, p.Changed)
+		}
+
+		teardown(t, openCodeHarness{}, path)
+		require.Equal(t, map[string]any{"theme": "dark"}, load(t, path))
+	})
+
+	t.Run("teardown preserves other identities and experimental flags", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		save(t, path, map[string]any{
+			"experimental": map[string]any{"other": true},
+			"identities":   map[string]any{"corp": map[string]any{"type": "command", "name": "Corp", "command": []any{"corp-auth"}}},
+		})
+		plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(plans, ""))
+
+		teardown(t, openCodeHarness{}, path)
+		require.Equal(t, map[string]any{
+			"experimental": map[string]any{"identities": true, "other": true},
+			"identities":   map[string]any{"corp": map[string]any{"type": "command", "name": "Corp", "command": []any{"corp-auth"}}},
+		}, load(t, path))
+	})
+
+	t.Run("switching to static key removes identity", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(plans, ""))
+
+		staticPlans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(staticPlans, testToken))
+
+		d := load(t, path)
+		require.NotContains(t, d, "identities")
+		require.NotContains(t, d, "experimental")
+		provider := get(d, openCodeV2ProviderPath).Data.(map[string]any)
+		require.NotContains(t, provider, "identity")
+		require.Equal(t, map[string]any{"baseURL": testEndpoint + "/v1", "apiKey": testToken}, provider["settings"])
+		require.Equal(t, map[string]any{"Authorization": "Bearer " + testToken, clientHeader: OpenCode}, provider["headers"])
+	})
+}
+
 func TestOpenCodeSetupAfterMigrationRetiresV1Settings(t *testing.T) {
 	path := settingsPath(t, openCodeHarness{})
 	setup(t, openCodeHarness{}, path, testRoutes(), Selection{Subagent: "acme/subagent", Background: "acme/background"})
@@ -1260,6 +1520,7 @@ func TestOpenCodeDesktopDetection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("XDG_CONFIG_HOME", "")
 	path := filepath.Join(home, ".config", "opencode", "opencode.json")
 	bundled := func(root, app string) string {
@@ -1267,21 +1528,26 @@ func TestOpenCodeDesktopDetection(t *testing.T) {
 	}
 	installed := filepath.Join(home, ".opencode", "bin", "opencode")
 	desktopApp := bundled("/Applications", "OpenCode.app")
+	winOpenCode := filepath.Join(home, "AppData", "Local", "Programs", "@opencodedesktop", "resources", "opencode-cli.exe")
 	one := func(binary string, goos string) desktopDetectionCase {
 		return desktopDetectionCase{name: binary, binaries: map[string]any{binary: true}, want: []Install{desktop(binary, "1.2.3")}, goos: []string{goos}}
 	}
 	darwin := map[string]any{"opencode": "1.0.0", desktopApp: "2.0.0", installed: "2.0.1"}
 	linux := map[string]any{"opencode": "1.0.0", linuxDesktopOpenCode: "2.0.0", installed: "2.0.1"}
+	windows := map[string]any{"opencode": "1.0.0", winOpenCode: "2.0.0"}
 	testDesktopDetection(t, openCodeHarness{}, path, []desktopDetectionCase{
 		one(desktopApp, "darwin"),
 		one(bundled("/Applications", "OpenCode Beta.app"), "darwin"),
 		one(bundled(filepath.Join(home, "Applications"), "OpenCode.app"), "darwin"),
 		one(linuxDesktopOpenCode, "linux"),
+		one(winOpenCode, "windows"),
 		{name: "installed by desktop", binaries: map[string]any{installed: true}, want: []Install{cli(installed, "1.2.3")}, goos: []string{"darwin", "linux"}},
 		{name: "everything on darwin", binaries: darwin, want: []Install{cli(onPATH("opencode"), "1.0.0"), desktop(desktopApp, "2.0.0"), cli(installed, "2.0.1")}, goos: []string{"darwin"},
 			elsewhere: []Install{cli(onPATH("opencode"), "1.0.0"), cli(installed, "2.0.1")}},
 		{name: "everything on linux", binaries: linux, want: []Install{cli(onPATH("opencode"), "1.0.0"), desktop(linuxDesktopOpenCode, "2.0.0"), cli(installed, "2.0.1")}, goos: []string{"linux"},
 			elsewhere: []Install{cli(onPATH("opencode"), "1.0.0"), cli(installed, "2.0.1")}},
+		{name: "everything on windows", binaries: windows, want: []Install{cli(onPATH("opencode"), "1.0.0"), desktop(winOpenCode, "2.0.0")}, goos: []string{"windows"},
+			elsewhere: []Install{cli(onPATH("opencode"), "1.0.0")}},
 		{name: "config alone is not an installation"},
 	})
 }
@@ -1865,4 +2131,80 @@ func TestCodexSkipShutdownGrace(t *testing.T) {
 		require.ErrorIs(t, err, os.ErrNotExist)
 		require.NoDirExists(t, filepath.Join(dir, "app-server-daemon"))
 	})
+}
+
+func TestCmdQuote(t *testing.T) {
+	for _, tc := range [][2]string{
+		{`C:\Program Files\Baseten\baseten.exe`, `"C:\Program Files\Baseten\baseten.exe"`},
+		{`alice`, `"alice"`},
+		{`C:\dir\`, `"C:\dir\\"`},
+		{`my "profile"`, `"my \"profile\""`},
+		{`a\"b`, `"a\\\"b"`},
+	} {
+		require.Equal(t, tc[1], cmdQuote(tc[0]), tc[0])
+	}
+}
+
+func TestHelperShellCommand(t *testing.T) {
+	h := &Helper{Path: `/tools/my baseten`, Profile: `alice`}
+	got, err := h.shellCommand(ClaudeCode)
+	require.NoError(t, err)
+	if runtime.GOOS == "windows" {
+		require.Equal(t, `"/tools/my baseten" grid token --harness claude-code --profile "alice"`, got)
+	} else {
+		require.Equal(t, `'/tools/my baseten' grid token --harness claude-code --profile 'alice'`, got)
+	}
+}
+
+func TestClaudeDesktopWindowsVersion(t *testing.T) {
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	alias := filepath.Join(local, "Microsoft", "WindowsApps", "Claude.exe")
+	psCmd := claudeDesktopPackageCommand("powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name Claude | Select-Object -First 1 -ExpandProperty Version)")
+	execer := &claudeDesktopPackageExecer{outputs: map[string]string{psCmd: "1.14271.0.0\n"}}
+	require.Equal(t, "1.14271.0.0", claudeDesktopWindowsVersion(t.Context(), execer, alias))
+	require.Equal(t, []string{psCmd}, execer.executed)
+
+	storeAlias := filepath.Join(local, "Microsoft", "WindowsApps", "claude-desktop-msstore.exe")
+	storeCmd := claudeDesktopPackageCommand("powershell", "-NoProfile", "-Command", "(Get-AppxPackage -Name AnthropicPBC.Claude | Select-Object -First 1 -ExpandProperty Version)")
+	execer = &claudeDesktopPackageExecer{outputs: map[string]string{storeCmd: "19.9903.1.0\n"}}
+	require.Equal(t, "19.9903.1.0", claudeDesktopWindowsVersion(t.Context(), execer, storeAlias))
+	require.Equal(t, []string{storeCmd}, execer.executed)
+
+	squirrelDir := filepath.Join(local, "AnthropicClaude")
+	for _, name := range []string{"app-1.9.0", "app-1.10.0", "app-2.invalid"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(squirrelDir, name), 0o700))
+	}
+	squirrelExe := filepath.Join(squirrelDir, "claude.exe")
+	execer = &claudeDesktopPackageExecer{}
+	require.Equal(t, "1.10.0", claudeDesktopWindowsVersion(t.Context(), execer, squirrelExe))
+	require.Empty(t, execer.executed)
+}
+
+func TestClaudeCLICandidatesSkipDesktopAlias(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		require.Equal(t, []candidate{cliCandidate("claude")}, claudeCLICandidates(fakeExecer{}))
+		return
+	}
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	alias := filepath.Join(local, "Microsoft", "WindowsApps", "Claude.exe")
+	shadowed := claudeCLICandidates(&claudeFixedLookPathExecer{paths: map[string]string{"claude": alias}})
+	require.NotContains(t, shadowed, cliCandidate("claude"))
+	require.NotEmpty(t, shadowed)
+	onPath := claudeCLICandidates(&claudeFixedLookPathExecer{paths: map[string]string{"claude": filepath.Join(local, "tools", "claude.exe")}})
+	require.Contains(t, onPath, cliCandidate("claude"))
+	require.Contains(t, claudeCLICandidates(fakeExecer{missing: true}), cliCandidate("claude"))
+}
+
+type claudeFixedLookPathExecer struct {
+	fakeExecer
+	paths map[string]string
+}
+
+func (e *claudeFixedLookPathExecer) LookPath(name string) (string, error) {
+	if p, ok := e.paths[name]; ok {
+		return p, nil
+	}
+	return "", exec.ErrNotFound
 }

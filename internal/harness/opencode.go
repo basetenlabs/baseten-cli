@@ -37,12 +37,11 @@ type openCodeServedModelConfig struct {
 	Routers map[string]string `json:"routers"`
 }
 
-var openCodeVersionPattern = regexp.MustCompile(`(\d+)\.\d+`)
+var (
+	openCodeVersionPattern = regexp.MustCompile(`(\d+)\.\d+`)
+	openCodeSemverPattern  = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?`)
+)
 
-// OpenCode reads two settings formats from the same file. V1 is the original
-// format; OpenCode 2 adds a native format and keeps reading V1. Setup writes
-// V1 unless the file already has native V2 settings, so a file that works
-// with both versions stays that way until the user migrates it themselves.
 type openCodeFormat int
 
 const (
@@ -50,16 +49,34 @@ const (
 	openCodeV2
 )
 
-// openCodeV2Keys are top-level settings only the native V2 format has. Each
-// one replaces a V1 key, so any of them means the file has been migrated.
-var openCodeV2Keys = []string{"providers", "agents", "permissions", "plugins", "commands"}
+var (
+	openCodeV1Keys = []string{"provider", "agent", "permission", "plugin", "command", "small_model", "mode"}
+	openCodeV2Keys = []string{"providers", "agents", "permissions", "plugins", "commands", "identities"}
+)
 
-// openCodeFormatOf picks the format setup writes to a file with these settings.
-func openCodeFormatOf(data map[string]any) openCodeFormat {
+const (
+	openCodeIdentityID   = "baseten-grid"
+	openCodeIdentityName = "Baseten Grid"
+)
+
+var (
+	openCodeIdentityPath             = []string{"identities", openCodeIdentityID}
+	openCodeExperimentalIdentityPath = []string{"experimental", "identities"}
+)
+
+func openCodeFormatOf(data map[string]any, installs []Install) openCodeFormat {
 	for _, key := range openCodeV2Keys {
 		if _, ok := data[key]; ok {
 			return openCodeV2
 		}
+	}
+	if allOpenCodeAtLeast(installs, 2, 0, 0) {
+		for _, key := range openCodeV1Keys {
+			if _, ok := data[key]; ok {
+				return openCodeV1
+			}
+		}
+		return openCodeV2
 	}
 	return openCodeV1
 }
@@ -165,13 +182,12 @@ func OpenCodeDesktopLocations() string {
 		return "OpenCode.app or ~/.opencode/bin"
 	case "linux":
 		return filepath.Dir(filepath.Dir(linuxDesktopOpenCode)) + " or ~/.opencode/bin"
+	case "windows":
+		return `%LOCALAPPDATA%\Programs\@opencodedesktop`
 	}
 	return ""
 }
 
-// desktopOpenCodeBinaries lists where OpenCode Desktop bundles the CLI
-// without adding it to PATH. The bundled CLI shares the CLI's settings file.
-// Nothing is listed on Windows, where harness setup is not supported.
 func desktopOpenCodeBinaries() []string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -188,6 +204,14 @@ func desktopOpenCodeBinaries() []string {
 		return binaries
 	case "linux":
 		return []string{linuxDesktopOpenCode}
+	case "windows":
+		if local := windowsLocalAppData(); local != "" {
+			return []string{
+				filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe"),
+				filepath.Join(local, "Programs", "OpenCode", "resources", "opencode-cli.exe"),
+			}
+		}
+		return nil
 	}
 	return nil
 }
@@ -212,9 +236,18 @@ func (openCodeHarness) Routes(routes []Route) []Route { return routes }
 
 func (openCodeHarness) SupportsSubagent() bool { return true }
 
-func (openCodeHarness) SupportsHelper() bool { return false }
+func (openCodeHarness) SupportsHelper(d Detection) bool {
+	// NB(nikhil): Opencode 2.5.1 was the earliest release that supported experimental identities.
+	if !allOpenCodeAtLeast(d.Installs, 2, 5, 1) {
+		return false
+	}
+	_, data, err := readConfig(d.Path)
+	if err != nil {
+		return false
+	}
+	return openCodeFormatOf(data, d.Installs) == openCodeV2
+}
 
-// Prepare ignores helper: OpenCode has no credential command.
 func (openCodeHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*Plan, error) {
 	s, endpoint := opts.Selection, opts.Endpoint
 	if s.Fallback != "" {
@@ -229,19 +262,32 @@ func (openCodeHarness) Prepare(path string, routes []Route, opts PrepareOptions)
 	if err != nil {
 		return nil, err
 	}
-	format := openCodeFormatOf(current)
-	credentialPath, bearerPath := openCodeV1CredentialPath, openCodeV1BearerPath
-	if format == openCodeV2 {
-		credentialPath, bearerPath = openCodeV2CredentialPath, openCodeV2BearerPath
+	format := openCodeFormatOf(current, opts.Installs)
+	if opts.Helper != nil {
+		format = openCodeV2
+	}
+	var credentialPath, bearerPath []string
+	if opts.Helper == nil {
+		credentialPath, bearerPath = openCodeV1CredentialPath, openCodeV1BearerPath
+		if format == openCodeV2 {
+			credentialPath, bearerPath = openCodeV2CredentialPath, openCodeV2BearerPath
+		}
 	}
 	p, err := prepareSettings(path, credentialPath, func(current map[string]any) ([]setting, error) {
-		// Like the API key, keep the file's header until ApplyPlans inserts the real one.
-		bearer, _ := get(current, bearerPath).Data.(string)
+		var bearer string
+		if len(bearerPath) > 0 {
+			bearer, _ = get(current, bearerPath).Data.(string)
+		}
 		var values []setting
 		if format == openCodeV2 {
-			values = openCodeV2Settings(routes, s, endpoint, bearer)
+			values = openCodeV2Settings(routes, s, endpoint, bearer, opts.Helper)
 		} else {
 			values = openCodeV1Settings(routes, s, endpoint, bearer)
+		}
+		if opts.Helper == nil {
+			for _, key := range openCodeIdentityTeardownPaths(current) {
+				values = append(values, setting{Path: key})
+			}
 		}
 		subagentPaths := openCodeV1SubagentPaths
 		if format == openCodeV2 {
@@ -252,7 +298,6 @@ func (openCodeHarness) Prepare(path string, routes []Route, opts PrepareOptions)
 				values = append(values, desired(path, providerID+"/"+string(s.Subagent)))
 			}
 		} else {
-			// A refresh may retire the route an earlier --subagent-route-id selected.
 			for _, key := range subagentPaths {
 				model, _ := get(current, key).Data.(string)
 				route, ours := strings.CutPrefix(model, providerID+"/")
@@ -261,8 +306,6 @@ func (openCodeHarness) Prepare(path string, routes []Route, opts PrepareOptions)
 				}
 			}
 		}
-		// Setup in one format retires the other's settings, so OpenCode 2 never
-		// sees the same value set both ways.
 		if format == openCodeV2 {
 			for _, key := range openCodeOwnedPaths(current, openCodeV1) {
 				values = append(values, setting{Path: key})
@@ -303,6 +346,38 @@ func openCodeMajorVersion(version string) int {
 	return major
 }
 
+func openCodeVersionAtLeast(version string, minMajor, minMinor, minPatch int) bool {
+	match := openCodeSemverPattern.FindStringSubmatch(version)
+	if match == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(match[1])
+	minor, _ := strconv.Atoi(match[2])
+	patch, _ := strconv.Atoi(match[3])
+	if major != minMajor {
+		return major > minMajor
+	}
+	if minor != minMinor {
+		return minor > minMinor
+	}
+	if patch != minPatch {
+		return patch > minPatch
+	}
+	return match[4] == ""
+}
+
+func allOpenCodeAtLeast(installs []Install, major, minor, patch int) bool {
+	if len(installs) == 0 {
+		return false
+	}
+	for _, i := range installs {
+		if !openCodeVersionAtLeast(i.Version, major, minor, patch) {
+			return false
+		}
+	}
+	return true
+}
+
 func openCodeServedModelDir(path string) string {
 	return filepath.Join(filepath.Dir(path), "plugins", "baseten-served-model")
 }
@@ -331,8 +406,12 @@ func withOpenCodeServedModel(p *Plan, routes []Route, off bool) ([]*Plan, error)
 }
 
 func openCodeServedModelOwnership(dir string) (free, owned bool) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.Is(err, os.ErrNotExist), false
+	}
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && len(entries) == 0) {
+	if err == nil && len(entries) == 0 {
 		return true, false
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, openCodeServedModelRoutes))
@@ -422,8 +501,7 @@ func openCodeV1Settings(routes []Route, s Selection, endpoint, bearer string) []
 	}
 }
 
-// openCodeV2Settings builds OpenCode 2's native settings format.
-func openCodeV2Settings(routes []Route, s Selection, endpoint, bearer string) []setting {
+func openCodeV2Settings(routes []Route, s Selection, endpoint, bearer string, helper *Helper) []setting {
 	models := map[string]any{}
 	for _, r := range routes {
 		variants := []any{}
@@ -449,17 +527,37 @@ func openCodeV2Settings(routes []Route, s Selection, endpoint, bearer string) []
 		}
 		models[string(r.Name)] = model
 	}
-	return []setting{
+	providerSettings := map[string]any{"baseURL": strings.TrimRight(endpoint, "/") + "/v1"}
+	headers := map[string]any{clientHeader: OpenCode}
+	provider := map[string]any{
+		"name":     "Baseten",
+		"package":  openCodeV2Packages["@ai-sdk/openai-compatible"],
+		"settings": providerSettings,
+		"headers":  headers,
+		"models":   models,
+	}
+	if helper != nil {
+		provider["identity"] = openCodeIdentityID
+	} else {
+		providerSettings["apiKey"] = ""
+		headers["Authorization"] = bearer
+	}
+	values := []setting{
 		desired([]string{"model"}, providerID+"/"+string(s.Primary)),
 		openCodeBackgroundSetting(openCodeV2BackgroundPath, s),
-		desired(openCodeV2ProviderPath, map[string]any{
-			"name":     "Baseten",
-			"package":  openCodeV2Packages["@ai-sdk/openai-compatible"],
-			"settings": map[string]any{"baseURL": strings.TrimRight(endpoint, "/") + "/v1", "apiKey": ""},
-			"headers":  map[string]any{"Authorization": bearer, clientHeader: OpenCode},
-			"models":   models,
-		}),
+		desired(openCodeV2ProviderPath, provider),
 	}
+	if helper != nil {
+		values = append(values,
+			desired(openCodeExperimentalIdentityPath, true),
+			desired(openCodeIdentityPath, map[string]any{
+				"type":    "command",
+				"name":    openCodeIdentityName,
+				"command": append([]string{helper.Path}, helper.args(OpenCode)...),
+			}),
+		)
+	}
+	return values
 }
 
 func openCodeVariantSettings(r Route, level string) map[string]any {
@@ -540,10 +638,22 @@ func openCodeOwnedPaths(data map[string]any, format openCodeFormat) [][]string {
 	return paths
 }
 
-// openCodeTeardownPaths clears Baseten's settings in both formats, since a
-// file may have been migrated after setup.
+func openCodeIdentityTeardownPaths(data map[string]any) [][]string {
+	if !get(data, openCodeIdentityPath).Exists {
+		return nil
+	}
+	paths := [][]string{openCodeIdentityPath}
+	if identities, ok := data["identities"].(map[string]any); ok && len(identities) == 1 {
+		if get(data, openCodeExperimentalIdentityPath).Exists {
+			paths = append(paths, openCodeExperimentalIdentityPath)
+		}
+	}
+	return paths
+}
+
 func openCodeTeardownPaths(data map[string]any) [][]string {
 	paths := [][]string{openCodeV1ProviderPath, openCodeV2ProviderPath}
+	paths = append(paths, openCodeIdentityTeardownPaths(data)...)
 	if model, _ := data["model"].(string); strings.HasPrefix(model, providerID+"/") {
 		paths = append(paths, []string{"model"})
 	}
