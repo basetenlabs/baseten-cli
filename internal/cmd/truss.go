@@ -208,6 +208,25 @@ func trussArg(args []string, name, value string) []string {
 	return append(args, "--"+name, value)
 }
 
+// trussTeamArg appends "--team <name>" when team is non-empty. Truss matches
+// --team on name only, so a name or ID is resolved to the team's name first.
+// Without forwarded auth truss talks to its own remote, whose teams this CLI
+// cannot see, so the value is passed through as given.
+func trussTeamArg(ctx *CommandContext, args []string, team string, forwardAuth bool) ([]string, error) {
+	if team == "" || !forwardAuth {
+		return trussArg(args, "team", team), nil
+	}
+	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := ResolveTeamOrOnly(ctx, cl.API(), team)
+	if err != nil {
+		return nil, err
+	}
+	return append(args, "--team", resolved.Name), nil
+}
+
 // trussBoolArg appends "--name" to args when set.
 func trussBoolArg(args []string, name string, set bool) []string {
 	if !set {

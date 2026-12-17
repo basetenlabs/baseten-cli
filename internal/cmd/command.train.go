@@ -992,7 +992,10 @@ func commandTrainPush(ctx *CommandContext, flags *cmd.TrainPushFlags) error {
 
 	args := []string{"train", "push", flags.Config}
 	args = trussArg(args, "job-name", flags.JobName)
-	args = trussArg(args, "team", flags.Team)
+	args, err := trussTeamArg(ctx, args, flags.Team, !flags.TrussNoForwardAuth)
+	if err != nil {
+		return err
+	}
 	args = trussArg(args, "accelerator", flags.Accelerator)
 	args = trussIntArg(args, "node-count", flags.NodeCount)
 	args = trussArg(args, "entrypoint", flags.Entrypoint)
@@ -1025,7 +1028,10 @@ func commandTrainWorkstationCreate(ctx *CommandContext, flags *cmd.TrainWorkstat
 	// The workstation's project is named rather than identified: it is created
 	// when no project of that name exists yet.
 	args = trussArg(args, "project-id", flags.Project)
-	args = trussArg(args, "team", flags.Team)
+	args, err := trussTeamArg(ctx, args, flags.Team, !flags.TrussNoForwardAuth)
+	if err != nil {
+		return err
+	}
 	args = trussArg(args, "orchestrator", flags.Orchestrator)
 	args = trussBoolArg(args, "enable-checkpointing", flags.EnableCheckpointing)
 	args = trussArg(args, "checkpoint-path", flags.CheckpointPath)

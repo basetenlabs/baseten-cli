@@ -91,6 +91,10 @@ const (
 func Test_Loops_Exec_ForwardsFlagsCommandAndAuthToTruss(t *testing.T) {
 	h, fake := newTrussHarness(t)
 	fake.stdout = loopsExecJSON
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/teams", 200, map[string]any{
+		"teams": []any{map[string]any{"id": "team-abc", "name": "research"}},
+	})
 	dir := t.TempDir()
 	external, err := filepath.Abs("../shared")
 	h.Require.NoError(err)
@@ -177,9 +181,12 @@ func Test_Loops_Exec_NoForwardAuth(t *testing.T) {
 	h, fake := newTrussHarness(t)
 	fake.stdout = loopsExecJSON
 
-	h.Require.NoError(h.Execute("loops", "exec", "--dir", t.TempDir(), "--truss-no-forward-auth", "--", "python", "client.py"))
+	h.Require.NoError(h.Execute("loops", "exec", "--dir", t.TempDir(), "--truss-no-forward-auth", "--team", "team-abc", "--", "python", "client.py"))
 
-	h.Require.NotContains(strings.Join(fake.only(t).Env, " "), "BASETEN_TRUSS_AUTH_")
+	c := fake.only(t)
+	h.Require.NotContains(strings.Join(c.Env, " "), "BASETEN_TRUSS_AUTH_")
+	// Truss uses its own remote, so the team is forwarded as given, unresolved.
+	h.Require.Subset(c.Args, []string{"--team", "team-abc"})
 }
 
 func Test_Loops_Exec_JSONReservesStdout(t *testing.T) {
