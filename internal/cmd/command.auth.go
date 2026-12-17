@@ -684,6 +684,8 @@ func writeLoginResult(ctx *CommandContext, profileName string, user *managementa
 	}
 	if ctx.JSON {
 		ctx.OutputJSON(result)
+	} else if result.Email == "" {
+		ctx.Outputf("Logged in to workspace %s as profile %s\n", result.WorkspaceName, profileName)
 	} else {
 		ctx.Outputf("Logged in as %s (%s) as profile %s\n", result.Email, result.WorkspaceName, profileName)
 	}
