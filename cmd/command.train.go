@@ -485,12 +485,9 @@ var commandTrainJob = Command{
 }
 
 // commandTrainJobSession groups the `baseten train job session` subcommands.
-// Only `describe` exists: truss's `update_session` targets a route the backend
-// does not serve, and the route that does exist can only adjust a session that
-// is already running.
 var commandTrainJobSession = Command{
 	Name:    "session",
-	Summary: "Inspect a training job's interactive sessions",
+	Summary: "Manage a training job's interactive sessions",
 	Children: []Command{
 		{
 			Name:    "describe",
@@ -511,6 +508,34 @@ var commandTrainJobSession = Command{
 				JQExample: CommandExample{
 					Description: "Print the first replica's auth URL.",
 					Command:     "baseten train job session describe --job-id p7qr9qv --jq '.auth_codes[0].auth_url'",
+				},
+			},
+		},
+		{
+			Name:    "update",
+			Summary: "Update a training job's interactive sessions",
+			Description: "Update the timeout or trigger of every live interactive session of a training job.\n\n" +
+				"Only replicas with a live session are updated, as listed by " +
+				"'baseten train job session describe'. Pass at least one of --timeout, --no-timeout, " +
+				"or --trigger. Every session is attempted; the command fails if any update fails.",
+			Flags: TrainJobSessionUpdateFlags{},
+			Output: &CommandOutput[TrainJobSessionUpdateResult]{
+				TextDescription: "On success, prints each replica's update to stderr; no stdout output.",
+				JSONDescription: "On success, stdout is a JSON object naming the job, with one entry per " +
+					"session holding its replica, the updated session, and a summary of what changed.",
+				Examples: []CommandExample{
+					{
+						Description: "Push back the expiry of a job's on-startup sessions by two hours.",
+						Command:     "baseten train job session update --job-id p7qr9qv --timeout 2h",
+					},
+					{
+						Description: "Keep a job's sessions up until the job ends.",
+						Command:     "baseten train job session update --job-id p7qr9qv --no-timeout",
+					},
+				},
+				JQExample: CommandExample{
+					Description: "Print each session's new expiry.",
+					Command:     "baseten train job session update --job-id p7qr9qv --timeout 2h --jq '.sessions[].interactive_session.expires_at'",
 				},
 			},
 		},
@@ -657,7 +682,7 @@ type TrainPushFlags struct {
 	RuntimeOIDC bool   `flag:"runtime-oidc" desc:"Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container, overriding the config."`
 
 	Interactive        string        `flag:"interactive" desc:"Start an interactive session on this trigger." enum:"on-startup,on-failure,on-demand"`
-	InteractiveTimeout time.Duration `flag:"interactive-timeout" desc:"How long an interactive session stays up, as a duration (e.g. '90m', '2h'). Rounded down to whole minutes; must be at least 1m."`
+	InteractiveTimeout time.Duration `flag:"interactive-timeout" desc:"How long an interactive session stays up, as a duration in whole minutes (e.g. '90m', '2h')."`
 }
 
 // TrainWorkstationCreateFlags configures `baseten train workstation create`.
@@ -781,6 +806,30 @@ type TrainJobDownloadResult struct {
 type TrainJobSessionDescribeFlags struct {
 	CommandFlags
 	TrainJobRefFlags
+}
+
+// TrainJobSessionUpdateFlags configures `baseten train job session update`.
+type TrainJobSessionUpdateFlags struct {
+	CommandFlags
+	TrainJobRefFlags
+
+	Timeout   time.Duration `flag:"timeout" desc:"On on-startup sessions, extend the expiry by this duration; on others, set the timeout to it. A duration in whole minutes (e.g. '90m', '2h')."`
+	NoTimeout bool          `flag:"no-timeout" desc:"Remove the session timeout so the session stays up until the job ends. Cannot be combined with --timeout."`
+	Trigger   string        `flag:"trigger" desc:"New trigger for the session. Cannot be changed on on-startup sessions." enum:"on-startup,on-failure,on-demand"`
+}
+
+// TrainJobSessionUpdateResult is the JSON output of `baseten train job session
+// update`: one entry per session updated.
+type TrainJobSessionUpdateResult struct {
+	JobID    string                      `json:"job_id"`
+	Sessions []TrainJobSessionUpdateItem `json:"sessions"`
+}
+
+// TrainJobSessionUpdateItem is one session's update, keyed by the replica it
+// runs on, which the update response itself does not carry.
+type TrainJobSessionUpdateItem struct {
+	ReplicaID string `json:"replica_id"`
+	managementapi.PatchInteractiveSessionResponse
 }
 
 // TrainProjectListFlags configures `baseten train project list`.

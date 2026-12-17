@@ -424,6 +424,114 @@ func Test_Train_Job_Session_Describe_None(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "No interactive sessions found.")
 }
 
+// mockTrainSessions serves auth codes for one session per replica and a
+// successful PATCH for each.
+func mockTrainSessions(m *MockManagementAPI, sessions map[string]string) {
+	var codes []any
+	for replica, session := range sessions {
+		codes = append(codes, map[string]any{
+			"auth_code": "code", "auth_url": "https://sessions.example.com",
+			"replica_id": replica, "session_id": session,
+		})
+		m.SetRoute("PATCH", trainJobPath+"/interactive_sessions/"+session, 200, map[string]any{
+			"interactive_session": map[string]any{
+				"id": session, "trigger": "on_demand", "timeout_minutes": 120,
+				"session_provider": "vs_code", "auth_provider": "github", "pod_name": "0",
+			},
+			"message": "Updated session timeout to 120 minutes.",
+		})
+	}
+	m.SetRoute("GET", trainJobPath+"/auth_codes", 200, map[string]any{"auth_codes": codes})
+}
+
+func Test_Train_Job_Session_Update(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	mockTrainJobSearch(m, trainJobFixture("job-1", "TRAINING_JOB_RUNNING"))
+	mockTrainSessions(m, map[string]string{"g00r0": "sess-0", "g00r1": "sess-1"})
+
+	h.Require.NoError(h.Execute("train", "job", "session", "update", "--job-id", "job-1",
+		"--timeout", "2h", "--trigger", "on-demand", "--output", "json"))
+
+	for _, session := range []string{"sess-0", "sess-1"} {
+		h.Require.Equal(map[string]any{"timeout_minutes": float64(120), "trigger": "on_demand"},
+			m.FindCall("PATCH", trainJobPath+"/interactive_sessions/"+session).BodyJSON(t))
+	}
+	var result struct {
+		JobID    string `json:"job_id"`
+		Sessions []struct {
+			ReplicaID          string `json:"replica_id"`
+			Message            string `json:"message"`
+			InteractiveSession struct {
+				ID string `json:"id"`
+			} `json:"interactive_session"`
+		} `json:"sessions"`
+	}
+	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &result))
+	h.Require.Equal("job-1", result.JobID)
+	h.Require.Len(result.Sessions, 2)
+	for _, s := range result.Sessions {
+		h.Require.Equal(map[string]string{"g00r0": "sess-0", "g00r1": "sess-1"}[s.ReplicaID], s.InteractiveSession.ID)
+		h.Require.Equal("Updated session timeout to 120 minutes.", s.Message)
+	}
+	h.Require.Contains(h.Stderr.String(), "g00r0: Updated session timeout to 120 minutes.")
+}
+
+func Test_Train_Job_Session_Update_NoTimeout(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	mockTrainJobSearch(m, trainJobFixture("job-1", "TRAINING_JOB_RUNNING"))
+	mockTrainSessions(m, map[string]string{"g00r0": "sess-0"})
+
+	h.Require.NoError(h.Execute("train", "job", "session", "update", "--job-id", "job-1", "--no-timeout"))
+
+	h.Require.Equal(map[string]any{"timeout_minutes": float64(-1)},
+		m.FindCall("PATCH", trainJobPath+"/interactive_sessions/sess-0").BodyJSON(t))
+	h.Require.Equal("", h.Stdout.String())
+}
+
+func Test_Train_Job_Session_Update_AttemptsEverySession(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	mockTrainJobSearch(m, trainJobFixture("job-1", "TRAINING_JOB_RUNNING"))
+	mockTrainSessions(m, map[string]string{"g00r0": "sess-0", "g00r1": "sess-1"})
+	m.SetRoute("PATCH", trainJobPath+"/interactive_sessions/sess-0", 500, map[string]any{"error": "boom"})
+
+	err := h.Execute("train", "job", "session", "update", "--job-id", "job-1", "--timeout", "1h")
+
+	h.Require.ErrorContains(err, "replica g00r0")
+	h.Require.NotContains(err.Error(), "replica g00r1")
+	h.Require.NotNil(m.FindCall("PATCH", trainJobPath+"/interactive_sessions/sess-1"))
+	h.Require.Contains(h.Stderr.String(), "g00r1: Updated session timeout to 120 minutes.")
+}
+
+func Test_Train_Job_Session_Update_NoSessions(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	mockTrainJobSearch(m, trainJobFixture("job-1", "TRAINING_JOB_RUNNING"))
+	m.SetRoute("GET", trainJobPath+"/auth_codes", 200, map[string]any{"auth_codes": []any{}})
+
+	err := h.Execute("train", "job", "session", "update", "--job-id", "job-1", "--timeout", "1h")
+	h.Require.ErrorContains(err, "has no live interactive sessions to update")
+}
+
+func Test_Train_Job_Session_Update_RejectsInvalidFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "pass at least one of --timeout, --no-timeout, or --trigger"},
+		{[]string{"--timeout", "1h", "--no-timeout"}, "--timeout cannot be combined with --no-timeout"},
+		{[]string{"--timeout", "30s"}, "--timeout must be a positive whole number of minutes"},
+		{[]string{"--timeout", "90m30s"}, "--timeout must be a positive whole number of minutes"},
+		{[]string{"--timeout", "-1m"}, "--timeout must be a positive whole number of minutes"},
+	} {
+		h := NewCommandHarness(t)
+		args := append([]string{"train", "job", "session", "update", "--job-id", "job-1"}, tc.args...)
+		h.Require.ErrorContains(h.Execute(args...), tc.want)
+	}
+}
+
 // trainArtifactTar builds an uncompressed tar holding one file, standing in for
 // a job's uploaded code archive. Truss packs these with tarfile "w:" and names
 // them ".tgz" by convention, so the bytes are plain tar despite the name.
@@ -1079,14 +1187,13 @@ func Test_Train_Push_ForwardsFlags(t *testing.T) {
 	}, fake.only(t).Args)
 }
 
-func Test_Train_Push_RejectsSubMinuteInteractiveTimeout(t *testing.T) {
-	h, fake := newTrussHarness(t)
-
-	// A sub-minute value truncates to zero minutes, which would be forwarded as
-	// nothing at all and leave truss applying its own default.
-	err := h.Execute("train", "push", "--config", "./train.py", "--interactive-timeout", "45s")
-	h.Require.ErrorContains(err, "--interactive-timeout must be at least 1m")
-	h.Require.Empty(fake.calls)
+func Test_Train_Push_RejectsPartialMinuteInteractiveTimeout(t *testing.T) {
+	for _, timeout := range []string{"45s", "90m30s", "0s"} {
+		h, fake := newTrussHarness(t)
+		err := h.Execute("train", "push", "--config", "./train.py", "--interactive-timeout", timeout)
+		h.Require.ErrorContains(err, "--interactive-timeout must be a positive whole number of minutes")
+		h.Require.Empty(fake.calls)
+	}
 }
 
 func Test_Train_Push_OmitsUnsetFlags(t *testing.T) {
