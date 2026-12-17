@@ -344,6 +344,11 @@ func getGridHarnessRoutesPage(ctx context.Context, api *managementapi.Client, te
 		query.Set("cursor", *cursor)
 	}
 	req.URL.RawQuery = query.Encode()
+	return getGridHarnessJSON[gridHarnessRoutesPage](api, req)
+}
+
+// Grid setup consumes fields not yet available in the generated SDK.
+func getGridHarnessJSON[T any](api *managementapi.Client, req *http.Request) (*T, error) {
 	for key, values := range api.Headers {
 		for _, value := range values {
 			req.Header.Add(key, value)
@@ -365,11 +370,11 @@ func getGridHarnessRoutesPage(ctx context.Context, api *managementapi.Client, te
 	if err != nil {
 		return nil, err
 	}
-	var page gridHarnessRoutesPage
-	if err := json.Unmarshal(body, &page); err != nil {
+	var result T
+	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, err
 	}
-	return &page, nil
+	return &result, nil
 }
 
 func listGridHarnessRoutes(ctx context.Context, api *managementapi.Client, teamID *string) ([]gridHarnessRoute, error) {

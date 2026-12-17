@@ -1,5 +1,5 @@
 // Package harness configures coding harnesses (Claude, which is Claude Code
-// and Claude Desktop together, Codex, OpenCode, and Pi) to use Baseten routes,
+// and Claude Desktop together, Codex, OpenCode, Pi, and omp) to use Baseten routes,
 // and removes that configuration again.
 //
 // Setup overwrites a fixed set of integration settings in each harness's native
@@ -42,6 +42,7 @@ const (
 	Codex    = "codex"
 	OpenCode = "opencode"
 	Pi       = "pi"
+	OMP      = "omp"
 )
 
 // ClaudeCode is the client name Claude Code and Claude Desktop send on the
@@ -98,7 +99,7 @@ type Harness interface {
 	// lightweight background tasks.
 	HasBackgroundRole() bool
 	// BackgroundRoute is the route for lightweight background tasks, or "" if
-	// the harness has no such setting.
+	// no Grid route is selected for that role.
 	BackgroundRoute(selection Selection) RouteName
 	// SupportsSubagent reports whether --subagent-route-id applies to this harness.
 	SupportsSubagent() bool
@@ -114,9 +115,14 @@ type Harness interface {
 
 type PrepareOptions struct {
 	Selection Selection
-	Endpoint  string
-	Helper    *Helper
-	CLI       string
+	// ExplicitPrimary is true only when setup was given --primary-route-id,
+	// not when sync replays a recorded selection.
+	ExplicitPrimary bool
+	// ExplicitBackground similarly allows setup, but not sync, to replace a personal background model.
+	ExplicitBackground bool
+	Endpoint           string
+	Helper             *Helper
+	CLI                string
 	// Installs are the copies of the harness Detect found, for a harness that
 	// configures each kind of install in its own files.
 	Installs                  []Install
@@ -195,7 +201,7 @@ func Supported() bool {
 
 // All returns every supported harness.
 func All() []Harness {
-	return []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}}
+	return []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}, ompHarness{}}
 }
 
 // TargetAPI is the wire protocol a harness calls a route with.
@@ -729,10 +735,14 @@ func desired(p []string, v any) setting {
 	return setting{Path: p, Installed: value{Exists: true, Data: v}}
 }
 
-func same(a, b value) bool {
-	aa, _ := json.Marshal(a)
-	bb, _ := json.Marshal(b)
-	return bytes.Equal(aa, bb)
+// Two failed encodings must never count as a match.
+func sameEncoding(marshal func(any) ([]byte, error), a, b any) bool {
+	aa, err := marshal(a)
+	if err != nil {
+		return false
+	}
+	bb, err := marshal(b)
+	return err == nil && bytes.Equal(aa, bb)
 }
 
 func get(d map[string]any, p []string) value {
@@ -828,7 +838,7 @@ func prepareSettings(path string, credentialPath []string, build func(map[string
 		}
 	}
 	for _, v := range settings {
-		if before := get(original, v.Path); before.Exists && !same(before, get(d, v.Path)) {
+		if before := get(original, v.Path); before.Exists && !sameEncoding(json.Marshal, before, get(d, v.Path)) {
 			p.Replaced = append(p.Replaced, pathKey(v.Path))
 		}
 	}
@@ -930,7 +940,7 @@ func (p *Plan) encode() error {
 	}
 	p.data = p.file.data
 	if !reflect.DeepEqual(original, p.config) {
-		if p.data, err = encodeConfig(p.Path, p.config); err != nil {
+		if p.data, err = encodeConfig(p.Path, p.config, p.file.data, p.paths); err != nil {
 			return err
 		}
 	}
@@ -939,7 +949,7 @@ func (p *Plan) encode() error {
 	for _, path := range p.paths {
 		before, after := get(original, path), get(p.config, path)
 		switch {
-		case same(before, after):
+		case sameEncoding(json.Marshal, before, after):
 		case !before.Exists:
 			p.Changes = append(p.Changes, Change{Op: ChangeAdd, Key: pathKey(path)})
 		case !after.Exists:
@@ -1047,25 +1057,33 @@ func encode(d any) ([]byte, error) {
 }
 
 func decodeConfig(path string, b []byte) (map[string]any, error) {
-	if filepath.Ext(path) != ".toml" {
+	switch filepath.Ext(path) {
+	case ".yml", ".yaml":
+		return decodeYAML(b)
+	case ".toml":
+		d := map[string]any{}
+		if _, err := toml.Decode(string(b), &d); err != nil {
+			return nil, errors.New("invalid settings TOML; repair it before continuing")
+		}
+		return d, nil
+	default:
 		return decode(b)
 	}
-	d := map[string]any{}
-	if _, err := toml.Decode(string(b), &d); err != nil {
-		return nil, errors.New("invalid settings TOML; repair it before continuing")
-	}
-	return d, nil
 }
 
-// encodeConfig rewrites the whole file, which drops comments and reorders keys:
-// JSONC files are written as plain JSON, and TOML files are re-encoded.
-func encodeConfig(path string, d map[string]any) ([]byte, error) {
-	if filepath.Ext(path) != ".toml" {
+// JSONC and TOML are re-encoded. YAML edits only replace the managed paths
+// in the existing document, so unrelated comments and aliases survive.
+func encodeConfig(path string, d map[string]any, original []byte, paths [][]string) ([]byte, error) {
+	switch filepath.Ext(path) {
+	case ".yml", ".yaml":
+		return encodeYAML(original, d, paths)
+	case ".toml":
+		var b bytes.Buffer
+		err := toml.NewEncoder(&b).Encode(d)
+		return b.Bytes(), err
+	default:
 		return encode(d)
 	}
-	var b bytes.Buffer
-	err := toml.NewEncoder(&b).Encode(d)
-	return b.Bytes(), err
 }
 
 // configFile is a settings file as read before planning.
