@@ -111,12 +111,20 @@ func ompModel(r Route, baseURL string) map[string]any {
 	return model
 }
 
-var ompDefaultPath = []string{"modelRoles", "default"}
+func (ompHarness) HasBackgroundRole() bool { return true }
+
+// With no Grid background selection, omp resolves tiny through its own smol role.
+func (ompHarness) BackgroundRoute(s Selection) RouteName { return s.Background }
+
+var (
+	ompDefaultPath = []string{"modelRoles", "default"}
+	ompTinyPath    = []string{"modelRoles", "tiny"}
+)
 
 // Only a single Grid selector belongs to setup. A user's fallback list can
 // contain other providers, and a thinking suffix is not part of a route ID.
-func ompDefaultRoute(settings map[string]any) RouteName {
-	selector, _ := get(settings, ompDefaultPath).Data.(string)
+func ompRoleRoute(settings map[string]any, path []string) RouteName {
+	selector, _ := get(settings, path).Data.(string)
 	name, ok := strings.CutPrefix(selector, providerID+"/")
 	if !ok || strings.Contains(name, ",") {
 		return ""
@@ -130,11 +138,14 @@ func ompDefaultRoute(settings map[string]any) RouteName {
 	return RouteName(name)
 }
 
-func ompDefaultPaths(settings map[string]any) [][]string {
-	if ompDefaultRoute(settings) == "" {
-		return nil
+func ompManagedPaths(settings map[string]any) [][]string {
+	var paths [][]string
+	for _, path := range [][]string{ompDefaultPath, ompTinyPath} {
+		if ompRoleRoute(settings, path) != "" {
+			paths = append(paths, path)
+		}
 	}
-	return [][]string{ompDefaultPath}
+	return paths
 }
 
 func (ompHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*Plan, error) {
@@ -143,16 +154,40 @@ func (ompHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*
 		return nil, err
 	}
 	dir := filepath.Dir(path)
+	var warnings []string
 	settings, err := prepareSettings(ompYAMLPath(dir, "config"), nil, func(d map[string]any) ([]setting, error) {
-		current := ompDefaultRoute(d)
-		if current == primary {
-			// Keep any explicit thinking level on this route.
-			return []setting{desired(ompDefaultPath, get(d, ompDefaultPath).Data)}, nil
+		var changes []setting
+		background := opts.Selection.Background
+		// Don't introduce Grid background requests into an otherwise non-Grid profile.
+		if !opts.ExplicitPrimary && !opts.ExplicitBackground && get(d, ompDefaultPath).Exists && ompRoleRoute(d, ompDefaultPath) == "" && !get(d, ompTinyPath).Exists {
+			background = ""
 		}
-		if !opts.ExplicitPrimary && current == "" && get(d, ompDefaultPath).Exists {
-			return nil, nil
+		for _, role := range []struct {
+			path     []string
+			route    RouteName
+			explicit bool
+			flag     string
+		}{
+			{ompDefaultPath, primary, opts.ExplicitPrimary, "--primary-route-id"},
+			{ompTinyPath, background, opts.ExplicitBackground, "--background-route-id"},
+		} {
+			current := ompRoleRoute(d, role.path)
+			value := get(d, role.path)
+			switch {
+			case role.route == "":
+				if current != "" {
+					changes = append(changes, setting{Path: role.path})
+				}
+			case current == role.route:
+				// Keep the user's thinking suffix on a matching Grid selector.
+				changes = append(changes, desired(role.path, value.Data))
+			case !role.explicit && current == "" && value.Exists:
+				warnings = append(warnings, fmt.Sprintf("kept the existing omp %s; use %s during setup to switch to Grid", role.path[1], role.flag))
+			default:
+				changes = append(changes, desired(role.path, providerID+"/"+string(role.route)))
+			}
 		}
-		return []setting{desired(ompDefaultPath, providerID+"/"+string(primary))}, nil
+		return changes, nil
 	})
 	if err != nil {
 		return nil, err
@@ -168,15 +203,13 @@ func (ompHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*
 			}
 		}
 	}
-	if len(settings.Keys) == 0 {
-		settings.Managed = false
-		settings.Warnings = []string{"kept the existing omp default; use --primary-route-id during setup to switch to Grid"}
-	}
+	settings.Managed = len(settings.Keys) > 0
+	settings.Warnings = warnings
 	return []*Plan{models, settings}, nil
 }
 
 func (ompHarness) Teardown(path string) ([]*Plan, error) {
-	settings, err := prepareTeardown(ompYAMLPath(filepath.Dir(path), "config"), ompDefaultPaths)
+	settings, err := prepareTeardown(ompYAMLPath(filepath.Dir(path), "config"), ompManagedPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -196,22 +229,24 @@ func (ompHarness) Inspect(d Detection) (Status, error) {
 	if err != nil {
 		return r, err
 	}
-	r.DefaultRoute = ompDefaultRoute(settings)
+	r.DefaultRoute = ompRoleRoute(settings, ompDefaultPath)
+	r.BackgroundRoute = ompRoleRoute(settings, ompTinyPath)
 	r.managed(models, [][]string{piProviderPath})
-	r.managed(settings, ompDefaultPaths(settings))
+	r.managed(settings, ompManagedPaths(settings))
 	if r.State == StateNotConfigured {
 		return r, nil
 	}
 	labels := piModelLabels(models)
 	r.addRoutes(labels)
 	_, listed := labels[string(r.DefaultRoute)]
+	_, backgroundListed := labels[string(r.BackgroundRoute)]
 	key, _ := get(models, piCredentialPath).Data.(string)
 	switch {
 	case key == "" || len(labels) == 0:
 		r.State = StateIncomplete
 	case r.DefaultRoute == "":
 		r.State = StateInactive
-	case !listed:
+	case !listed || (r.BackgroundRoute != "" && !backgroundListed):
 		r.State = StateIncomplete
 	}
 	return r, nil

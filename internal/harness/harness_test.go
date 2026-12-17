@@ -938,7 +938,6 @@ func TestUnsupportedSelectionsAreRejected(t *testing.T) {
 		{piHarness{}, Selection{Background: "acme/background"}},
 		{piHarness{}, Selection{Subagent: "acme/subagent"}},
 		{piHarness{}, Selection{Fallback: "acme/fallback"}},
-		{ompHarness{}, Selection{Background: "acme/background"}},
 		{ompHarness{}, Selection{Subagent: "acme/subagent"}},
 		{ompHarness{}, Selection{Fallback: "acme/fallback"}},
 	} {

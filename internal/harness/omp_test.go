@@ -81,7 +81,7 @@ providers:
 	require.NoError(t, err)
 	require.Equal(t, models, d.Path)
 	providers, roles := load(t, models), load(t, config)
-	setup(t, h, models, testRoutes(), Selection{})
+	setup(t, h, models, testRoutes(), Selection{Background: "acme/background"})
 	status, err := h.Inspect(d)
 	require.NoError(t, err)
 	require.Equal(t, StateInactive, status.State)
@@ -183,4 +183,32 @@ func TestOMPNamedProfile(t *testing.T) {
 	d, err := (ompHarness{}).Detect(t.Context(), fakeExecer{}, "")
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(home, ".omp", "profiles", "work", "agent", "models.yml"), d.Path)
+}
+
+func TestOMPTinyRefresh(t *testing.T) {
+	h := ompHarness{}
+	path := settingsPath(t, h)
+	config := filepath.Join(filepath.Dir(path), "config.yml")
+	s := Selection{Background: "acme/background"}
+	for _, tc := range []struct {
+		tiny    string
+		managed bool
+	}{
+		{"baseten-harness/acme/background:low", true},
+		{"other/tiny", false},
+		{"baseten-harness/acme/background, other/backup", false},
+	} {
+		save(t, config, map[string]any{"modelRoles": map[string]any{"tiny": tc.tiny, "smol": "other/fast"}})
+		setup(t, h, path, testRoutes(), s)
+		require.Equal(t, tc.tiny, get(load(t, config), ompTinyPath).Data)
+		setup(t, h, path, testRoutes(), Selection{})
+		tiny := get(load(t, config), ompTinyPath)
+		if tc.managed {
+			require.False(t, tiny.Exists)
+		} else {
+			require.Equal(t, tc.tiny, tiny.Data)
+		}
+		teardown(t, h, path)
+		require.Equal(t, "other/fast", get(load(t, config), []string{"modelRoles", "smol"}).Data)
+	}
 }

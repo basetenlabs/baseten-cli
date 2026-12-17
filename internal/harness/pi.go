@@ -70,8 +70,8 @@ func (piHarness) SupportsHelper() bool { return true }
 func preparePiModels(path, client string, routes []Route, opts PrepareOptions) (*Plan, RouteName, error) {
 	s, endpoint, helper := opts.Selection, opts.Endpoint, opts.Helper
 	switch {
-	case s.Background != "":
-		return nil, "", errors.New("--background-route-id is supported only for Claude Code and OpenCode")
+	case client != OMP && s.Background != "":
+		return nil, "", errors.New("--background-route-id is supported only for Claude Code, OpenCode, and omp")
 	case s.Subagent != "":
 		return nil, "", errors.New("--subagent-route-id is supported only for Claude Code and OpenCode")
 	case s.Fallback != "":

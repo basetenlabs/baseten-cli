@@ -783,7 +783,7 @@ func Test_Grid_Setup_RouteFlags(t *testing.T) {
 	for _, tc := range []struct{ name, flag string }{
 		{"codex", "--background-route-id"}, {"codex", "--fallback-route-id"}, {"opencode", "--fallback-route-id"},
 		{"pi", "--background-route-id"}, {"pi", "--fallback-route-id"},
-		{"omp", "--background-route-id"}, {"omp", "--fallback-route-id"},
+		{"omp", "--fallback-route-id"},
 	} {
 		t.Run(tc.name+tc.flag, func(t *testing.T) {
 			h, api := fakeGridAPI(t)
@@ -3955,7 +3955,8 @@ func harnessSetupRoutes(t *testing.T, root string) map[string][2]string {
 	// The harnesses share PI_CODING_AGENT_DIR but not settings files.
 	if path := filepath.Join(root, "pi", "config.yml"); fileExists(path) {
 		roles := readHarnessSettings(t, "omp", path)["modelRoles"].(map[string]any)
-		h["omp"] = [2]string{strings.TrimPrefix(roles["default"].(string), "baseten-harness/"), ""}
+		tiny, _ := roles["tiny"].(string)
+		h["omp"] = [2]string{strings.TrimPrefix(roles["default"].(string), "baseten-harness/"), strings.TrimPrefix(tiny, "baseten-harness/")}
 	}
 	return h
 }
@@ -3984,6 +3985,10 @@ func Test_Grid_Setup_Defaults(t *testing.T) {
 		"pi": map[string]any{
 			"primary": harnessDefaultModel("team", route("claude")),
 		},
+		"omp": map[string]any{
+			"primary":    harnessDefaultModel("team", route("gpt")),
+			"background": harnessDefaultModel("team", route("fast")),
+		},
 	}))
 	// Every harness, so one setup can't read defaults for has to be added here.
 	args := []string{"grid", "setup"}
@@ -4009,7 +4014,7 @@ func Test_Grid_Setup_Defaults(t *testing.T) {
 		"opencode": {"acme/gpt", "acme/claude"},
 		"codex":    {"acme/gpt", ""},
 		"pi":       {"acme/claude", ""},
-		"omp":      {"acme/primary", ""}, // No server-side omp default; don't inherit Pi's.
+		"omp":      {"acme/gpt", "acme/fast"},
 	}, harnessSetupRoutes(t, root))
 	env := readHarnessSettings(t, "claude", filepath.Join(root, "claude", "settings.json"))["env"].(map[string]any)
 	h.Require.Equal("acme/fast", env["ANTHROPIC_SMALL_FAST_MODEL"])
@@ -4086,8 +4091,7 @@ func Test_Grid_Setup_DefaultsSkippedWhenFlagsSetEveryRoute(t *testing.T) {
 		{"--harness", "codex", "--primary-route-id", "route-primary"},
 		// Pi also has only a primary route.
 		{"--harness", "pi", "--primary-route-id", "route-primary"},
-		// omp has no team-settings slot.
-		{"--harness", "omp"},
+		{"--harness", "omp", "--primary-route-id", "route-primary", "--background-route-id", "route-fast"},
 	} {
 		h.Require.NoError(h.Execute(append([]string{"grid", "setup", "--dry-run"}, args...)...))
 	}
@@ -5673,4 +5677,31 @@ func Test_Grid_Token_WorkloadIdentityNotCached(t *testing.T) {
 	token, err := store.GetGridToken(t.Context(), scope, "team-a")
 	h.Require.NoError(err)
 	h.Require.Equal("grid-seeded", token.Token)
+}
+
+func Test_Grid_OMPBackgroundRoute(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api, _ := harnessDefaultsAPI(t, nil)
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yml")
+	api.SetRoute("GET", harnessDefaultsPath, 200, harnessDefaultsBody(map[string]any{"omp": map[string]any{
+		"primary": harnessDefaultsModel("acme/primary"), "background": harnessDefaultsModel("acme/gpt"),
+	}}))
+	roles := func() map[string]any { return readHarnessSettings(t, "omp", config)["modelRoles"].(map[string]any) }
+	h.Require.NoError(os.WriteFile(config, []byte("modelRoles: {tiny: personal/tiny, smol: personal/smol, memory: personal/memory}\n"), 0o600))
+	setup := []string{"grid", "setup", "--harness", "omp", "--config-dir", dir, "--yes"}
+	h.Require.NoError(h.Execute(setup...))
+	h.Require.Equal("personal/tiny", roles()["tiny"])
+	h.Require.NoError(h.Execute(append(setup, "--background-route-id", "route-fast")...))
+	h.Require.Equal("baseten-harness/acme/fast", roles()["tiny"])
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	h.Require.Equal("baseten-harness/acme/fast", roles()["tiny"])
+	h.Require.NoError(h.Execute("grid", "status", "--harness", "omp", "--config-dir", dir, "--output", "json"))
+	var statuses public.GridStatusList
+	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &statuses))
+	h.Require.Len(statuses.Items, 1)
+	h.Require.Equal("acme/fast", statuses.Items[0].BackgroundRoute)
+	h.Require.Contains(statuses.Items[0].ManagedSettings, "modelRoles.tiny")
+	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "omp", "--config-dir", dir, "--yes"))
+	h.Require.Equal(map[string]any{"smol": "personal/smol", "memory": "personal/memory"}, roles())
 }

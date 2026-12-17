@@ -99,7 +99,7 @@ type Harness interface {
 	// lightweight background tasks.
 	HasBackgroundRole() bool
 	// BackgroundRoute is the route for lightweight background tasks, or "" if
-	// the harness has no such setting.
+	// no Grid route is selected for that role.
 	BackgroundRoute(selection Selection) RouteName
 	// SupportsSubagent reports whether --subagent-route-id applies to this harness.
 	SupportsSubagent() bool
@@ -118,9 +118,11 @@ type PrepareOptions struct {
 	// ExplicitPrimary is true only when setup was given --primary-route-id,
 	// not when sync replays a recorded selection.
 	ExplicitPrimary bool
-	Endpoint        string
-	Helper          *Helper
-	CLI             string
+	// ExplicitBackground similarly allows setup, but not sync, to replace a personal background model.
+	ExplicitBackground bool
+	Endpoint           string
+	Helper             *Helper
+	CLI                string
 	// Installs are the copies of the harness Detect found, for a harness that
 	// configures each kind of install in its own files.
 	Installs                  []Install

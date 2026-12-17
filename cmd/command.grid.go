@@ -29,7 +29,7 @@ var commandGrid = Command{
 				"Setup records its team and options so 'grid sync' can replay them. Restart the harness after setup. " +
 				"For Codex, setup also signs Codex out of ChatGPT and turns off ChatGPT login while Grid is set up, unless you answer No or pass --keep-chatgpt-login, and restarts Codex's background server if one is running, asking first when Codex sessions are attached to it. " +
 				"For OpenCode, setup writes the original settings format, which OpenCode 1 and 2 both read, unless the file already has OpenCode 2's native settings, in which case it writes those. " +
-				"For Oh My Pi (omp), setup adds the baseten-harness provider to models.yml and sets modelRoles.default in config.yml if unset. Use --primary-route-id to switch from another provider. Other roles are left alone. " +
+				"For Oh My Pi (omp), setup adds the baseten-harness provider to models.yml and sets modelRoles.default in config.yml if unset. Use --primary-route-id to switch from another provider. The background route sets modelRoles.tiny for titles and summaries. Use --background-route-id to replace an existing tiny model. Other roles, including smol, are left alone. " +
 				"For Claude Desktop, setup adds a config to the app's third-party config library and switches the app to third-party mode; quit and reopen the app to load it.\n\n" +
 				"Setup also adds a served-model indicator for intelligent routes in Claude Code, Pi, and OpenCode 2. " +
 				"To turn it off, set BASETEN_CLAUDE_SERVED_MODEL, BASETEN_PI_SERVED_MODEL, or BASETEN_OPENCODE_SERVED_MODEL to 0.\n\n" +
@@ -654,7 +654,7 @@ type GridSetupFlags struct {
 	Team                      string `flag:"team" desc:"Team name or ID whose routes to use. Omit to let the API select your only team; when you belong to several, setup asks which one on a terminal. Run 'baseten org team list' to see teams."`
 	KeyName                   string `flag:"key-name" desc:"Name of the Grid API key, if setup creates one. Defaults to baseten-harness-<hostname>-<random suffix>."`
 	PrimaryRouteID            string `flag:"primary-route-id" desc:"Primary route ID. Defaults to the team's default for the harness, else the first route the harness lists."`
-	BackgroundRouteID         string `flag:"background-route-id" desc:"Route ID for lightweight background tasks (Claude Code and OpenCode). Defaults to the team's default for the harness, else the primary route."`
+	BackgroundRouteID         string `flag:"background-route-id" desc:"Route ID for lightweight background tasks (Claude Code, OpenCode, and omp). Uses the team default when available, otherwise omp keeps its native fallback and other harnesses use the primary route."`
 	SubagentRouteID           string `flag:"subagent-route-id" desc:"Route ID for subagents (Claude Code and OpenCode). Defaults to the harness's own setting."`
 	FallbackRouteID           string `flag:"fallback-route-id" desc:"Route ID to fall back to when the default is unavailable (Claude Code). Defaults to the primary route."`
 	HideServedModel           bool   `flag:"hide-served-model-indicator" desc:"Hide which model served each response on intelligent routes in the selected harnesses (a status line or Stop hook in Claude Code, an extension in Pi, a plugin in OpenCode 2), and remove it if setup added it before. When omitted, setup shows it, asking first when interactive."`
