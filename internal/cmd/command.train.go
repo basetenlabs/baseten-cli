@@ -934,7 +934,21 @@ func commandTrainJobSessionUpdate(ctx *CommandContext, flags *cmd.TrainJobSessio
 		})
 	}
 	if len(errs) > 0 {
-		return fmt.Errorf("update interactive sessions for training job %s: %w", flags.JobID, errors.Join(errs...))
+		err := fmt.Errorf("update interactive sessions for training job %s: %w", flags.JobID, errors.Join(errs...))
+		if len(result.Sessions) == 0 {
+			return err
+		}
+		updated := make([]string, len(result.Sessions))
+		for i, s := range result.Sessions {
+			updated[i] = s.ReplicaID
+		}
+		note := fmt.Sprintf("replicas %s were updated", strings.Join(updated, ", "))
+		if setTimeout {
+			// --timeout adds to an on-startup session's expiry, so a rerun would
+			// extend the sessions that already succeeded a second time.
+			note += "; rerunning with --timeout extends their on-startup sessions again"
+		}
+		return fmt.Errorf("%w (%s)", err, note)
 	}
 
 	if ctx.JSON {

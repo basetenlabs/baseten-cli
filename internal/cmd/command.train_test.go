@@ -501,6 +501,7 @@ func Test_Train_Job_Session_Update_AttemptsEverySession(t *testing.T) {
 
 	h.Require.ErrorContains(err, "replica g00r0")
 	h.Require.NotContains(err.Error(), "replica g00r1")
+	h.Require.ErrorContains(err, "replicas g00r1 were updated; rerunning with --timeout extends their on-startup sessions again")
 	h.Require.NotNil(m.FindCall("PATCH", trainJobPath+"/interactive_sessions/sess-1"))
 	h.Require.Contains(h.Stderr.String(), "g00r1: Updated session timeout to 120 minutes.")
 }
