@@ -322,7 +322,9 @@ func Test_Auth_Logout_OAuth_CallsRevokeEndpoint(t *testing.T) {
 
 	store := configDirStore(t)
 	cred := auth.OAuthCredential{AccessToken: "at_abc", RefreshToken: "rt_abc"}
-	h.Require.NoError(store.SetOAuthProfile(t.Context(), "alice", srv.URL, cred, true, nil))
+	h.Require.NoError(store.SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+		ProfileName: "alice", RemoteURL: srv.URL, ClientID: cmd.OAuthClientIDDefault, Credential: cred, SwitchCurrent: true,
+	}))
 
 	h.Require.NoError(h.Execute("auth", "logout"))
 	h.Require.Equal("/v1/users/auth/logout", gotPath)
@@ -343,7 +345,9 @@ func Test_Auth_Logout_OAuth_WarnsOnServerFailureButStillRemoves(t *testing.T) {
 
 	store := configDirStore(t)
 	cred := auth.OAuthCredential{AccessToken: "at_abc", RefreshToken: "rt_abc"}
-	h.Require.NoError(store.SetOAuthProfile(t.Context(), "alice", srv.URL, cred, true, nil))
+	h.Require.NoError(store.SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+		ProfileName: "alice", RemoteURL: srv.URL, ClientID: cmd.OAuthClientIDDefault, Credential: cred, SwitchCurrent: true,
+	}))
 
 	h.Require.NoError(h.Execute("auth", "logout"))
 	h.Require.Contains(h.Stderr.String(), "warning")
@@ -560,7 +564,7 @@ func Test_Auth_Login_Web_DeviceFlow(t *testing.T) {
 	h.Require.Contains(name, "user@example.com", "profile is named after the email")
 	h.Require.Equal(auth.AuthTypeOAuth, profile.AuthType)
 
-	cred, err := store.GetOAuthCredential(t.Context(), name)
+	cred, err := store.GetOAuthCredential(t.Context(), name, cmd.OAuthClientIDDefault)
 	h.Require.NoError(err)
 	h.Require.Equal("access-xyz", cred.AccessToken)
 	h.Require.Equal("refresh-xyz", cred.RefreshToken)
@@ -759,9 +763,10 @@ func Test_Auth_WorkloadIdentityToken_NotConfigured(t *testing.T) {
 		{"none", func(t *testing.T) {}},
 		{"api key env", func(t *testing.T) { t.Setenv("BASETEN_API_KEY", "env-key") }},
 		{"oauth profile", func(t *testing.T) {
-			if err := configDirStore(t).SetOAuthProfile(t.Context(), "alice", "https://app.example.com",
-				auth.OAuthCredential{AccessToken: "oauth-access", RefreshToken: "refresh", Expiry: time.Now().Add(time.Hour)},
-				true, nil); err != nil {
+			if err := configDirStore(t).SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+				ProfileName: "alice", RemoteURL: "https://app.example.com", ClientID: cmd.OAuthClientIDDefault, SwitchCurrent: true,
+				Credential: auth.OAuthCredential{AccessToken: "oauth-access", RefreshToken: "refresh", Expiry: time.Now().Add(time.Hour)},
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -951,4 +956,58 @@ func Test_Auth_Login_ExplicitProfileNeverSwitches(t *testing.T) {
 	h.Stdin.WriteString("secret-api-key\n")
 	err = h.Execute("auth", "login", "--with-api-key", "--profile", "my-laptop", "--no-switch=false")
 	h.Require.ErrorContains(err, "--no-switch=false cannot be used when explicit profile selection is required")
+}
+
+func Test_Auth_Logout_RevokesEveryLogin(t *testing.T) {
+	h := newAuthHarness(t)
+	api := h.MockManagementAPI()
+	var revoked []string
+	api.SetRouteFunc("POST", "/v1/users/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		revoked = append(revoked, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	})
+	setOAuthLogin(t, "alice", api.URL, "user-a", cmd.OAuthLoginDefault, "standard-access")
+	setOAuthLogin(t, "alice", api.URL, "user-a", cmd.OAuthLoginGrid, "grid-access")
+
+	h.Require.NoError(h.Execute("auth", "logout", "--profile", "alice"))
+	h.Require.ElementsMatch([]string{"Bearer standard-access", "Bearer grid-access"}, revoked)
+	_, ok := configDirStore(t).GetProfile("alice")
+	h.Require.False(ok)
+	_, err := configDirStore(t).GetOAuthCredential(t.Context(), "alice", cmd.OAuthLoginGrid.ClientID)
+	h.Require.Error(err)
+}
+
+func Test_Auth_Status_List_Logins(t *testing.T) {
+	h := newAuthHarness(t)
+	api := h.MockManagementAPI()
+	setOAuthLogin(t, "alice", api.URL, "user-a", cmd.OAuthLoginDefault, "standard-access")
+	logins := func(args ...string) []string {
+		t.Helper()
+		h.Require.NoError(h.Execute(append(args, "--output", "json")...))
+		var status cmd.AuthStatusResult
+		var list cmd.AuthListResult
+		if args[1] == "status" {
+			h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &status))
+			return status.Logins
+		}
+		h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &list))
+		return list.Profiles[0].Logins
+	}
+
+	// JSON always names the logins; text leaves out the standard login alone.
+	h.Require.Equal([]string{"standard"}, logins("auth", "status"))
+	h.Require.Equal([]string{"standard"}, logins("auth", "list"))
+	h.Require.NoError(h.Execute("auth", "status"))
+	h.Require.NotContains(h.Stdout.String(), "Logins:")
+	h.Require.NoError(h.Execute("auth", "list"))
+	h.Require.NotContains(h.Stdout.String(), "LOGINS")
+
+	setOAuthLogin(t, "alice", api.URL, "user-a", cmd.OAuthLoginGrid, "grid-access")
+	h.Require.Equal([]string{"standard", "grid"}, logins("auth", "status"))
+	h.Require.Equal([]string{"standard", "grid"}, logins("auth", "list"))
+	h.Require.NoError(h.Execute("auth", "status"))
+	h.Require.Contains(h.Stdout.String(), "  Logins: standard, grid\n")
+	h.Require.NoError(h.Execute("auth", "list"))
+	h.Require.Contains(h.Stdout.String(), "LOGINS")
+	h.Require.Contains(h.Stdout.String(), "standard, grid")
 }

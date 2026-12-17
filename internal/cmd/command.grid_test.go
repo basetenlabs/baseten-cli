@@ -3,6 +3,7 @@ package cmd_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -451,6 +452,7 @@ func Test_Grid_Setup_Status_Teardown_ClaudeDesktop(t *testing.T) {
 	h.Require.Equal(map[string]any{"X-Baseten-Grid-Client": "claude-code"}, settings["inferenceCustomHeaders"])
 	h.Require.Equal([]any{map[string]any{"name": "claude-desktop-explicit-primary", "labelOverride": "Primary", "anthropicFamilyTier": "sonnet"}}, settings["inferenceModels"])
 	h.Require.Equal(true, settings["autoModeEnabled"])
+	h.Require.Equal(map[string]any{"enabled": true}, settings["claudeAiImport"])
 	h.Require.Equal(true, settings["toolSearchEnabled"])
 	h.Require.Equal([]any{"grid", "token", "--harness", "claude", "--profile", "alice"}, settings["inferenceCredentialHelperArgs"])
 	h.Require.Equal(strings.TrimSuffix(filepath.Base(configs[0]), ".json"), readHarnessSettings(t, "claude", filepath.Join(library, "_meta.json"))["appliedId"])
@@ -471,6 +473,7 @@ func Test_Grid_Setup_Status_Teardown_ClaudeDesktop(t *testing.T) {
 	h.Require.Equal("claude-desktop-explicit-primary", statuses.Items[0].DefaultRoute)
 	h.Require.Equal([]public.GridHarnessRoute{{Name: "claude-desktop-explicit-primary", DisplayName: "Primary"}}, statuses.Items[0].Routes)
 	h.Require.Contains(statuses.Items[0].ManagedSettings, "inferenceModels")
+	h.Require.Contains(statuses.Items[0].ManagedSettings, "claudeAiImport.enabled")
 	h.Require.NoError(os.WriteFile(codePath, codeSettings, 0o600))
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "claude", "--config-dir", dir, "--yes"))
 	h.Require.Equal("1p", readHarnessSettings(t, "claude", appConfig)["deploymentMode"])
@@ -588,12 +591,226 @@ func Test_Grid_Setup_SignsInWithoutCurrentProfile(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.True(ok)
 	h.Require.Contains(name, "user@example.com")
-	h.Require.Contains(h.Stderr.String(), "Logged in as user@example.com (my-workspace), profile "+name+"\n")
+	h.Require.Contains(h.Stderr.String(), "Logged in to Grid as user@example.com (my-workspace), profile "+name+"\n")
+	// Setup logs in with the Grid login alone.
+	h.Require.Contains(api.FindCall("POST", "/v1/users/auth/device/authorize").Body, "client_id=baseten-cli-long-lived")
+	profile, _ := configDirStore(t).GetProfile(name)
+	h.Require.Equal([]string{public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
+	cred, err := configDirStore(t).GetOAuthCredential(t.Context(), name, public.OAuthLoginGrid.ClientID)
+	h.Require.NoError(err)
+	h.Require.Equal("access-xyz", cred.AccessToken)
 	// Setup's result is the only document on stdout.
 	var result map[string]any
 	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &result))
 	h.Require.Contains(result, "items")
 	h.Require.Equal(name, harnessRecordFile(t).Harnesses["claude"].Profile)
+}
+
+// setOAuthLogin stores an unexpired login for userID on profile, alongside the
+// profile's other logins when they are the same user's.
+func setOAuthLogin(t *testing.T, profile, remoteURL, userID string, login public.OAuthLogin, accessToken string) {
+	t.Helper()
+	require.NoError(t, configDirStore(t).SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+		ProfileName: profile, RemoteURL: remoteURL, UserID: userID, ClientID: login.ClientID, SwitchCurrent: true,
+		Credential: auth.OAuthCredential{AccessToken: accessToken, RefreshToken: accessToken + "-refresh", Expiry: time.Now().Add(time.Hour)},
+	}))
+}
+
+// setDeviceLoginRoutes makes the browser login issue accessToken, and refuses
+// every refresh. users/me answers with the user each access token in users
+// belongs to, defaulting to user-a.
+func setDeviceLoginRoutes(api *MockManagementAPI, accessToken string, users map[string]string) {
+	api.SetRoute("POST", "/v1/users/auth/device/authorize", 200, map[string]any{
+		"device_code": "dev-code", "user_code": "ABCD-EFGH", "verification_uri": "https://auth.example.com/device", "expires_in": 300, "interval": 1,
+	})
+	api.SetRouteFunc("POST", "/v1/users/auth/device/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Form.Get("grant_type") == "refresh_token" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": accessToken, "refresh_token": accessToken + "-refresh", "token_type": "Bearer", "expires_in": 3600})
+	})
+	api.SetRouteFunc("GET", "/v1/users/me", func(w http.ResponseWriter, r *http.Request) {
+		userID := cmp.Or(users[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], "user-a")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"user_id": userID, "email": "user@example.com", "workspace_name": "my-workspace"})
+	})
+}
+
+func Test_Grid_Login(t *testing.T) {
+	h, api := fakeGridAPI(t)
+	t.Setenv("BASETEN_PROFILE", "")
+	store := configDirStore(t)
+	h.Require.NoError(store.RemoveProfile(t.Context(), "alice"))
+	setDeviceLoginRoutes(api, "grid-access", nil)
+
+	// With no profile, one named after the account is made for the Grid login alone.
+	h.Require.NoError(h.Execute("grid", "login"))
+	name, profile, ok, err := store.CurrentProfile()
+	h.Require.NoError(err)
+	h.Require.True(ok)
+	h.Require.Equal("Logged in to Grid as user@example.com (my-workspace) as profile "+name+"\n", h.Stdout.String())
+	h.Require.Contains(api.FindCall("POST", "/v1/users/auth/device/authorize").Body, "client_id=baseten-cli-long-lived")
+	h.Require.Equal([]string{public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
+
+	// API keys work for Grid as they are.
+	h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "keyed", api.URL, "test-key", false, nil))
+	h.Require.Error(h.Execute("grid", "login", "--profile", "keyed"))
+	h.Require.Equal(int(public.ExitUsage), h.ExitCode)
+	t.Setenv("BASETEN_API_KEY", "env-key")
+	h.Require.Error(h.Execute("grid", "login"))
+	h.Require.Equal(int(public.ExitUsage), h.ExitCode)
+}
+
+func Test_Grid_Login_ProfileWithStandardLogin(t *testing.T) {
+	h, api := fakeGridAPI(t)
+	store := configDirStore(t)
+	users := map[string]string{"standard-access": "user-a", "grid-access": "user-a"}
+	setDeviceLoginRoutes(api, "grid-access", users)
+
+	// The same user's Grid login keeps the standard one.
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	h.Require.NoError(h.Execute("grid", "login", "--profile", "alice"))
+	profile, _ := store.GetProfile("alice")
+	h.Require.Equal([]string{public.OAuthClientIDDefault, public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
+
+	// A profile from before user IDs were recorded is asked whose it is.
+	setOAuthLogin(t, "alice", api.URL, "", public.OAuthLoginDefault, "standard-access")
+	h.Require.NoError(h.Execute("grid", "login", "--profile", "alice"))
+	profile, _ = store.GetProfile("alice")
+	h.Require.Equal([]string{public.OAuthClientIDDefault, public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
+	h.Require.Equal("user-a", profile.UserID)
+
+	// Another user's Grid login replaces the profile.
+	users["grid-access"] = "user-b"
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	h.Require.NoError(h.Execute("grid", "login", "--profile", "alice"))
+	profile, _ = store.GetProfile("alice")
+	h.Require.Equal([]string{public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
+	h.Require.Equal("user-b", profile.UserID)
+
+	// When the old login's user cannot be told, nothing changes.
+	oldLoginStatus := http.StatusInternalServerError
+	api.SetRouteFunc("GET", "/v1/users/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer standard-access" {
+			w.WriteHeader(oldLoginStatus)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"user_id": "user-a", "email": "user@example.com", "workspace_name": "my-workspace"})
+	})
+	setOAuthLogin(t, "alice", api.URL, "", public.OAuthLoginDefault, "standard-access")
+	h.Require.ErrorContains(h.Execute("grid", "login", "--profile", "alice"), "checking whose profile alice is")
+	profile, _ = store.GetProfile("alice")
+	h.Require.Equal([]string{public.OAuthClientIDDefault}, profile.OAuthClientIDs())
+
+	// An old login that is rejected is replaced.
+	oldLoginStatus = http.StatusUnauthorized
+	h.Require.NoError(h.Execute("grid", "login", "--profile", "alice"))
+	profile, _ = store.GetProfile("alice")
+	h.Require.Equal([]string{public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
+}
+
+func Test_Grid_CommandLogins(t *testing.T) {
+	h, api := fakeGridAPI(t)
+	var routesAuthorization string
+	api.SetRouteFunc("GET", "/v1/grid/routes", func(w http.ResponseWriter, r *http.Request) {
+		routesAuthorization = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[],"pagination":{"has_more":false}}`))
+	})
+	setOAuthLogin(t, "grid-only", api.URL, "user-a", public.OAuthLoginGrid, "grid-access")
+	setOAuthLogin(t, "standard-only", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+
+	// A command that accepts the Grid login prefers it, and takes the standard
+	// login without it.
+	h.Require.NoError(h.Execute("grid", "route", "list", "--profile", "grid-only", "--output", "json"))
+	h.Require.Equal("Bearer grid-access", routesAuthorization)
+	h.Require.NoError(h.Execute("grid", "route", "list", "--profile", "standard-only", "--output", "json"))
+	h.Require.Equal("Bearer standard-access", routesAuthorization)
+
+	// Other commands need the standard login.
+	err := h.Execute("grid", "route-classifier", "list", "--profile", "grid-only")
+	h.Require.ErrorContains(err, "profile \"grid-only\" has no login for this command; run `baseten auth login`")
+
+	// Setup needs the Grid login, which it cannot log in for without a terminal.
+	err = h.Execute("grid", "setup", "--harness", "claude", "--config-dir", t.TempDir(), "--yes", "--profile", "standard-only")
+	h.Require.ErrorContains(err, "run `baseten grid login`")
+	h.Require.Empty(h.OpenedURLs)
+}
+
+func Test_Grid_Setup_OpenCodeNeedsStandardLogin(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	var keyAuthorization string
+	api.SetRouteFunc("POST", "/v1/teams/team-a/api_keys", func(w http.ResponseWriter, r *http.Request) {
+		keyAuthorization = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"api_key":"secret-team-a"}`))
+	})
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginGrid, "grid-access")
+	dir := t.TempDir()
+	args := []string{"grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"}
+
+	// The Grid login cannot create OpenCode's key, so nothing changes.
+	err := h.Execute(args...)
+	h.Require.ErrorContains(err, "OpenCode needs a Grid API key, which only the standard login can create; run `baseten auth login`, then set up again")
+	h.Require.NoFileExists(harnessSettingsFile("opencode", dir))
+	h.Require.Empty(keyAuthorization)
+
+	// The standard login creates it.
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	h.Require.NoError(h.Execute(args...))
+	h.Require.Equal("Bearer standard-access", keyAuthorization)
+	h.Require.FileExists(harnessSettingsFile("opencode", dir))
+}
+
+func Test_Grid_Sync_LogsInWhenGridLoginExpired(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	store := configDirStore(t)
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginGrid, "grid-access")
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", t.TempDir(), "--yes"))
+
+	// The Grid login can no longer be refreshed.
+	h.Require.NoError(store.SetOAuthCredential(t.Context(), "alice", public.OAuthLoginGrid.ClientID, auth.OAuthCredential{RefreshToken: "revoked"}, nil))
+	setDeviceLoginRoutes(api, "grid-access-2", nil)
+
+	// Without a terminal, sync says how to log in.
+	err := h.Execute("grid", "sync", "--yes")
+	h.Require.ErrorContains(err, "baseten grid login")
+	h.Require.Empty(h.OpenedURLs)
+
+	// On one, it logs in and keeps the standard login.
+	h.Context = internalcmd.WithPromptAnswers(h.Context)
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	h.Require.Equal([]string{"https://auth.example.com/device"}, h.OpenedURLs)
+	cred, err := store.GetOAuthCredential(t.Context(), "alice", public.OAuthLoginGrid.ClientID)
+	h.Require.NoError(err)
+	h.Require.Equal("grid-access-2", cred.AccessToken)
+	cred, err = store.GetOAuthCredential(t.Context(), "alice", public.OAuthClientIDDefault)
+	h.Require.NoError(err)
+	h.Require.Equal("standard-access", cred.AccessToken)
+}
+
+func Test_Grid_Setup_LogsInToTheSelectedProfile(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	store := configDirStore(t)
+	setOAuthLogin(t, "bob", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	h.Require.NoError(store.SetRequireExplicitProfile(true))
+	setDeviceLoginRoutes(api, "grid-access", nil)
+	// One answer selects bob; selecting again after logging in would find none.
+	h.Context = internalcmd.WithPromptAnswers(h.Context, "2")
+
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", t.TempDir(), "--yes"))
+	h.Require.Equal("bob", harnessRecordFile(t).Harnesses["claude"].Profile)
+	profile, _ := store.GetProfile("bob")
+	h.Require.Equal([]string{public.OAuthClientIDDefault, public.OAuthLoginGrid.ClientID}, profile.OAuthClientIDs())
 }
 
 func Test_Grid_Setup_RequiresHarnessWhenNotInteractive(t *testing.T) {
@@ -1314,7 +1531,7 @@ func Test_Grid_Setup_RealHarness(t *testing.T) {
 		// private one keeps the test off the developer's.
 		args := []string{"run", "--standalone", "Reply with OK."}
 		cases = append(cases,
-			harnessCase{label: "opencode2/v1", name: "opencode", binary: opencode2, args: args, seed: `{"snapshot": false}`},
+			harnessCase{label: "opencode2/v1", name: "opencode", binary: opencode2, args: args, seed: `{"provider": {}, "snapshot": false}`},
 			harnessCase{label: "opencode2/v2", name: "opencode", binary: opencode2, args: args, seed: `{"providers": {}, "snapshot": false}`},
 		)
 	}
@@ -2730,7 +2947,7 @@ var openCodePluginSources = []string{"routes.json", "server.js", "shared.js", "t
 
 func Test_Grid_Setup_OpenCodeServedModel(t *testing.T) {
 	skipUnlessSupported(t)
-	for name, seed := range map[string]string{"original": `{"theme":"dark"}`, "native": `{"providers":{"other":{"name":"Other"}},"theme":"dark"}`} {
+	for name, seed := range map[string]string{"original": `{"provider":{"other":{"name":"Other"}},"theme":"dark"}`, "native": `{"providers":{"other":{"name":"Other"}},"theme":"dark"}`} {
 		t.Run(name, func(t *testing.T) {
 			h, api := fakeGridAPI(t)
 			h.Context = internalcmd.WithExecer(h.Context, openCode2Execer)
@@ -4818,15 +5035,28 @@ func Test_Grid_Setup_UseSessionCredentialRequiresAPIKey(t *testing.T) {
 	path := harnessSettingsFile("claude", dir)
 
 	// An OAuth session has no embeddable key.
-	h.Require.NoError(configDirStore(t).SetOAuthProfile(t.Context(), "alice", api.URL, auth.OAuthCredential{AccessToken: "at", RefreshToken: "rt"}, true, nil))
+	for _, login := range []public.OAuthLogin{public.OAuthLoginDefault, public.OAuthLoginGrid} {
+		h.Require.NoError(configDirStore(t).SetOAuthProfile(t.Context(), auth.SetOAuthProfileOptions{
+			ProfileName: "alice", RemoteURL: api.URL, UserID: "user-a", ClientID: login.ClientID, SwitchCurrent: true,
+			Credential: auth.OAuthCredential{AccessToken: "at", RefreshToken: "rt"},
+		}))
+	}
 	h.Require.Error(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--use-session-credential", "--dry-run"))
 	h.Require.Contains(h.Stderr.String(), "no API key to install")
 	h.Require.NoFileExists(path)
 
-	// Neither does an unauthenticated session, which cannot list teams at all.
+	// Neither does an unauthenticated session.
 	h.Require.NoError(configDirStore(t).RemoveProfile(t.Context(), "alice"))
 	h.Require.Error(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--use-session-credential", "--dry-run"))
-	h.Require.Contains(h.Stderr.String(), "not logged in")
+	h.Require.Contains(h.Stderr.String(), "no API key to install")
+	h.Require.NoFileExists(path)
+
+	// On a terminal, setup does not log in for a key no login provides.
+	setOAuthLogin(t, "alice", api.URL, "user-a", public.OAuthLoginDefault, "standard-access")
+	h.Context = internalcmd.WithPromptAnswers(h.Context)
+	h.Require.Error(h.Execute("grid", "setup", "--harness", "claude", "--config-dir", dir, "--use-session-credential", "--yes"))
+	h.Require.Contains(h.Stderr.String(), "no API key to install")
+	h.Require.Empty(h.OpenedURLs)
 	h.Require.NoFileExists(path)
 }
 
@@ -5644,7 +5874,8 @@ func Test_Grid_Token(t *testing.T) {
 	}})
 	_, stderr, err = run()
 	h.Require.Error(err)
-	h.Require.Contains(stderr, "run `baseten auth login`")
+	// The Grid login is preferred, so it is the one asked for.
+	h.Require.Contains(stderr, "run `baseten grid login`")
 	t.Setenv("BASETEN_CLI_ERROR_LOGIN_COMMAND", "baseten-internal grid login")
 	_, stderr, err = run()
 	h.Require.Error(err)
@@ -5738,4 +5969,113 @@ func Test_Grid_Token_WorkloadIdentityNotCached(t *testing.T) {
 	token, err := store.GetGridToken(t.Context(), scope, "team-a")
 	h.Require.NoError(err)
 	h.Require.Equal("grid-seeded", token.Token)
+}
+
+func Test_Grid_Setup_OpenCodeCommandIdentity(t *testing.T) {
+	skipUnlessSupported(t)
+
+	t.Run("2.5.1 uses command identity without minting key", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		h.Context = internalcmd.WithExecer(h.Context, versionedHarnessExecer{"opencode": "opencode v2.5.1"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+		h.Require.NoError(os.WriteFile(path, []byte(`{"theme":"dark"}`), 0o600))
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(0, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Equal(harness.CredentialSourceHelper, harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.Equal(map[string]any{"identities": true}, settings["experimental"])
+		h.Require.Equal(map[string]any{
+			"baseten-grid": map[string]any{
+				"type":    "command",
+				"name":    "Baseten Grid",
+				"command": []any{os.Getenv("BASETEN_GRID_CLI_WRAPPER"), "grid", "token", "--harness", "opencode", "--profile", "alice"},
+			},
+		}, settings["identities"])
+		provider := settings["providers"].(map[string]any)["baseten-harness"].(map[string]any)
+		h.Require.Equal("baseten-grid", provider["identity"])
+		h.Require.NotContains(provider["settings"], "apiKey")
+		h.Require.Equal(map[string]any{"X-Baseten-Grid-Client": "opencode"}, provider["headers"])
+
+		h.Require.NoError(h.Execute("grid", "status", "--harness", "opencode", "--config-dir", dir, "--output", "json"))
+		var statuses public.GridStatusList
+		h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &statuses))
+		h.Require.Equal("configured", statuses.Items[0].State)
+
+		h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(map[string]any{"theme": "dark"}, readHarnessSettings(t, "opencode", path))
+	})
+
+	t.Run("mixed installs below 2.5.1 fall back to key", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		desktop := "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
+		switch runtime.GOOS {
+		case "linux":
+			desktop = "/opt/OpenCode/resources/opencode-cli"
+		case "windows":
+			local := t.TempDir()
+			t.Setenv("LOCALAPPDATA", local)
+			desktop = filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe")
+		}
+		h.Context = internalcmd.WithExecer(h.Context, versionedHarnessExecer{"opencode": "opencode v2.5.1", desktop: "opencode v2.5.0"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Empty(harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.NotContains(settings, "identities")
+		h.Require.NotContains(settings, "experimental")
+		provider := settings["providers"].(map[string]any)["baseten-harness"].(map[string]any)
+		h.Require.Equal("secret-team-a", provider["settings"].(map[string]any)["apiKey"])
+	})
+
+	t.Run("sync does not auto migrate and teardown then setup migrates", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		base := h.Context
+		h.Context = internalcmd.WithExecer(base, versionedHarnessExecer{"opencode": "1.19.5"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Empty(harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		h.Require.Contains(readHarnessSettings(t, "opencode", path), "provider")
+
+		h.Context = internalcmd.WithExecer(base, versionedHarnessExecer{"opencode": "opencode v2.5.1"})
+		h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+		h.Require.Empty(harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		h.Require.Contains(readHarnessSettings(t, "opencode", path), "provider")
+		h.Require.NotContains(readHarnessSettings(t, "opencode", path), "identities")
+
+		h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "DELETE", "/v1/api_keys/secret-team-a"))
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Equal(1, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Equal(harness.CredentialSourceHelper, harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.Contains(settings, "identities")
+		h.Require.NotContains(settings, "provider")
+	})
+
+	t.Run("use-session-credential removes prior identity", func(t *testing.T) {
+		h, api := fakeGridAPI(t)
+		h.Context = internalcmd.WithExecer(h.Context, versionedHarnessExecer{"opencode": "opencode v2.5.1"})
+		dir := t.TempDir()
+		path := harnessSettingsFile("opencode", dir)
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--yes"))
+		h.Require.Contains(readHarnessSettings(t, "opencode", path), "identities")
+
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--config-dir", dir, "--use-session-credential", "--yes"))
+		h.Require.Equal(0, countCalls(api, "POST", "/v1/teams/team-a/api_keys"))
+		h.Require.Equal(harness.CredentialSourceSession, harnessRecordFile(t).Harnesses["opencode"].CredentialSource)
+		settings := readHarnessSettings(t, "opencode", path)
+		h.Require.NotContains(settings, "identities")
+		h.Require.NotContains(settings, "experimental")
+	})
 }

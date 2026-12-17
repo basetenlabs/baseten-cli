@@ -1048,11 +1048,16 @@ func Test_Train_Job_Download_MultipleArtifacts(t *testing.T) {
 
 func Test_Train_Push_ForwardsFlags(t *testing.T) {
 	h, fake := newTrussHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/teams", 200, map[string]any{
+		"teams": []any{map[string]any{"id": "team-abc", "name": "research"}},
+	})
 
 	h.Require.NoError(h.Execute("train", "push",
 		"--config", "./train.py",
 		"--job-name", "sweep-3",
-		"--team", "research",
+		// Truss matches teams by name only, so an ID is forwarded as the name.
+		"--team", "team-abc",
 		"--accelerator", "H200:8",
 		"--node-count", "2",
 		"--entrypoint", "./run.sh",
@@ -1157,6 +1162,10 @@ func Test_Train_Init_ListExamples(t *testing.T) {
 
 func Test_Train_WorkstationCreate_ForwardsFlags(t *testing.T) {
 	h, fake := newTrussHarness(t)
+	m := h.MockManagementAPI()
+	m.SetRoute("GET", "/v1/teams", 200, map[string]any{
+		"teams": []any{map[string]any{"id": "team-abc", "name": "research"}},
+	})
 
 	h.Require.NoError(h.Execute("train", "workstation", "create",
 		"--node-count", "4",

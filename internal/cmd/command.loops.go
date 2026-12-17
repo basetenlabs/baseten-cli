@@ -93,7 +93,10 @@ func commandLoopsExec(ctx *CommandContext, flags *cmd.LoopsExecFlags) error {
 	args = trussBoolArg(args, "runtime-oidc", flags.RuntimeOIDC)
 	args = trussBoolArg(args, "no-ssh", flags.NoSSH)
 	args = trussBoolArg(args, "with-uv", flags.WithUV)
-	args = trussArg(args, "team", flags.Team)
+	args, err = trussTeamArg(ctx, args, flags.Team, !flags.TrussNoForwardAuth)
+	if err != nil {
+		return err
+	}
 	if !ctx.IsInteractive() {
 		args = append(args, "--non-interactive")
 	}

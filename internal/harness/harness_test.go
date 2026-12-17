@@ -585,7 +585,7 @@ func TestCredential(t *testing.T) {
 }
 
 func TestHelperCredential(t *testing.T) {
-	for _, h := range []Harness{claudeHarness{}, codexHarness{}, piHarness{}} {
+	for _, h := range []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}} {
 		t.Run(h.Name(), func(t *testing.T) {
 			path := settingsPath(t, h)
 			setup(t, h, path, testRoutes(), Selection{})
@@ -1157,6 +1157,7 @@ func TestOpenCodeFormatFollowsTheFile(t *testing.T) {
 		{"permissions", map[string]any{"permissions": []any{}}, openCodeV2},
 		{"plugins", map[string]any{"plugins": []any{}}, openCodeV2},
 		{"commands", map[string]any{"commands": map[string]any{}}, openCodeV2},
+		{"identities", map[string]any{"identities": map[string]any{}}, openCodeV2},
 		{"mixed", map[string]any{"provider": map[string]any{}, "providers": map[string]any{}}, openCodeV2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1262,6 +1263,164 @@ func TestOpenCodeV2Settings(t *testing.T) {
 	want := openCodeV2File()
 	delete(want, "model")
 	require.Equal(t, want, load(t, path))
+}
+
+func TestOpenCodeFormatDefaultsToV2OnOpenCode2(t *testing.T) {
+	v2 := []Install{{Version: "opencode v2.2.5"}}
+	v1 := []Install{{Version: "1.19.5"}}
+	mixed := []Install{{Version: "opencode v2.5.1"}, {Version: "1.19.5"}}
+	for _, tc := range []struct {
+		name     string
+		file     map[string]any
+		installs []Install
+		want     openCodeFormat
+	}{
+		{"v2 empty file", nil, v2, openCodeV2},
+		{"v2 shared keys only", map[string]any{"theme": "dark", "model": "x/y", "mcp": map[string]any{}}, v2, openCodeV2},
+		{"v2 provider key stays v1", map[string]any{"provider": map[string]any{}}, v2, openCodeV1},
+		{"v2 agent key stays v1", map[string]any{"agent": map[string]any{}}, v2, openCodeV1},
+		{"v2 permission key stays v1", map[string]any{"permission": map[string]any{}}, v2, openCodeV1},
+		{"v2 plugin key stays v1", map[string]any{"plugin": []any{}}, v2, openCodeV1},
+		{"v2 command key stays v1", map[string]any{"command": map[string]any{}}, v2, openCodeV1},
+		{"v2 small_model key stays v1", map[string]any{"small_model": "x/y"}, v2, openCodeV1},
+		{"v2 mode key stays v1", map[string]any{"mode": map[string]any{}}, v2, openCodeV1},
+		{"v2 mixed keys picks v2", map[string]any{"provider": map[string]any{}, "providers": map[string]any{}}, v2, openCodeV2},
+		{"v1 empty file stays v1", nil, v1, openCodeV1},
+		{"mixed installs empty file stays v1", nil, mixed, openCodeV1},
+		{"unknown version empty file stays v1", nil, []Install{{Version: ""}}, openCodeV1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := settingsPath(t, openCodeHarness{})
+			if tc.file != nil {
+				save(t, path, tc.file)
+			}
+			plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Installs: tc.installs})
+			require.NoError(t, err)
+			require.NoError(t, ApplyPlans(plans, testToken))
+			d := load(t, path)
+			require.Equal(t, tc.want == openCodeV2, get(d, openCodeV2ProviderPath).Exists)
+			require.Equal(t, tc.want == openCodeV1, get(d, openCodeV1ProviderPath).Exists)
+		})
+	}
+}
+
+func TestOpenCodeSupportsHelper(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		file     map[string]any
+		installs []Install
+		want     bool
+	}{
+		{"2.5.1 empty", nil, []Install{{Version: "opencode v2.5.1"}}, true},
+		{"2.5.1 bare semver v2 file", map[string]any{"providers": map[string]any{}}, []Install{{Version: "2.5.1"}}, true},
+		{"2.5.1 build metadata", nil, []Install{{Version: "opencode v2.5.1+build.1"}}, true},
+		{"2.5.2 prerelease", nil, []Install{{Version: "opencode v2.5.2-beta.1"}}, true},
+		{"multiple >= 2.5.1", nil, []Install{{Version: "opencode v2.5.1"}, {Version: "opencode v2.6.0"}}, true},
+		{"3.0.0", nil, []Install{{Version: "opencode v3.0.0"}}, true},
+		{"2.5.1 prerelease rejected", nil, []Install{{Version: "opencode v2.5.1-beta.1"}}, false},
+		{"2.5.0 rejected", nil, []Install{{Version: "opencode v2.5.0"}}, false},
+		{"2.4.6 rejected", nil, []Install{{Version: "opencode v2.4.6"}}, false},
+		{"1.19.5 rejected", nil, []Install{{Version: "1.19.5"}}, false},
+		{"mixed 2.5.1 and 2.5.0 rejected", nil, []Install{{Version: "opencode v2.5.1"}, {Version: "opencode v2.5.0"}}, false},
+		{"mixed 2.5.1 and 1.19.5 rejected", nil, []Install{{Version: "opencode v2.5.1"}, {Version: "1.19.5"}}, false},
+		{"mixed 2.5.1 and empty rejected", nil, []Install{{Version: "opencode v2.5.1"}, {Version: ""}}, false},
+		{"no installs rejected", nil, nil, false},
+		{"2.5.1 with v1 file rejected", map[string]any{"provider": map[string]any{}}, []Install{{Version: "opencode v2.5.1"}}, false},
+		{"2.5.1 with small_model rejected", map[string]any{"small_model": "a/b"}, []Install{{Version: "opencode v2.5.1"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := settingsPath(t, openCodeHarness{})
+			if tc.file != nil {
+				save(t, path, tc.file)
+			}
+			got := openCodeHarness{}.SupportsHelper(Detection{Name: OpenCode, Path: path, Installs: tc.installs})
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestOpenCodeCommandIdentity(t *testing.T) {
+	cli := &Helper{Path: "/opt/my tools/baseten", Profile: "alice"}
+	installs := []Install{{Version: "opencode v2.5.1"}}
+
+	t.Run("setup inspect and teardown", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		save(t, path, map[string]any{"theme": "dark"})
+		plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(plans, ""))
+
+		d := load(t, path)
+		require.Equal(t, map[string]any{"identities": true}, d["experimental"])
+		require.Equal(t, map[string]any{
+			openCodeIdentityID: map[string]any{
+				"type":    "command",
+				"name":    openCodeIdentityName,
+				"command": []any{cli.Path, "grid", "token", "--harness", OpenCode, "--profile", cli.Profile},
+			},
+		}, d["identities"])
+
+		provider := get(d, openCodeV2ProviderPath).Data.(map[string]any)
+		require.Equal(t, openCodeIdentityID, provider["identity"])
+		require.Equal(t, map[string]any{"baseURL": testEndpoint + "/v1"}, provider["settings"])
+		require.Equal(t, map[string]any{clientHeader: OpenCode}, provider["headers"])
+
+		token, err := openCodeHarness{}.Credential(path)
+		require.NoError(t, err)
+		require.Empty(t, token)
+
+		status, err := openCodeHarness{}.Inspect(Detection{Name: OpenCode, Path: path, Installs: installs})
+		require.NoError(t, err)
+		require.Equal(t, StateConfigured, status.State)
+		require.Contains(t, status.Managed, "providers."+providerID)
+		require.Contains(t, status.Managed, "identities."+openCodeIdentityID)
+		require.Contains(t, status.Managed, "experimental.identities")
+
+		rerun, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		for _, p := range rerun {
+			require.False(t, p.Changed)
+		}
+
+		teardown(t, openCodeHarness{}, path)
+		require.Equal(t, map[string]any{"theme": "dark"}, load(t, path))
+	})
+
+	t.Run("teardown preserves other identities and experimental flags", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		save(t, path, map[string]any{
+			"experimental": map[string]any{"other": true},
+			"identities":   map[string]any{"corp": map[string]any{"type": "command", "name": "Corp", "command": []any{"corp-auth"}}},
+		})
+		plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(plans, ""))
+
+		teardown(t, openCodeHarness{}, path)
+		require.Equal(t, map[string]any{
+			"experimental": map[string]any{"identities": true, "other": true},
+			"identities":   map[string]any{"corp": map[string]any{"type": "command", "name": "Corp", "command": []any{"corp-auth"}}},
+		}, load(t, path))
+	})
+
+	t.Run("switching to static key removes identity", func(t *testing.T) {
+		path := settingsPath(t, openCodeHarness{})
+		plans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Helper: cli, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(plans, ""))
+
+		staticPlans, err := openCodeHarness{}.Prepare(path, testRoutes(), PrepareOptions{Endpoint: testEndpoint, Installs: installs})
+		require.NoError(t, err)
+		require.NoError(t, ApplyPlans(staticPlans, testToken))
+
+		d := load(t, path)
+		require.NotContains(t, d, "identities")
+		require.NotContains(t, d, "experimental")
+		provider := get(d, openCodeV2ProviderPath).Data.(map[string]any)
+		require.NotContains(t, provider, "identity")
+		require.Equal(t, map[string]any{"baseURL": testEndpoint + "/v1", "apiKey": testToken}, provider["settings"])
+		require.Equal(t, map[string]any{"Authorization": "Bearer " + testToken, clientHeader: OpenCode}, provider["headers"])
+	})
 }
 
 func TestOpenCodeSetupAfterMigrationRetiresV1Settings(t *testing.T) {

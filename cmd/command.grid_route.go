@@ -23,6 +23,8 @@ var commandGridRoute = Command{
 			Name:    "list",
 			Summary: "List routes (PRE-RELEASE)",
 			Flags:   GridRouteListFlags{},
+			// Users with only the Grid login can see what their harnesses use.
+			OAuthLoginsOverride: []OAuthLogin{OAuthLoginGrid, OAuthLoginDefault},
 			Description: gridRoutePrereleaseNotice +
 				"List all available routes, newest first.",
 			Output: &CommandOutput[GridRouteList]{

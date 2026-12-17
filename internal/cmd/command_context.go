@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,9 @@ type CommandContext struct {
 	// authInfo lazily resolves the remote and auth session. Use the Remote and
 	// Session accessors; do not read its cached fields directly.
 	authInfo authInfo
+
+	// oauthLogins is the command's [cmd.Command.OAuthLoginsOverride].
+	oauthLogins []cmd.OAuthLogin
 }
 
 // Output writes to stdout.
@@ -393,8 +397,6 @@ func panicOnOutputError(_ any, err error) {
 	}
 }
 
-const oauthClientID = "baseten-cli"
-
 // IsInteractive returns true if the context's stdin is a terminal. It asks the
 // terminal driver rather than checking for a character device, because
 // /dev/null is a character device without being a terminal, and redirecting
@@ -498,10 +500,11 @@ func (f *promptArrowExit) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
 	return f, cmd
 }
 
-// OAuthConfig returns the OAuth2 configuration for the given host.
+// OAuthConfig returns the OAuth2 configuration for the given host, as the
+// default client.
 func OAuthConfig(host string) *oauth2.Config {
 	return &oauth2.Config{
-		ClientID: oauthClientID,
+		ClientID: cmd.OAuthClientIDDefault,
 		Endpoint: oauth2.Endpoint{
 			DeviceAuthURL: host + "/v1/users/auth/device/authorize",
 			TokenURL:      host + "/v1/users/auth/device/token",
@@ -555,6 +558,12 @@ func (c *CommandContext) SetDefaultProfile(name string) {
 // The resolved remote is returned alongside so callers can derive URLs without
 // resolving it again.
 func (c *CommandContext) AuthTransport() (*auth.Transport, *Remote, error) {
+	return c.authTransport(c.oauthLogins)
+}
+
+// authTransport is [CommandContext.AuthTransport] authenticating an OAuth
+// profile with oauthLogins.
+func (c *CommandContext) authTransport(oauthLogins []cmd.OAuthLogin) (*auth.Transport, *Remote, error) {
 	remote, err := c.authInfo.Remote()
 	if err != nil {
 		return nil, nil, err
@@ -566,6 +575,7 @@ func (c *CommandContext) AuthTransport() (*auth.Transport, *Remote, error) {
 	t := &auth.Transport{
 		Session:     session,
 		OAuthConfig: OAuthConfig(remote.ManagementURL()),
+		OAuthLogins: oauthLogins,
 		Base:        c.httpClient().Transport,
 	}
 	if session.WorkloadIdentity() != nil {
@@ -579,24 +589,81 @@ func (c *CommandContext) AuthTransport() (*auth.Transport, *Remote, error) {
 // NewManagementClient creates a management API client that resolves
 // credentials via the auth store (env var > stored credential).
 func (c *CommandContext) NewManagementClient() (*client.ManagementClient, error) {
-	transport, remote, err := c.AuthTransport()
-	if err != nil {
-		return nil, err
+	return c.NewManagementClientWithOptions(ManagementClientOptions{})
+}
+
+// ManagementClientOptions are the options for
+// [CommandContext.NewManagementClientWithOptions].
+type ManagementClientOptions struct {
+	// OAuthLoginsOverride replaces the command's
+	// [cmd.Command.OAuthLoginsOverride] when set.
+	OAuthLoginsOverride []cmd.OAuthLogin
+	// Profile authenticates as this stored profile instead of the command's
+	// session.
+	Profile string
+	// Authorization is sent as the Authorization header instead of any stored
+	// credential, so no session or profile is resolved; ManagementURL is
+	// required with it. Login uses it to validate a credential before storing
+	// it.
+	Authorization string
+	// ManagementURL replaces the session's management URL when set.
+	ManagementURL string
+}
+
+// NewManagementClientWithOptions is [CommandContext.NewManagementClient] with
+// options.
+func (c *CommandContext) NewManagementClientWithOptions(opts ManagementClientOptions) (*client.ManagementClient, error) {
+	if opts.Authorization != "" {
+		return client.NewManagementClient(client.ManagementClientOptions{
+			BaseURL:   opts.ManagementURL,
+			DeferAuth: true,
+			HTTPClient: &staticAuthClient{
+				header: opts.Authorization,
+				base:   c.httpClient(),
+			},
+		})
 	}
+	oauthLogins := c.oauthLogins
+	if opts.OAuthLoginsOverride != nil {
+		oauthLogins = opts.OAuthLoginsOverride
+	}
+	var transport *auth.Transport
+	var remote *Remote
+	if opts.Profile != "" {
+		session, err := auth.ResolveSession(opts.Profile, "")
+		if err != nil {
+			return nil, err
+		}
+		if remote, err = NewRemote(session.RemoteURL()); err != nil {
+			return nil, err
+		}
+		transport = &auth.Transport{
+			Session:     session,
+			OAuthConfig: OAuthConfig(remote.ManagementURL()),
+			OAuthLogins: oauthLogins,
+			Base:        c.httpClient().Transport,
+		}
+	} else {
+		var err error
+		if transport, remote, err = c.authTransport(oauthLogins); err != nil {
+			return nil, err
+		}
+	}
+	mgmtURL := cmp.Or(opts.ManagementURL, remote.ManagementURL())
 	return client.NewManagementClient(client.ManagementClientOptions{
-		BaseURL:    remote.ManagementURL(),
+		BaseURL:    mgmtURL,
 		DeferAuth:  true,
 		HTTPClient: transport,
 		VolumeTokenProvider: &volumeTokenProvider{
 			scope: auth.VolumeTokenScope{
-				ManagementURL: remote.ManagementURL(),
+				ManagementURL: mgmtURL,
 				Identity:      transport.Session.CacheIdentity(),
 			},
 			persist: transport.Session.CachesCapabilityTokens(),
 		},
 		DriveTokenProvider: &driveTokenProvider{
 			scope: auth.DriveTokenScope{
-				ManagementURL: remote.ManagementURL(),
+				ManagementURL: mgmtURL,
 				Identity:      transport.Session.CacheIdentity(),
 			},
 			persist: transport.Session.CachesCapabilityTokens(),
@@ -625,20 +692,6 @@ func (c *CommandContext) NewSandboxClient(managementClient *client.ManagementCli
 		TeamID:        deref(teamID),
 		BaseURL:       remote.ManagementURL(),
 		HTTPClient:    c.httpClient(),
-	})
-}
-
-// NewManagementClientWithAuth creates a management API client against mgmtURL
-// with a specific auth header. Used during login to validate a credential
-// before storing it, before any profile exists.
-func (c *CommandContext) NewManagementClientWithAuth(mgmtURL, authHeader string) (*client.ManagementClient, error) {
-	return client.NewManagementClient(client.ManagementClientOptions{
-		BaseURL:   mgmtURL,
-		DeferAuth: true,
-		HTTPClient: &staticAuthClient{
-			header: authHeader,
-			base:   c.httpClient(),
-		},
 	})
 }
 

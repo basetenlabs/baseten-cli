@@ -498,7 +498,7 @@ type LoopsExecFlags struct {
 	RuntimeOIDC bool     `flag:"runtime-oidc" desc:"Mount a Baseten OIDC token at $B10_OIDC_TOKEN_PATH in the training container."`
 	NoSSH       bool     `flag:"no-ssh" desc:"Do not create an interactive SSH session. The job can run without Training SSH enabled for the workspace."`
 	WithUV      bool     `flag:"with-uv" desc:"Make uv available in the job image. The start command must invoke uv itself."`
-	Team        string   `flag:"team" desc:"Team name that owns the training project."`
+	Team        string   `flag:"team" desc:"Team name or ID that owns the training project. Run 'baseten org team list' to see teams."`
 	Tail        bool     `flag:"tail" desc:"Stream job logs to stderr until the job stops or you press Ctrl-C. Cannot be combined with --truss-no-forward-auth."`
 }
 
