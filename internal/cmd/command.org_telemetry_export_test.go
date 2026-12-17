@@ -11,7 +11,7 @@ func telemetryExportFixture(id, exportType string) map[string]any {
 	fixture := map[string]any{
 		"id":                  id,
 		"export_type":         exportType,
-		"endpoint":            "https://cloud.langfuse.com/api/public/otel/v1/traces",
+		"endpoint":            "https://example.com/api/public/otel/v1/traces",
 		"protocol":            "otlp_http",
 		"metrics_temporality": nil,
 		"auth_header_name":    "Authorization",
@@ -32,7 +32,7 @@ func Test_Org_TelemetryExport_Create_GenAITraces(t *testing.T) {
 
 	h.Require.NoError(h.Execute("org", "telemetry-export", "create",
 		"--type", "genai-traces",
-		"--endpoint", "https://cloud.langfuse.com/api/public/otel/v1/traces",
+		"--endpoint", "https://example.com/api/public/otel/v1/traces",
 		"--auth-header-name", "Authorization",
 		"--auth-header-value", "Basic abc",
 		"--additional-header", "x-langfuse-ingestion-version=4",
@@ -41,7 +41,7 @@ func Test_Org_TelemetryExport_Create_GenAITraces(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "Created genai-traces telemetry export")
 	h.Require.Equal(map[string]any{
 		"export_type":        "genai_traces",
-		"endpoint":           "https://cloud.langfuse.com/api/public/otel/v1/traces",
+		"endpoint":           "https://example.com/api/public/otel/v1/traces",
 		"auth_header_name":   "Authorization",
 		"auth_header_value":  "Basic abc",
 		"additional_headers": map[string]any{"x-langfuse-ingestion-version": "4"},
@@ -56,7 +56,7 @@ func Test_Org_TelemetryExport_Create_Metrics(t *testing.T) {
 
 	h.Require.NoError(h.Execute("org", "telemetry-export", "create",
 		"--type", "metrics",
-		"--endpoint", "https://otlp.us5.datadoghq.com/v1/metrics",
+		"--endpoint", "https://example.com/v1/metrics",
 		"--auth-header-name", "DD-API-KEY",
 		"--auth-header-value", "key",
 		"--metrics-temporality", "delta",
