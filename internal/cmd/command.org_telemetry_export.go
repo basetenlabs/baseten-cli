@@ -123,6 +123,12 @@ func commandOrgTelemetryExportUpdate(ctx *CommandContext, flags *cmd.OrgTelemetr
 	if err != nil {
 		return err
 	}
+	if flags.ClearAdditionalHeaders {
+		if headers != nil {
+			return cmd.NewErrUsagef("--clear-additional-headers cannot be used with --additional-header")
+		}
+		headers = map[string]string{}
+	}
 	var req managementapi.PatchTelemetryExportConfigRequest
 	if flags.Endpoint != "" {
 		req.Endpoint = &flags.Endpoint
@@ -143,7 +149,7 @@ func commandOrgTelemetryExportUpdate(ctx *CommandContext, flags *cmd.OrgTelemetr
 	}
 	if req == (managementapi.PatchTelemetryExportConfigRequest{}) {
 		return cmd.NewErrUsagef("nothing to update; pass --endpoint, --auth-header-name, --auth-header-value, " +
-			"--additional-header, --enabled or --metrics-temporality")
+			"--additional-header, --clear-additional-headers, --enabled or --metrics-temporality")
 	}
 
 	cl, err := ctx.NewManagementClient()

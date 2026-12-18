@@ -153,6 +153,23 @@ func Test_Org_TelemetryExport_Update_SendsOnlyPassedFields(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "Updated telemetry export tec1")
 }
 
+func Test_Org_TelemetryExport_Update_ClearAdditionalHeaders(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := h.MockManagementAPI()
+	const path = "/v1/telemetry_export_config/tec1"
+	m.SetRoute("PATCH", path, 200, telemetryExportFixture("tec1", "logs"))
+
+	h.Require.NoError(h.Execute("org", "telemetry-export", "update", "--id", "tec1", "--clear-additional-headers"))
+	h.Require.JSONEq(`{"additional_headers":{}}`, m.FindCall("PATCH", path).Body)
+}
+
+func Test_Org_TelemetryExport_Update_ConflictingHeaders(t *testing.T) {
+	h := NewCommandHarness(t)
+	err := h.Execute("org", "telemetry-export", "update", "--id", "tec1",
+		"--clear-additional-headers", "--additional-header", "X-Test=value")
+	h.Require.ErrorContains(err, "--clear-additional-headers cannot be used with --additional-header")
+}
+
 func Test_Org_TelemetryExport_Update_NothingToUpdate(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()

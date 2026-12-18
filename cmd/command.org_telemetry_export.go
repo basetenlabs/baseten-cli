@@ -126,11 +126,12 @@ type OrgTelemetryExportDescribeFlags struct {
 type OrgTelemetryExportUpdateFlags struct {
 	CommandFlags
 
-	ID                 string             `flag:"id" desc:"ID of the export. Run 'baseten org telemetry-export describe' to find it." required:"true"`
-	Endpoint           string             `flag:"endpoint" desc:"New URL of the OTLP endpoint. Must use HTTPS."`
-	AuthHeaderName     string             `flag:"auth-header-name" desc:"New name of the authentication header."`
-	AuthHeaderValue    string             `flag:"auth-header-value" desc:"New value of the authentication header. Stored as a secret and never returned."`
-	AdditionalHeaders  []string           `flag:"additional-header" desc:"Header to send with each export request, as KEY=VALUE, replacing all of the export's additional headers. Repeatable, up to 3."`
-	Enabled            OptionalFlag[bool] `flag:"enabled" desc:"Whether to export. Pass false to pause the export."`
-	MetricsTemporality string             `flag:"metrics-temporality" desc:"For a metrics export: send counters and histograms as cumulative totals, or as deltas since the previous point (required by Datadog)." enum:"cumulative,delta"`
+	ID                     string             `flag:"id" desc:"ID of the export. Run 'baseten org telemetry-export describe' to find it." required:"true"`
+	Endpoint               string             `flag:"endpoint" desc:"New URL of the OTLP endpoint. Must use HTTPS."`
+	AuthHeaderName         string             `flag:"auth-header-name" desc:"New name of the authentication header."`
+	AuthHeaderValue        string             `flag:"auth-header-value" desc:"New value of the authentication header. Stored as a secret and never returned."`
+	AdditionalHeaders      []string           `flag:"additional-header" desc:"Header to send with each export request, as KEY=VALUE, replacing all of the export's additional headers. Repeatable, up to 3."`
+	ClearAdditionalHeaders bool               `flag:"clear-additional-headers" desc:"Remove all additional headers. Keeps the authentication header. Cannot be used with --additional-header."`
+	Enabled                OptionalFlag[bool] `flag:"enabled" desc:"Whether to export. Pass false to pause the export."`
+	MetricsTemporality     string             `flag:"metrics-temporality" desc:"For a metrics export: send counters and histograms as cumulative totals, or as deltas since the previous point (required by Datadog)." enum:"cumulative,delta"`
 }
