@@ -114,7 +114,7 @@ type OrgTelemetryExportCreateFlags struct {
 	AdditionalHeaders         []string           `flag:"additional-header" desc:"Another header to send with each export request, as KEY=VALUE. Repeatable, up to 3."`
 	Enabled                   OptionalFlag[bool] `flag:"enabled" desc:"Whether to start exporting. Defaults to true."`
 	MetricsTemporality        string             `flag:"metrics-temporality" desc:"For --type metrics: send counters and histograms as cumulative totals, or as deltas since the previous point (required by Datadog). Defaults to cumulative." enum:"cumulative,delta"`
-	EnrollExistingDeployments bool               `flag:"enroll-existing-deployments" desc:"For an enabled --type metrics export: also export metrics from the organization's existing deployments. New deployments are always included."`
+	EnrollExistingDeployments bool               `flag:"enroll-existing-deployments" desc:"For an enabled --type metrics export: also export metrics from the organization's existing deployments. Deployments created while metrics export is enabled are automatically enrolled."`
 }
 
 type OrgTelemetryExportDescribeFlags struct {
