@@ -17,7 +17,6 @@ import (
 
 const gridSessionsPath = "/v1/grid/sessions"
 const gridSessionPath = gridSessionsPath + "/abc1234"
-const gridSessionSandbox = "/v1/sandboxes/instances/review"
 const gridSessionLink = "https://p.example/auth/connect/abc123"
 
 func gridSessionAPI(t *testing.T) (*CommandHarness, *MockManagementAPI) {
@@ -92,27 +91,6 @@ func Test_Grid_Session_Pair(t *testing.T) {
 	h.Require.NotContains(h.Stderr.String(), "abc123")
 }
 
-func gridSessionTerminalAPI(t *testing.T) (*CommandHarness, *MockManagementAPI) {
-	t.Helper()
-	h, api := gridSessionAPI(t)
-	api.SetRoute("POST", "/v1/token", 200, map[string]any{"token": "sandbox-token", "expires_at": time.Now().Add(time.Hour)})
-	box := sandboxTestRecord(api, "review", "DEPLOYED")
-	box["external_id"] = "grid-session-abc1234"
-	api.SetRoute("GET", gridSessionSandbox, 200, box)
-	api.SetRoute("POST", "/process", 200, sandboxTestProcess("8", "completed", 0))
-	api.SetHandlerFallback(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/filesystem//dev/shm/pair-") {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"content":"{\"code\":\"login-code\",\"expires_in\":300}"}`)
-	})
-	api.SetRoute("GET", "/port/4096/auth/connect/login-code", 200, map[string]string{"token": "test-session-secret"})
-	h.Context = cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100))
-	return h, api
-}
-
 type gridSessionTUIExecer struct {
 	fakeHarnessExecer
 	h *CommandHarness
@@ -152,8 +130,11 @@ func (e gridSessionTUIExecer) Exec(child *exec.Cmd) error {
 }
 
 func Test_Grid_Session_Connect(t *testing.T) {
-	h, api := gridSessionTerminalAPI(t)
-	h.Context = cmd.WithExecer(h.Context, gridSessionTUIExecer{h: h})
+	h, api := gridSessionAPI(t)
+	h.Context = cmd.WithExecer(cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100)), gridSessionTUIExecer{h: h})
+	api.SetRoute("POST", "/v1/token", 200, map[string]any{"token": "sandbox-token", "expires_at": time.Now().Add(time.Hour)})
+	api.SetRoute("POST", gridSessionPath+"/connect", 200, map[string]string{"server_url": api.URL + "/port/4096", "login_path": "/login/once"})
+	api.SetRoute("GET", "/port/4096/login/once", 200, map[string]string{"token": "test-session-secret"})
 	api.SetRouteFunc("GET", "/port/4096/api/info", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sandbox-token" || r.Header.Get("Cookie") != "opencode_session=test-session-secret" {
 			t.Error("missing sandbox or OpenCode credentials")
@@ -162,28 +143,24 @@ func Test_Grid_Session_Connect(t *testing.T) {
 	h.Require.NoError(h.Execute("grid", "session", "connect", "--name", "review"))
 	h.Require.Nil(api.FindCall("POST", gridSessionPath+"/pair"))
 
-	api.SetRoute("GET", gridSessionSandbox, 200, sandboxTestRecord(api, "review", "DEPLOYED"))
-	h.Require.ErrorContains(h.Execute("grid", "session", "connect", "--name", "review"), "does not match")
-	h.Require.Equal(1, countCalls(api, "POST", "/process"))
+	h.Require.Nil(api.FindCall("POST", "/process"))
 }
 
 const gridSessionMCPURL = "https://example.com/mcp"
-const gridSessionMCPPath = "/port/4096/api/integration/remote/connect/oauth"
+const gridSessionMCPPath = gridSessionPath + "/mcp"
 
 func gridSessionMCPAPI(t *testing.T, login string) (*CommandHarness, *MockManagementAPI) {
 	t.Helper()
-	h, api := gridSessionTerminalAPI(t)
-	api.SetRouteFunc("GET", "/port/4096/api/mcp", func(w http.ResponseWriter, r *http.Request) {
-		status := "needs_auth"
-		if api.FindCall("POST", gridSessionMCPPath+"/attempt/complete") != nil {
-			status = "connected"
+	h, api := gridSessionAPI(t)
+	h.Context = cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100))
+	api.SetRouteFunc("POST", gridSessionMCPPath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if countCalls(api, "POST", gridSessionMCPPath) == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]string{"authorization_url": login, "attempt": "first"})
+		} else {
+			fmt.Fprint(w, `{"connected":true}`)
 		}
-		fmt.Fprintf(w, `{"data":[{"name":"remote","integrationID":"remote","status":{"status":%q}}]}`, status)
 	})
-	api.SetRoute("GET", "/port/4096/api/integration/remote", 200, map[string]any{"data": map[string]any{"methods": []any{map[string]string{"type": "oauth", "id": "browser"}}}})
-	api.SetRoute("POST", gridSessionMCPPath, 200, map[string]any{"data": map[string]any{"url": login, "attemptID": "attempt", "paste": true}})
-	api.SetRouteFunc("POST", gridSessionMCPPath+"/attempt/complete", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	api.SetRouteFunc("DELETE", gridSessionMCPPath+"/attempt", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	return h, api
 }
 
@@ -212,7 +189,11 @@ func Test_Grid_Session_Create_MCP(t *testing.T) {
 	}
 	h.Require.NoError(listener.Close())
 	h.Require.NoError(h.Execute("grid", "session", "create", "--yes", "--mcp-url", gridSessionMCPURL))
-	h.Require.Equal(redirect, api.FindCall("POST", gridSessionMCPPath+"/attempt/complete").BodyJSON(t)["code"])
+	calls := sandboxTestCalls(api, "POST", gridSessionMCPPath)
+	h.Require.Len(calls, 2)
+	h.Require.Equal(redirect, calls[1].BodyJSON(t)["redirect_url"])
+	h.Require.Equal("first", calls[1].BodyJSON(t)["attempt"])
+	h.Require.Nil(api.FindCall("POST", "/v1/token"))
 	h.Require.Contains(h.Stderr.String(), "MCP connected")
 	h.Require.NotContains(h.Stdout.String()+h.Stderr.String(), "one-use")
 }

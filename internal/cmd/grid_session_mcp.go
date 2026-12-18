@@ -2,140 +2,48 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
 
-// OpenCode's integration API (unlike the management API) wraps results in data.
-// Never log the response: it can contain a pending authorization URL.
-func (s *gridSessionServer) request(ctx context.Context, method, path string, body, result any) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	req, err := gridSessionJSONRequest(ctx, method, s.target.String()+path, body)
+func gridSessionConnectMCP(ctx *CommandContext, api *managementapi.Client, sessionID string, endpoint *url.URL) error {
+	path := "/" + url.PathEscape(sessionID) + "/mcp"
+	var login struct {
+		Connected        bool   `json:"connected"`
+		AuthorizationURL string `json:"authorization_url"`
+		Attempt          string `json:"attempt"`
+	}
+	if err := gridSessionRequest(ctx, api, http.MethodPost, path, struct{}{}, &login); err != nil || login.Connected {
+		return err
+	}
+	if login.Attempt == "" {
+		return errors.New("missing MCP sign-in attempt")
+	}
+	redirect, err := gridSessionMCPRedirect(ctx, endpoint, login.AuthorizationURL)
 	if err != nil {
-		return errors.New("invalid OpenCode request")
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = gridSessionRequest(cleanup, api, http.MethodPost, path, map[string]string{"attempt": login.Attempt}, &login)
+		return err
 	}
-	resp, err := s.RoundTrip(req)
-	if err != nil {
-		return errors.New("could not reach OpenCode")
+	body := map[string]string{"attempt": login.Attempt, "redirect_url": redirect}
+	if err := gridSessionRequest(ctx, api, http.MethodPost, path, body, &login); err != nil {
+		return errors.New("could not complete MCP sign-in")
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("OpenCode returned HTTP %d", resp.StatusCode)
-	}
-	if result == nil {
-		return nil
-	}
-	envelope := struct {
-		Data any `json:"data"`
-	}{Data: result}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil {
-		return errors.New("invalid response from OpenCode")
+	if !login.Connected {
+		return errors.New("MCP is not connected")
 	}
 	return nil
 }
 
-// OpenCode may still be discovering the server when the session becomes ready.
-// Return the integration ID if sign-in is needed, or an empty ID when connected.
-func (s *gridSessionServer) waitMCP(ctx *CommandContext, afterLogin bool) (string, error) {
-	for i := 0; i < 30; i++ {
-		if i > 0 {
-			if err := ctx.Sleep(time.Second); err != nil {
-				return "", err
-			}
-		}
-		var servers []struct {
-			Name          string `json:"name"`
-			IntegrationID string `json:"integrationID"`
-			Status        struct {
-				Status string `json:"status"`
-			} `json:"status"`
-		}
-		if err := s.request(ctx, http.MethodGet, "/api/mcp", nil, &servers); err != nil {
-			return "", err
-		}
-		for _, server := range servers {
-			if server.Name != "remote" {
-				continue
-			}
-			switch server.Status.Status {
-			case "connected":
-				return "", nil
-			case "needs_auth":
-				if !afterLogin && server.IntegrationID != "" {
-					return server.IntegrationID, nil
-				}
-			case "failed":
-				return "", errors.New("OpenCode could not connect to the MCP server")
-			}
-		}
-	}
-	return "", errors.New("timed out waiting for the MCP server")
-}
-
-func (s *gridSessionServer) connectMCP(ctx *CommandContext, endpoint *url.URL) error {
-	id, err := s.waitMCP(ctx, false)
-	if err != nil || id == "" {
-		return err
-	}
-	path := "/api/integration/" + url.PathEscape(id)
-	var integration struct {
-		Methods []struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-		} `json:"methods"`
-	}
-	if err := s.request(ctx, http.MethodGet, path, nil, &integration); err != nil {
-		return err
-	}
-	var methodID string
-	for _, m := range integration.Methods {
-		if m.Type == "oauth" {
-			methodID = m.ID
-			break
-		}
-	}
-	if methodID == "" {
-		return errors.New("MCP server does not offer OAuth")
-	}
-	path += "/connect/oauth"
-	var attempt struct {
-		URL       string `json:"url"`
-		AttemptID string `json:"attemptID"`
-		Paste     bool   `json:"paste"`
-	}
-	if err := s.request(ctx, http.MethodPost, path, map[string]string{"methodID": methodID}, &attempt); err != nil {
-		return err
-	}
-	if !attempt.Paste || attempt.AttemptID == "" {
-		return errors.New("OpenCode does not support remote sign-in for this MCP server")
-	}
-	path += "/" + url.PathEscape(attempt.AttemptID)
-	redirect, err := gridSessionMCPRedirect(ctx, endpoint, attempt.URL)
-	if err != nil {
-		cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = s.request(cancelCtx, http.MethodDelete, path, nil, nil)
-		return err
-	}
-	// Despite the field name, OpenCode accepts the full redirect URL, as if it
-	// had been pasted into its sign-in prompt. It handles the token exchange.
-	if err := s.request(ctx, http.MethodPost, path+"/complete", map[string]string{"code": redirect}, nil); err != nil {
-		return err
-	}
-	_, err = s.waitMCP(ctx, true)
-	return err
-}
-
-// The browser redirects to the laptop, not the sandbox. Listen only on loopback
-// for this sign-in and pass the matching redirect back to the same OpenCode server.
+// The browser redirects to the laptop. Only listen for the matching sign-in.
 func gridSessionMCPRedirect(ctx *CommandContext, endpoint *url.URL, raw string) (string, error) {
 	login, err := url.Parse(raw)
 	if err != nil || login.Scheme != "https" || !strings.EqualFold(login.Host, endpoint.Host) || login.User != nil {

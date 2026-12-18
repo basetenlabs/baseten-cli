@@ -103,70 +103,30 @@ func gridSessionOpenCode(ctx *CommandContext, cl *client.ManagementClient, sessi
 	if !gridSessionIdentifier.MatchString(session.ID) || session.TeamID == "" {
 		return nil, errors.New("missing or invalid Grid session identity")
 	}
+	var connection struct {
+		ServerURL string `json:"server_url"`
+		LoginPath string `json:"login_path"`
+	}
+	if err := gridSessionRequest(ctx, cl.API(), http.MethodPost, "/"+session.ID+"/connect", nil, &connection); err != nil {
+		return nil, fmt.Errorf("connecting to Grid session: %w", err)
+	}
+	target, err := url.Parse(connection.ServerURL)
+	if err != nil || target.Host == "" || target.User != nil || connection.LoginPath == "" {
+		return nil, errors.New("invalid Grid session connection")
+	}
 	sandboxes, err := ctx.NewSandboxClient(cl, &session.TeamID)
 	if err != nil {
 		return nil, err
 	}
-	info, err := sandboxes.GetInfo(ctx, sandbox.GetInfoOptions{Name: session.Name})
-	if err != nil {
-		return nil, fmt.Errorf("getting session sandbox: %w", err)
-	}
-	// Names can be reused after deletion. Don't pair with a replacement.
-	if info.Name != session.Name || info.ExternalID != "grid-session-"+session.ID {
-		return nil, errors.New("sandbox does not match this Grid session")
-	}
-	box, err := sandboxes.SandboxFromURL(sandbox.SandboxFromURLOptions{URL: info.URL})
+	box, err := sandboxes.SandboxFromURL(sandbox.SandboxFromURLOptions{URL: connection.ServerURL})
 	if err != nil {
 		return nil, err
 	}
-	code, err := gridSessionCode(ctx, box)
-	if err != nil {
-		return nil, err
-	}
-	target, err := url.Parse(box.URL() + "/port/4096")
-	if err != nil {
-		return nil, errors.New("invalid sandbox URL")
-	}
-	token, err := gridSessionRedeem(ctx, box, target.JoinPath("auth", "connect", code).String())
+	token, err := gridSessionRedeem(ctx, box, target.JoinPath(connection.LoginPath).String())
 	if err != nil {
 		return nil, err
 	}
 	return &gridSessionServer{box: box, target: target, token: token}, nil
-}
-
-func gridSessionCode(ctx *CommandContext, box *sandbox.Sandbox) (string, error) {
-	// Process output persists in sandbox logs. Read the single-use code from a private file instead.
-	path := "/dev/shm/pair-" + rand.Text()
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := box.FS().Remove(cleanup, sandbox.FileSystemRemoveOptions{Path: path}); err != nil {
-			ctx.Warnf("could not remove temporary pairing file: %v", err)
-		}
-	}()
-	pair, err := box.Process().Exec(ctx, sandbox.ProcessExecOptions{
-		Command:           `umask 077; opencode api --server http://127.0.0.1:4096 POST /api/pair > ` + path,
-		WaitForCompletion: true,
-		Timeout:           30 * time.Second,
-	})
-	if err != nil {
-		return "", fmt.Errorf("pairing with OpenCode: %w", err)
-	}
-	if pair.ExitCode != 0 || pair.Status != sandbox.ProcessStatusCompleted {
-		return "", fmt.Errorf("pairing with OpenCode: %s (exit %d)", pair.Status, pair.ExitCode)
-	}
-	data, err := box.FS().Read(ctx, sandbox.FileSystemReadOptions{Path: path})
-	if err != nil {
-		return "", fmt.Errorf("reading pairing link: %w", err)
-	}
-	var result struct {
-		Code      string `json:"code"`
-		ExpiresIn int    `json:"expires_in"`
-	}
-	if json.Unmarshal([]byte(data), &result) != nil || !gridSessionIdentifier.MatchString(result.Code) || result.ExpiresIn <= 0 {
-		return "", errors.New("invalid pairing response from OpenCode")
-	}
-	return result.Code, nil
 }
 
 func gridSessionRedeem(ctx context.Context, box *sandbox.Sandbox, link string) (string, error) {

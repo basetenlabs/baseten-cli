@@ -127,11 +127,7 @@ func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags
 	}
 	ctx.Outputf("Open in terminal:\n  %s\n", gridSessionCommand(ctx, "connect", &session))
 	if endpoint != nil {
-		server, err := gridSessionOpenCode(ctx, cl, &session)
-		if err == nil {
-			err = server.connectMCP(ctx, endpoint)
-		}
-		if err != nil {
+		if err := gridSessionConnectMCP(ctx, cl.API(), session.ID, endpoint); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
