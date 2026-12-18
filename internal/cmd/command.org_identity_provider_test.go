@@ -90,6 +90,30 @@ func Test_Org_IdentityProvider_Create_WithIssuer(t *testing.T) {
 	}, m.FindCall("POST", "/v1/access/identity_providers").BodyJSON(t))
 }
 
+func Test_Org_IdentityProvider_Create_GKEAndGitLab(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want map[string]any
+	}{
+		{"gke", []string{"--kind", "gcp-gke", "--issuer-url",
+			"https://container.googleapis.com/v1/projects/my-project/locations/us-central1/clusters/my-cluster"},
+			map[string]any{"kind": "GCP_GKE",
+				"issuer_url": "https://container.googleapis.com/v1/projects/my-project/locations/us-central1/clusters/my-cluster"}},
+		{"gitlab", []string{"--kind", "gitlab"}, map[string]any{"kind": "GITLAB"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewCommandHarness(t)
+			m := h.MockManagementAPI()
+			m.SetRoute("POST", "/v1/access/identity_providers", 200, orgEKSProviderFixture())
+
+			h.Require.NoError(h.Execute(append([]string{"org", "identity-provider", "create"}, tc.args...)...))
+			h.Require.Equal(map[string]any{"predefined": tc.want},
+				m.FindCall("POST", "/v1/access/identity_providers").BodyJSON(t))
+		})
+	}
+}
+
 func Test_Org_IdentityProvider_Create_FlagValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
