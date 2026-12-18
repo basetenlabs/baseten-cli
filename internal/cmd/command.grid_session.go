@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
@@ -16,6 +18,7 @@ import (
 
 func init() {
 	Register("grid session create", commandGridSessionCreate)
+	Register("grid session connect", commandGridSessionConnect)
 	Register("grid session list", commandGridSessionList)
 	Register("grid session delete", commandGridSessionDelete)
 }
@@ -82,8 +85,49 @@ func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags
 	}
 	if ctx.JSON {
 		ctx.OutputJSON(session)
-	} else {
+		return nil
+	}
+	if _, tty := ctx.TerminalWidth(); !tty || !ctx.IsInteractive() {
 		ctx.OutputLine(session.Name)
+		return nil
+	}
+	ctx.Outputf("Open in terminal:\n  %s\n", gridSessionCommand(ctx, "connect", &session))
+	return nil
+}
+
+func gridSessionCommand(ctx *CommandContext, action string, session *cmd.GridSession) string {
+	args := []string{os.Args[0], "grid", "session", action, "--name", session.Name, "--team", session.TeamID}
+	if profile := ctx.authInfo.profileFlag; profile != "" {
+		args = append(args, "--profile", profile)
+	}
+	command, _ := sandboxCommandLine(args)
+	return command
+}
+
+func gridSessionWait(ctx *CommandContext, api *managementapi.Client, session *cmd.GridSession) error {
+	if session.Status == "STARTING" {
+		ctx.Logf("Waiting for Grid session %s…\n", session.Name)
+	}
+	for i := 0; session.Status == "STARTING"; i++ {
+		if i == 600 {
+			return fmt.Errorf("session %s is still starting; check 'baseten grid session list' before trying again", session.Name)
+		}
+		if i != 0 {
+			if err := ctx.Sleep(2 * time.Second); err != nil {
+				return err
+			}
+		}
+		var current cmd.GridSession
+		if err := gridSessionRequest(ctx, api, http.MethodGet, "/"+url.PathEscape(session.ID), nil, &current); err != nil {
+			return fmt.Errorf("checking Grid session %s: %w", session.Name, err)
+		}
+		if current.ID != session.ID || current.TeamID != session.TeamID || current.Name != session.Name {
+			return fmt.Errorf("identity of Grid session %s changed during setup", session.Name)
+		}
+		session.Status = current.Status
+	}
+	if session.Status != "RUNNING" {
+		return fmt.Errorf("Grid session %s is %s, not running", session.Name, session.Status)
 	}
 	return nil
 }

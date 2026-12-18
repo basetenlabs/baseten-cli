@@ -1,7 +1,16 @@
 package cmd_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/basetenlabs/baseten-cli/internal/cmd"
 )
@@ -80,4 +89,182 @@ func Test_Grid_Session_Delete_RequiresExactMatch(t *testing.T) {
 	api.SetRoute("GET", gridSessionsPath, 200, map[string]any{"items": []any{}})
 	h.Require.ErrorContains(h.Execute("grid", "session", "delete", "--name", "review", "--yes"), "not found")
 	h.Require.Nil(api.FindCall("DELETE", gridSessionPath))
+}
+
+func Test_Grid_Session_Create_PrintsConnectCommand(t *testing.T) {
+	h, _ := gridSessionAPI(t)
+	h.Context = cmd.WithExecer(cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100)), missingHarnessExecer{})
+	h.Require.NoError(h.Execute("grid", "session", "create", "--yes"))
+	h.Require.Contains(h.Stdout.String(), "grid session connect --name review --team team-a\n")
+}
+
+const gridSessionSandbox = "/v1/sandboxes/instances/review"
+
+func gridSessionTerminalAPI(t *testing.T) (*CommandHarness, *MockManagementAPI) {
+	t.Helper()
+	h, api := gridSessionAPI(t)
+	api.SetRoute("POST", "/v1/token", 200, map[string]any{"token": "sandbox-token", "expires_at": time.Now().Add(time.Hour)})
+	box := sandboxTestRecord(api, "review", "DEPLOYED")
+	box["external_id"] = "grid-session-abc1234"
+	api.SetRoute("GET", gridSessionSandbox, 200, box)
+	api.SetRouteFunc("POST", "/process", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Command string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		_, path, ok := strings.Cut(body.Command, "POST /api/pair > ")
+		if !ok || !strings.HasPrefix(path, "/dev/shm/") {
+			t.Error("unexpected pairing command")
+			return
+		}
+		api.SetRoute("GET", "/filesystem/"+path, 200, map[string]string{"content": `{"code":"login-code","expires_in":300}`})
+		api.SetRoute("DELETE", "/filesystem/"+path, 200, map[string]string{"message": "ok"})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sandboxTestProcess("8", "completed", 0))
+	})
+	api.SetRoute("GET", "/port/4096/auth/connect/login-code", 200, map[string]string{"token": "test-session-secret"})
+	h.Context = cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100))
+	return h, api
+}
+func Test_Grid_Session_Connect_RequiresTerminal(t *testing.T) {
+	h, api := gridSessionAPI(t)
+	h.Context = cmd.WithExecer(h.Context, fakeHarnessExecer{})
+	h.Require.ErrorContains(h.Execute("grid", "session", "connect", "--name", "review"), "terminal")
+	h.Require.Nil(api.FindCall("POST", "/process"))
+}
+
+type gridSessionTUIExecer struct {
+	fakeHarnessExecer
+	h *CommandHarness
+}
+
+func (e gridSessionTUIExecer) Exec(child *exec.Cmd) error {
+	h := e.h
+	h.Require.Len(child.Args, 4)
+	h.Require.Equal("--continue", child.Args[3])
+	h.Require.Equal([]string{"/fake/opencode", "--server"}, child.Args[:2])
+	h.Require.Regexp(`^http://127\.0\.0\.1:[0-9]+$`, child.Args[2])
+	h.Require.Same(&h.Stdin, child.Stdin)
+	h.Require.Same(&h.Stdout, child.Stdout)
+	h.Require.Same(&h.Stderr, child.Stderr)
+	env := strings.Join(child.Env, "\n")
+	for _, secret := range []string{"ambient-secret", "BASETEN_", "sandbox-token", "test-session-secret", "login-code"} {
+		h.Require.NotContains(env, secret)
+	}
+	var token string
+	for _, entry := range child.Env {
+		if value, ok := strings.CutPrefix(entry, "OPENCODE_PASSWORD="); ok {
+			token = value
+		}
+	}
+	h.Require.NotEmpty(token)
+	h.Require.NotContains(h.Stderr.String()+h.Stdout.String(), token)
+
+	get := func(path, host, origin, password string, status int) *http.Response {
+		req, err := http.NewRequestWithContext(h.Context, http.MethodGet, child.Args[2]+path, nil)
+		h.Require.NoError(err)
+		if host != "" {
+			req.Host = host
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		req.SetBasicAuth("opencode", password)
+		req.AddCookie(&http.Cookie{Name: "other", Value: "private"})
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		h.Require.NoError(err)
+		h.Require.Equal(status, resp.StatusCode)
+		return resp
+	}
+	get("/api/info", "", "", "wrong", 401).Body.Close()
+	get("/api/info", "example.com", "", token, 403).Body.Close()
+	get("/api/info", "", "https://example.com", token, 403).Body.Close()
+	get("/%2e%2e/%2e%2e/process", "", "", token, 400).Body.Close()
+	get("/%252e%252e/process", "", "", token, 400).Body.Close()
+	resp := get("/api/info", "", child.Args[2], token, 200)
+	h.Require.Empty(resp.Cookies())
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	h.Require.NoError(err)
+	h.Require.Equal(http.StatusOK, resp.StatusCode)
+	h.Require.JSONEq(`{"version":"2.5.1"}`, string(b))
+	return nil
+}
+
+func Test_Grid_Session_Connect_TUI(t *testing.T) {
+	h, api := gridSessionTerminalAPI(t)
+	h.Context = cmd.WithExecer(h.Context, gridSessionTUIExecer{h: h})
+	for _, name := range []string{"OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", "GH_TOKEN"} {
+		t.Setenv(name, "ambient-secret")
+	}
+	api.SetRouteFunc("GET", "/port/4096/auth/connect/login-code", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") != "application/json" || r.Header.Get("Authorization") != "Bearer sandbox-token" {
+			t.Error("unexpected pairing request")
+		}
+		fmt.Fprint(w, `{"token":"test-session-secret"}`)
+	})
+	api.SetRouteFunc("GET", "/port/4096/api/info", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sandbox-token" || r.Header.Get("Cookie") != "opencode_session=test-session-secret" || r.Header.Get("Origin") != "" {
+			t.Error("missing sandbox or OpenCode credentials")
+		}
+		w.Header().Set("Set-Cookie", "unexpected=cookie")
+		fmt.Fprint(w, `{"version":"2.5.1"}`)
+	})
+
+	h.Require.NoError(h.Execute("grid", "session", "connect", "--name", "review", "--verbose"))
+	h.Require.Equal(1, countCalls(api, "GET", "/port/4096/api/info"))
+	h.Require.Nil(api.FindCall("POST", gridSessionSandbox+"/previews"))
+	h.Require.Nil(api.FindCall("GET", gridSessionSandbox+"/previews/opencode"))
+	h.Require.Nil(api.FindCall("DELETE", gridSessionSandbox))
+	for _, secret := range []string{"login-code", "test-session-secret", "sandbox-token"} {
+		h.Require.NotContains(h.Stdout.String()+h.Stderr.String(), secret)
+	}
+}
+
+func Test_Grid_Session_Connect_RejectsReusedSandbox(t *testing.T) {
+	h, api := gridSessionTerminalAPI(t)
+	h.Context = cmd.WithExecer(h.Context, fakeHarnessExecer{})
+	api.SetRoute("GET", gridSessionSandbox, 200, sandboxTestRecord(api, "review", "DEPLOYED"))
+	h.Require.ErrorContains(h.Execute("grid", "session", "connect", "--name", "review"), "does not match")
+	h.Require.Nil(api.FindCall("POST", "/process"))
+}
+
+func Test_Grid_Session_Connect_WaitsForSession(t *testing.T) {
+	h, api := gridSessionTerminalAPI(t)
+	h.Context = cmd.WithExecer(h.Context, fakeHarnessExecer{})
+	record := map[string]any{"id": "abc1234", "name": "review", "team_id": "team-a", "status": "STARTING"}
+	api.SetRoute("GET", gridSessionsPath, 200, map[string]any{"items": []any{record}})
+	api.SetRoute("GET", gridSessionPath, 200, map[string]any{"id": "abc1234", "name": "review", "team_id": "team-a", "status": "FAILED"})
+	h.Require.ErrorContains(h.Execute("grid", "session", "connect", "--name", "review"), "FAILED")
+	h.Require.Nil(api.FindCall("POST", "/process"))
+}
+
+func Test_Grid_Session_Connect_RestoresTabsOnlyForSameSandbox(t *testing.T) {
+	h, api := gridSessionTerminalAPI(t)
+	connect := func() string {
+		fake := newTrussFakeExecer("opencode")
+		h.Context = cmd.WithExecer(cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100)), fake)
+		h.Require.NoError(h.Execute("grid", "session", "connect", "--name", "review"))
+		child := fake.only(t)
+		for _, entry := range child.Env {
+			if state, ok := strings.CutPrefix(entry, "XDG_STATE_HOME="); ok {
+				h.Require.Equal(state, child.Dir)
+				return state
+			}
+		}
+		t.Fatal("missing OpenCode state directory")
+		return ""
+	}
+	state := connect()
+	h.Require.NoError(os.WriteFile(filepath.Join(state, "tabs"), []byte("one two three"), 0o600))
+	tabs, err := os.ReadFile(filepath.Join(connect(), "tabs"))
+	h.Require.NoError(err)
+	h.Require.Equal("one two three", string(tabs))
+
+	replacement := sandboxTestRecord(api, "review", "DEPLOYED")
+	replacement["external_id"] = "grid-session-def5678"
+	api.SetRoute("GET", gridSessionSandbox, 200, replacement)
+	api.SetRoute("GET", gridSessionsPath, 200, map[string]any{"items": []map[string]any{{"id": "def5678", "name": "review", "team_id": "team-a", "status": "RUNNING"}}})
+	h.Require.NotEqual(state, connect())
 }

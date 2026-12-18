@@ -15,7 +15,7 @@ var commandGridSession = Command{
 			Description: gridPrereleaseNotice + "Start a paid sandbox. Anyone with shell access to the sandbox can use its credentials. " + gridTeamDescription,
 			Flags:       GridSessionCreateFlags{},
 			Output: &CommandOutput[GridSession]{
-				TextDescription: "The session name. JSON includes the session ID, team, status and expiry.",
+				TextDescription: "A connect command in a terminal; the session name when redirected. JSON includes the session ID, team, status and expiry.",
 				Examples: []CommandExample{{
 					Description: "Start a session.",
 					Command:     "baseten grid session create --name review",
@@ -24,6 +24,21 @@ var commandGridSession = Command{
 					Description: "Print the generated name.",
 					Command:     "baseten grid session create --yes --jq '.name'",
 				},
+			},
+		},
+		{
+			Name:        "connect",
+			Hidden:      true,
+			Summary:     "Open a Grid session in the terminal (PRE-RELEASE)",
+			Description: gridPrereleaseNotice + "Requires the OpenCode 2 CLI. Closing the terminal leaves the session running. " + gridTeamDescription,
+			Flags:       GridSessionRefFlags{},
+			Output: &CommandOutput[JSONUndefined]{
+				TextDescription: "An interactive OpenCode terminal.",
+				Examples: []CommandExample{{
+					Description: "Reconnect to an existing session.",
+					Command:     "baseten grid session connect --name review",
+				}},
+				JSONOutputUnimportant: true,
 			},
 		},
 		{
