@@ -14,6 +14,7 @@ import (
 
 func init() {
 	Register("org telemetry-export create", commandOrgTelemetryExportCreate)
+	Register("org telemetry-export list", commandOrgTelemetryExportList)
 	Register("org telemetry-export describe", commandOrgTelemetryExportDescribe)
 	Register("org telemetry-export update", commandOrgTelemetryExportUpdate)
 }
@@ -94,36 +95,50 @@ func commandOrgTelemetryExportCreate(ctx *CommandContext, flags *cmd.OrgTelemetr
 	return nil
 }
 
+func telemetryExportEnabled(enabled bool) string {
+	if enabled {
+		return "yes"
+	}
+	return "no"
+}
+
+func commandOrgTelemetryExportList(ctx *CommandContext, _ *cmd.OrgTelemetryExportListFlags) error {
+	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	result, err := cl.API().GetTelemetryExportConfigList(ctx)
+	if err != nil {
+		return fmt.Errorf("listing telemetry exports: %w", err)
+	}
+	if ctx.JSON {
+		ctx.OutputJSON(result)
+		return nil
+	}
+	if len(result.Configs) == 0 {
+		ctx.LogLine("No telemetry exports found.")
+		return nil
+	}
+	rows := make([][]string, 0, len(result.Configs))
+	for _, config := range result.Configs {
+		rows = append(rows, []string{config.Id, enumFromAPIValue(string(config.ExportType)), telemetryExportEnabled(config.Enabled)})
+	}
+	ctx.OutputTable(TableOutput{Headers: []string{"ID", "TYPE", "ENABLED"}, Rows: rows})
+	return nil
+}
+
 func commandOrgTelemetryExportDescribe(ctx *CommandContext, flags *cmd.OrgTelemetryExportDescribeFlags) error {
 	cl, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
 	}
-	exportType := managementapi.GetV1TelemetryExportConfigParamsExportType(telemetryExportTypeToAPIValue(flags.Type))
-	config, err := cl.API().GetTelemetryExportConfig(ctx, managementapi.GetV1TelemetryExportConfigParams{
-		ExportType: &exportType,
-	})
+	config, err := cl.API().GetTelemetryExportConfigId(ctx, flags.ID)
 	if err != nil {
-		return fmt.Errorf("describing %s telemetry export: %w", flags.Type, err)
+		return fmt.Errorf("describing telemetry export %s: %w", flags.ID, err)
 	}
-	// The API returns null when the organization has no export of the kind, which decodes to an empty config.
-	found := config.Id != ""
-
 	if ctx.JSON {
-		if found {
-			ctx.OutputJSON(config)
-		} else {
-			ctx.OutputJSON(nil)
-		}
+		ctx.OutputJSON(config)
 		return nil
-	}
-	if !found {
-		ctx.Logf("No %s telemetry export found.\n", flags.Type)
-		return nil
-	}
-	enabled := "no"
-	if config.Enabled {
-		enabled = "yes"
 	}
 	ctx.Outputf("ID:                   %s\n", config.Id)
 	ctx.Outputf("Type:                 %s\n", enumFromAPIValue(string(config.ExportType)))
@@ -141,7 +156,7 @@ func commandOrgTelemetryExportDescribe(ctx *CommandContext, flags *cmd.OrgTeleme
 	if config.MetricsTemporality != nil {
 		ctx.Outputf("Metrics temporality:  %s\n", *config.MetricsTemporality)
 	}
-	ctx.Outputf("Enabled:              %s\n", enabled)
+	ctx.Outputf("Enabled:              %s\n", telemetryExportEnabled(config.Enabled))
 	ctx.Outputf("Created:              %s\n", config.CreatedAt.UTC().Format(time.RFC3339))
 	return nil
 }

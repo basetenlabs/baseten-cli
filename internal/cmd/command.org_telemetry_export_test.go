@@ -91,10 +91,10 @@ func Test_Org_TelemetryExport_Create_BadAdditionalHeader(t *testing.T) {
 func Test_Org_TelemetryExport_Describe_GenAITraces(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
-	m.SetRoute("GET", "/v1/telemetry_export_config", 200, telemetryExportFixture("tec1", "genai_traces"))
+	m.SetRoute("GET", "/v1/telemetry_export_config/tec1", 200, telemetryExportFixture("tec1", "genai_traces"))
 
-	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "genai-traces"))
-	h.Require.Equal("genai_traces", m.FindCall("GET", "/v1/telemetry_export_config").Query().Get("export_type"))
+	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--id", "tec1"))
+	h.Require.Empty(m.FindCall("GET", "/v1/telemetry_export_config/tec1").Query())
 	out := h.Stdout.String()
 	h.Require.Contains(out, "tec1")
 	h.Require.Contains(out, "Type:                 genai-traces")
@@ -111,37 +111,50 @@ func Test_Org_TelemetryExport_Create_RequiresType(t *testing.T) {
 	), `required flag(s) "type" not set`)
 }
 
-func Test_Org_TelemetryExport_Describe_RequiresType(t *testing.T) {
+func Test_Org_TelemetryExport_Describe_RequiresID(t *testing.T) {
 	h := NewCommandHarness(t)
-
-	h.Require.ErrorContains(h.Execute("org", "telemetry-export", "describe"), `required flag(s) "type" not set`)
+	h.Require.ErrorContains(h.Execute("org", "telemetry-export", "describe"), `required flag(s) "id" not set`)
 }
 
-func Test_Org_TelemetryExport_Describe_Logs(t *testing.T) {
-	h := NewCommandHarness(t)
-	m := h.MockManagementAPI()
-	m.SetRoute("GET", "/v1/telemetry_export_config", 200, telemetryExportFixture("tec3", "logs"))
-
-	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "logs"))
-	h.Require.Equal("logs", m.FindCall("GET", "/v1/telemetry_export_config").Query().Get("export_type"))
-}
-
-// The backend returns null when the organization has no export of the requested kind.
 func Test_Org_TelemetryExport_Describe_NotFound(t *testing.T) {
 	h := NewCommandHarness(t)
-	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config", 200, nil)
-
-	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "genai-traces"))
-	h.Require.Equal("", h.Stdout.String())
-	h.Require.Contains(h.Stderr.String(), "No genai-traces telemetry export found.")
+	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config/missing", 404, map[string]any{"error": "Not found"})
+	err := h.Execute("org", "telemetry-export", "describe", "--id", "missing")
+	h.Require.ErrorContains(err, "describing telemetry export missing")
+	h.Require.Empty(h.Stdout.String())
 }
 
-func Test_Org_TelemetryExport_Describe_NotFound_JSON(t *testing.T) {
+func Test_Org_TelemetryExport_Describe_JSON(t *testing.T) {
 	h := NewCommandHarness(t)
-	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config", 200, nil)
+	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config/tec2", 200, telemetryExportFixture("tec2", "metrics"))
+	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--id", "tec2", "--jq", ".id"))
+	h.Require.JSONEq(`"tec2"`, h.Stdout.String())
+}
 
-	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "genai-traces", "--output", "json"))
-	h.Require.Equal("null", strings.TrimSpace(h.Stdout.String()))
+func Test_Org_TelemetryExport_List(t *testing.T) {
+	h := NewCommandHarness(t)
+	paused := telemetryExportFixture("tec2", "metrics")
+	paused["enabled"] = false
+	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config/list", 200, map[string]any{
+		"configs": []any{telemetryExportFixture("tec1", "genai_traces"), paused},
+	})
+	h.Require.NoError(h.Execute("org", "telemetry-export", "list"))
+	h.Require.Equal("ID TYPE ENABLED tec1 genai-traces yes tec2 metrics no", strings.Join(strings.Fields(h.Stdout.String()), " "))
+}
+
+func Test_Org_TelemetryExport_List_Empty(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config/list", 200, map[string]any{"configs": []any{}})
+	h.Require.NoError(h.Execute("org", "telemetry-export", "list"))
+	h.Require.Empty(h.Stdout.String())
+	h.Require.Contains(h.Stderr.String(), "No telemetry exports found.")
+}
+
+func Test_Org_TelemetryExport_List_JSON(t *testing.T) {
+	h := NewCommandHarness(t)
+	h.MockManagementAPI().SetRoute("GET", "/v1/telemetry_export_config/list", 200, map[string]any{"configs": []any{}})
+	h.Require.NoError(h.Execute("org", "telemetry-export", "list", "--output", "json"))
+	h.Require.JSONEq(`{"configs":[]}`, h.Stdout.String())
 }
 
 func Test_Org_TelemetryExport_Update_SendsOnlyPassedFields(t *testing.T) {

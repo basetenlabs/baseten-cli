@@ -54,25 +54,42 @@ var commandOrgTelemetryExport = Command{
 			},
 		},
 		{
-			Name:    "describe",
-			Summary: "Describe a telemetry export (PRE-RELEASE)",
+			Name:    "list",
+			Summary: "List telemetry exports (PRE-RELEASE)",
 			Description: orgTelemetryExportPrereleaseNotice +
-				"Describe the organization's export of one kind of telemetry. The authentication header value " +
-				"is never returned.",
-			Flags: OrgTelemetryExportDescribeFlags{},
-			Output: &CommandOutput[managementapi.TelemetryExportConfig]{
-				TextDescription: "Field-per-line summary of the export. When the organization has no export of " +
-					"that kind, prints \"No <type> telemetry export found.\" to stderr.",
-				JSONDescription: "The export, or null when the organization has no export of that kind.",
+				"List the organization's telemetry exports, including paused exports. Use an ID to describe or update an export.",
+			Flags: OrgTelemetryExportListFlags{},
+			Output: &CommandOutput[managementapi.TelemetryExportConfigs]{
+				TextDescription: "Table with columns: ID, TYPE, ENABLED. When no exports exist, prints \"No telemetry exports found.\" to stderr.",
 				Examples: []CommandExample{
 					{
-						Description: "Describe the GenAI traces export.",
-						Command:     "baseten org telemetry-export describe --type genai-traces",
+						Description: "List telemetry exports.",
+						Command:     "baseten org telemetry-export list",
 					},
 				},
 				JQExample: CommandExample{
-					Description: "Print the export's ID.",
-					Command:     "baseten org telemetry-export describe --type genai-traces --jq '.id'",
+					Description: "Print the ID of the GenAI traces export.",
+					Command:     `baseten org telemetry-export list --jq '.configs[] | select(.export_type == "genai_traces") | .id'`,
+				},
+			},
+		},
+		{
+			Name:    "describe",
+			Summary: "Describe a telemetry export (PRE-RELEASE)",
+			Description: orgTelemetryExportPrereleaseNotice +
+				"Describe a telemetry export by ID. The authentication header value is never returned.",
+			Flags: OrgTelemetryExportDescribeFlags{},
+			Output: &CommandOutput[managementapi.TelemetryExportConfig]{
+				TextDescription: "Field-per-line summary of the export.",
+				Examples: []CommandExample{
+					{
+						Description: "Describe a telemetry export.",
+						Command:     "baseten org telemetry-export describe --id <id>",
+					},
+				},
+				JQExample: CommandExample{
+					Description: "Print the export's endpoint.",
+					Command:     "baseten org telemetry-export describe --id <id> --jq '.endpoint'",
 				},
 			},
 		},
@@ -81,7 +98,7 @@ var commandOrgTelemetryExport = Command{
 			Summary: "Update a telemetry export (PRE-RELEASE)",
 			Description: orgTelemetryExportPrereleaseNotice +
 				"Change an export's endpoint, credentials, headers or settings, or pause it with --enabled false. " +
-				"Only the flags you pass change. Run 'baseten org telemetry-export describe' to find the ID. " +
+				"Only the flags you pass change. Run 'baseten org telemetry-export list' to find the ID. " +
 				"Requires an organization admin.",
 			Flags: OrgTelemetryExportUpdateFlags{},
 			Output: &CommandOutput[managementapi.TelemetryExportConfig]{
@@ -117,16 +134,20 @@ type OrgTelemetryExportCreateFlags struct {
 	EnrollExistingDeployments bool               `flag:"enroll-existing-deployments" desc:"For an enabled --type metrics export: also export metrics from the organization's existing deployments. Deployments created while metrics export is enabled are automatically enrolled."`
 }
 
+type OrgTelemetryExportListFlags struct {
+	CommandFlags
+}
+
 type OrgTelemetryExportDescribeFlags struct {
 	CommandFlags
 
-	Type string `flag:"type" desc:"Kind of telemetry: logs, metrics or genai-traces." enum:"logs,metrics,genai-traces" required:"true"`
+	ID string `flag:"id" desc:"ID of the export. Run 'baseten org telemetry-export list' to find it." required:"true"`
 }
 
 type OrgTelemetryExportUpdateFlags struct {
 	CommandFlags
 
-	ID                     string             `flag:"id" desc:"ID of the export. Run 'baseten org telemetry-export describe' to find it." required:"true"`
+	ID                     string             `flag:"id" desc:"ID of the export. Run 'baseten org telemetry-export list' to find it." required:"true"`
 	Endpoint               string             `flag:"endpoint" desc:"New URL of the OTLP endpoint. Must use HTTPS."`
 	AuthHeaderName         string             `flag:"auth-header-name" desc:"New name of the authentication header."`
 	RotateAuthHeader       bool               `flag:"rotate-auth-header" desc:"Replace the authentication header value. Enter the new value at the hidden prompt or pipe it to stdin."`
