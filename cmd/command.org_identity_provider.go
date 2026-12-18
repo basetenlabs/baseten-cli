@@ -223,9 +223,9 @@ type OrgIdentityProviderListPredefinedFlags struct {
 type OrgIdentityProviderCreateFlags struct {
 	CommandFlags
 
-	Kind        string `flag:"kind" desc:"Which provider, or custom for any other OIDC issuer. Can't be changed." enum:"github-actions,gcp,baseten,aws-iam,aws-eks,azure-managed-identity-v1,azure-managed-identity-v2,azure-aks,custom" required:"true"`
+	Kind        string `flag:"kind" desc:"Which provider, or custom for any other OIDC issuer. Can't be changed." enum:"github-actions,gitlab,gcp,gcp-gke,baseten,aws-iam,aws-eks,azure-managed-identity-v1,azure-managed-identity-v2,azure-aks,custom" required:"true"`
 	Name        string `flag:"name" desc:"Name, unique in the organization. Required for custom. Defaults to the provider's display name, so pass one when adding a second issuer of the same provider."`
-	IssuerURL   string `flag:"issuer-url" desc:"Your issuer, for custom, aws-iam, aws-eks, azure-managed-identity-v1, azure-managed-identity-v2, and azure-aks: the exact iss claim of your tokens. Can't be passed for other providers, or changed."`
+	IssuerURL   string `flag:"issuer-url" desc:"Your issuer, for custom, gcp-gke, aws-iam, aws-eks, azure-managed-identity-v1, azure-managed-identity-v2, and azure-aks: the exact iss claim of your tokens. Can't be passed for other providers, or changed."`
 	Description string `flag:"description" desc:"Optional description."`
 	OrgIdentityProviderJWKSFlags
 }
@@ -233,7 +233,7 @@ type OrgIdentityProviderCreateFlags struct {
 type OrgIdentityProviderListFlags struct {
 	CommandFlags
 
-	Kind string `flag:"kind" desc:"Only list providers of this kind." enum:"github-actions,gcp,baseten,aws-iam,aws-eks,azure-managed-identity-v1,azure-managed-identity-v2,azure-aks,custom"`
+	Kind string `flag:"kind" desc:"Only list providers of this kind." enum:"github-actions,gitlab,gcp,gcp-gke,baseten,aws-iam,aws-eks,azure-managed-identity-v1,azure-managed-identity-v2,azure-aks,custom"`
 }
 
 type OrgIdentityProviderDescribeFlags struct {
@@ -253,8 +253,8 @@ type OrgIdentityProviderUpdateFlags struct {
 type OrgIdentityProviderVerifyFlags struct {
 	CommandFlags
 
-	Kind      string `flag:"kind" desc:"Which provider, or custom for any other OIDC issuer." enum:"github-actions,gcp,baseten,aws-iam,aws-eks,azure-managed-identity-v1,azure-managed-identity-v2,azure-aks,custom" required:"true"`
-	IssuerURL string `flag:"issuer-url" desc:"Your issuer, for custom, aws-iam, aws-eks, azure-managed-identity-v1, azure-managed-identity-v2, and azure-aks: the exact iss claim of your tokens."`
+	Kind      string `flag:"kind" desc:"Which provider, or custom for any other OIDC issuer." enum:"github-actions,gitlab,gcp,gcp-gke,baseten,aws-iam,aws-eks,azure-managed-identity-v1,azure-managed-identity-v2,azure-aks,custom" required:"true"`
+	IssuerURL string `flag:"issuer-url" desc:"Your issuer, for custom, gcp-gke, aws-iam, aws-eks, azure-managed-identity-v1, azure-managed-identity-v2, and azure-aks: the exact iss claim of your tokens."`
 	OrgIdentityProviderJWKSFlags
 }
 
