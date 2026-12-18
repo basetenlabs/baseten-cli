@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	public "github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/cmd"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/skip2/go-qrcode"
 )
 
 const gridSessionsPath = "/v1/grid/sessions"
@@ -29,6 +32,7 @@ func gridSessionAPI(t *testing.T) (*CommandHarness, *MockManagementAPI) {
 	}
 	api.SetRoute("POST", gridSessionsPath, 200, record)
 	api.SetRoute("GET", gridSessionsPath, 200, map[string]any{"items": []any{record}})
+	api.SetRoute("POST", gridSessionPath+"/pair", 200, map[string]any{"pairing_url": "https://p.example/auth/connect/abc123", "expires_in": 300})
 	api.SetRoute("DELETE", gridSessionPath, 200, map[string]string{"id": "abc1234"})
 	return h, api
 }
@@ -92,10 +96,15 @@ func Test_Grid_Session_Delete_RequiresExactMatch(t *testing.T) {
 }
 
 func Test_Grid_Session_Create_PrintsConnectCommand(t *testing.T) {
-	h, _ := gridSessionAPI(t)
+	h, api := gridSessionAPI(t)
 	h.Context = cmd.WithExecer(cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100)), missingHarnessExecer{})
 	h.Require.NoError(h.Execute("grid", "session", "create", "--yes"))
 	h.Require.Contains(h.Stdout.String(), "grid session connect --name review --team team-a\n")
+	h.Require.Contains(h.Stdout.String(), "grid session pair --name review --team team-a\n")
+	h.Require.Contains(h.Stdout.String(), "https://p.example/auth/connect/abc123\n")
+	h.Require.NotContains(h.Stderr.String(), "abc123")
+	h.Require.Equal(1, countCalls(api, "POST", gridSessionPath+"/pair"))
+	h.Require.Nil(api.FindCall("GET", gridSessionSandbox))
 }
 
 const gridSessionSandbox = "/v1/sandboxes/instances/review"
@@ -267,4 +276,91 @@ func Test_Grid_Session_Connect_RestoresTabsOnlyForSameSandbox(t *testing.T) {
 	api.SetRoute("GET", gridSessionSandbox, 200, replacement)
 	api.SetRoute("GET", gridSessionsPath, 200, map[string]any{"items": []map[string]any{{"id": "def5678", "name": "review", "team_id": "team-a", "status": "RUNNING"}}})
 	h.Require.NotEqual(state, connect())
+}
+
+func Test_Grid_Session_Create_KeepsSessionOnPreviewFailure(t *testing.T) {
+	h, api := gridSessionAPI(t)
+	h.Context = cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100))
+	api.SetRoute("POST", gridSessionPath+"/pair", 403, map[string]string{"error": "unavailable"})
+	h.Require.NoError(h.Execute("grid", "session", "create", "--yes"))
+	h.Require.Contains(h.Stdout.String(), "grid session connect --name review")
+	h.Require.Contains(h.Stdout.String(), "grid session pair --name review")
+	h.Require.Contains(h.Stderr.String(), "Could not create a browser link")
+	h.Require.Nil(api.FindCall("DELETE", gridSessionPath))
+}
+
+func Test_Grid_Session_Pair_RejectsInvalidLink(t *testing.T) {
+	h, api := gridSessionAPI(t)
+	api.SetRoute("POST", gridSessionPath+"/pair", 200, map[string]any{"pairing_url": "http://p.example/auth/connect/abc123", "expires_in": 300})
+	h.Require.ErrorContains(h.Execute("grid", "session", "pair", "--name", "review"), "invalid pairing link")
+	h.Require.NotContains(h.Stdout.String()+h.Stderr.String(), "abc123")
+}
+
+func Test_Grid_Session_Pair_MobileQR(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	h, _ := gridSessionAPI(t)
+	h.Context = cmd.WithTerminalWidth(h.Context, 224)
+	h.Require.NoError(h.Execute("grid", "session", "pair", "--name", "review"))
+
+	want, err := qrcode.New("https://p.example/auth/connect/abc123", qrcode.Low)
+	h.Require.NoError(err)
+	linkLine, qr, _ := strings.Cut(h.Stdout.String(), "\n")
+	h.Require.Equal("https://p.example/auth/connect/abc123", linkLine)
+	rows := strings.Split(strings.TrimSuffix(qr, "\n"), "\n")
+	bitmap := want.Bitmap()
+	h.Require.Len(rows, len(bitmap))
+	for y, row := range bitmap {
+		line := rows[y]
+		var background string
+		for x, black := range row {
+			if strings.HasPrefix(line, "\x1b[") {
+				background, line, _ = strings.Cut(line, "m")
+			}
+			wantColor := "\x1b[107"
+			if black {
+				wantColor = "\x1b[40"
+			}
+			h.Require.Equal(wantColor, background, "module (%d, %d)", x, y)
+			h.Require.True(strings.HasPrefix(line, "  "))
+			line = line[2:]
+		}
+		h.Require.Equal(ansi.ResetStyle, line)
+	}
+	h.Require.NotContains(h.Stderr.String(), "abc123")
+
+	h.Require.NoError(h.Execute("grid", "session", "pair", "--name", "review", "-o", "json"))
+	var link public.GridSessionLink
+	h.Require.NoError(json.Unmarshal(h.Stdout.Bytes(), &link))
+	h.Require.Equal("https://p.example/auth/connect/abc123", link.PairingURL)
+}
+
+func Test_Grid_Session_Pair_LinkOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width         int
+		term, noColor string
+	}{
+		{"redirected", 0, "xterm", ""},
+		{"narrow", 74, "xterm", ""},
+		{"no color", 80, "xterm", "1"},
+		{"dumb", 80, "dumb", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("NO_COLOR", tc.noColor)
+			t.Setenv("TERM", tc.term)
+			h, _ := gridSessionAPI(t)
+			if tc.width != 0 {
+				h.Context = cmd.WithTerminalWidth(h.Context, tc.width)
+			}
+			h.Require.NoError(h.Execute("grid", "session", "pair", "--name", "review"))
+			h.Require.Equal("https://p.example/auth/connect/abc123\n", h.Stdout.String())
+			h.Require.NotContains(h.Stderr.String(), "abc123")
+			if tc.name == "narrow" {
+				h.Require.Contains(h.Stderr.String(), "at least 75 columns by 39 rows")
+			} else {
+				h.Require.NotContains(h.Stderr.String(), "QR code")
+			}
+		})
+	}
 }

@@ -2,6 +2,8 @@ package cmd
 
 import "time"
 
+const gridSessionPairingNotice = "Pairing creates a public, password-protected preview. Anyone with the one-time link can run commands in the sandbox and use its credentials. Keep it private."
+
 var commandGridSession = Command{
 	Name:        "session",
 	Hidden:      true,
@@ -12,10 +14,10 @@ var commandGridSession = Command{
 			Name:        "create",
 			Hidden:      true,
 			Summary:     "Start a Grid coding session (PRE-RELEASE)",
-			Description: gridPrereleaseNotice + "Start a paid sandbox. Anyone with shell access to the sandbox can use its credentials. " + gridTeamDescription,
+			Description: gridPrereleaseNotice + "Start a paid sandbox. Anyone with shell access to the sandbox can use its credentials. Interactive create also prints a browser link. JSON and redirected output do not create a preview. " + gridSessionPairingNotice + " " + gridTeamDescription,
 			Flags:       GridSessionCreateFlags{},
 			Output: &CommandOutput[GridSession]{
-				TextDescription: "A connect command in a terminal; the session name when redirected. JSON includes the session ID, team, status and expiry.",
+				TextDescription: "A connect command and one-use browser link in a terminal; the session name when redirected. JSON includes the session ID, team, status and expiry.",
 				Examples: []CommandExample{{
 					Description: "Start a session.",
 					Command:     "baseten grid session create --name review",
@@ -39,6 +41,24 @@ var commandGridSession = Command{
 					Command:     "baseten grid session connect --name review",
 				}},
 				JSONOutputUnimportant: true,
+			},
+		},
+		{
+			Name:        "pair",
+			Hidden:      true,
+			Summary:     "Pair a browser or phone with a Grid session (PRE-RELEASE)",
+			Description: gridPrereleaseNotice + gridSessionPairingNotice + " " + gridTeamDescription,
+			Flags:       GridSessionRefFlags{},
+			Output: &CommandOutput[GridSessionLink]{
+				TextDescription: "A one-time login link and, on wide color terminals, its QR code.",
+				Examples: []CommandExample{{
+					Description: "Pair a phone.",
+					Command:     "baseten grid session pair --name review",
+				}},
+				JQExample: CommandExample{
+					Description: "Print the lifetime of the issued link in seconds.",
+					Command:     "baseten grid session pair --name review --jq '.expires_in'",
+				},
 			},
 		},
 		{
@@ -118,4 +138,9 @@ type GridSessionList struct {
 
 type GridSessionTombstone struct {
 	ID string `json:"id"`
+}
+
+type GridSessionLink struct {
+	PairingURL string `json:"pairing_url"`
+	ExpiresIn  int    `json:"expires_in"`
 }

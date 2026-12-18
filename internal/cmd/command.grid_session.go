@@ -19,6 +19,7 @@ import (
 func init() {
 	Register("grid session create", commandGridSessionCreate)
 	Register("grid session connect", commandGridSessionConnect)
+	Register("grid session pair", commandGridSessionPair)
 	Register("grid session list", commandGridSessionList)
 	Register("grid session delete", commandGridSessionDelete)
 }
@@ -62,8 +63,14 @@ func gridSessionRequest(ctx context.Context, api *managementapi.Client, method, 
 }
 
 func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags) error {
+	_, tty := ctx.TerminalWidth()
+	interactive := tty && ctx.IsInteractive() && !ctx.JSON
 	if !f.Yes {
-		if err := ctx.ConfirmYesNo("Start a paid session? Anyone with shell access to the sandbox can use its credentials."); err != nil {
+		question := "Start a paid session? Anyone with shell access to the sandbox can use its credentials."
+		if interactive {
+			question += " This creates a public, password-protected browser preview."
+		}
+		if err := ctx.ConfirmYesNo(question); err != nil {
 			return err
 		}
 	}
@@ -87,11 +94,23 @@ func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags
 		ctx.OutputJSON(session)
 		return nil
 	}
-	if _, tty := ctx.TerminalWidth(); !tty || !ctx.IsInteractive() {
+	if !interactive {
 		ctx.OutputLine(session.Name)
 		return nil
 	}
+	ctx.Logf("Created session %s. To delete it: %s\n", session.Name, gridSessionCommand(ctx, "delete", &session))
+	if err := gridSessionWait(ctx, cl.API(), &session); err != nil {
+		return err
+	}
 	ctx.Outputf("Open in terminal:\n  %s\n", gridSessionCommand(ctx, "connect", &session))
+	link, err := gridSessionPair(ctx, cl.API(), &session)
+	if err != nil {
+		// Session creation succeeded. A failed preview must not prompt a second create.
+		ctx.Warn("Could not create a browser link. The terminal connection is still available.")
+	} else {
+		ctx.Outputf("\nOpen in browser (one use, %d seconds; keep private):\n  %s\n", link.ExpiresIn, link.PairingURL)
+	}
+	ctx.Outputf("\nNew link or phone pairing:\n  %s\n", gridSessionCommand(ctx, "pair", &session))
 	return nil
 }
 
@@ -211,6 +230,44 @@ func commandGridSessionDelete(ctx *CommandContext, f *cmd.GridSessionDeleteFlags
 		ctx.OutputJSON(deleted)
 	} else {
 		ctx.Logf("Deleted Grid session %s.\n", session.Name)
+	}
+	return nil
+}
+
+func gridSessionPair(ctx *CommandContext, api *managementapi.Client, session *cmd.GridSession) (*cmd.GridSessionLink, error) {
+	var link cmd.GridSessionLink
+	if err := gridSessionRequest(ctx, api, http.MethodPost, "/"+url.PathEscape(session.ID)+"/pair", nil, &link); err != nil {
+		return nil, fmt.Errorf("pairing Grid session: %w", err)
+	}
+	u, err := url.Parse(link.PairingURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || link.ExpiresIn <= 0 {
+		return nil, fmt.Errorf("invalid pairing link for Grid session %s", session.Name)
+	}
+	return &link, nil
+}
+
+func commandGridSessionPair(ctx *CommandContext, f *cmd.GridSessionRefFlags) error {
+	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	session, err := gridSessionByName(ctx, cl.API(), *f)
+	if err != nil {
+		return err
+	}
+	if err := gridSessionWait(ctx, cl.API(), session); err != nil {
+		return err
+	}
+	link, err := gridSessionPair(ctx, cl.API(), session)
+	if err != nil {
+		return err
+	}
+	if ctx.JSON {
+		ctx.OutputJSON(link)
+	} else {
+		ctx.Logf("This link works once within %d seconds. Keep it private.\n", link.ExpiresIn)
+		ctx.OutputLine(link.PairingURL)
+		gridSessionQR(ctx, link.PairingURL)
 	}
 	return nil
 }
