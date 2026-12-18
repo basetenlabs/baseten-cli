@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,19 @@ func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags
 			return cmd.NewErrUsagef("--github-repo must be OWNER/REPO")
 		}
 	}
+	var endpoint *url.URL
+	if f.MCPURL != "" {
+		u, err := url.Parse(f.MCPURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(f.MCPURL, " {}?#") {
+			return cmd.NewErrUsagef("--mcp-url must be an HTTPS URL without credentials, query parameters or fragments")
+		}
+		if u.Port() != "" {
+			if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+				return cmd.NewErrUsagef("--mcp-url port must be between 1 and 65535")
+			}
+		}
+		endpoint = u
+	}
 	_, tty := ctx.TerminalWidth()
 	interactive := tty && ctx.IsInteractive() && !ctx.JSON
 	if !f.Yes {
@@ -91,10 +105,12 @@ func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags
 			TeamID      *string  `json:"team_id,omitempty"`
 			Name        string   `json:"name,omitempty"`
 			GitHubRepos []string `json:"github_repos,omitempty"`
+			MCPURL      string   `json:"mcp_url,omitempty"`
 		}{
 			TeamID:      teamID,
 			Name:        f.Name,
 			GitHubRepos: f.GitHubRepo,
+			MCPURL:      f.MCPURL,
 		}
 		var session cmd.GridSession
 		err := gridSessionRequest(ctx, cl.API(), http.MethodPost, "", body, &session)
@@ -119,6 +135,20 @@ func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags
 		return err
 	}
 	ctx.Outputf("Open in terminal:\n  %s\n", gridSessionCommand(ctx, "connect", &session))
+	if endpoint != nil {
+		server, err := gridSessionOpenCode(ctx, cl, &session)
+		if err == nil {
+			err = server.connectMCP(ctx, endpoint)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			ctx.Warnf("MCP setup failed: %v. The session is running; finish sign-in in OpenCode's MCP panel.", err)
+		} else {
+			ctx.LogLine("MCP connected.")
+		}
+	}
 	link, err := gridSessionPair(ctx, cl.API(), &session)
 	if err != nil {
 		// Session creation succeeded. A failed preview must not prompt a second create.

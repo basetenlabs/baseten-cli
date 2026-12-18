@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -405,4 +407,119 @@ func Test_Grid_Session_Create_GitHubJSON(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "grid session connect --name review")
 	h.Require.Nil(api.FindCall("GET", gridSessionPath))
 	h.Require.Nil(api.FindCall("POST", gridSessionPath+"/pair"))
+}
+
+func Test_Grid_Session_Create_InvalidMCP(t *testing.T) {
+	h, api := gridSessionAPI(t)
+	for _, endpoint := range []string{"http://example.com/mcp", "https://example.com:65536/mcp", "https://sensitive@example.com/mcp", "https://example.com/mcp?sensitive", "https://example.com/{env:HOME}"} {
+		h.Require.ErrorContains(h.Execute("grid", "session", "create", "--yes", "--mcp-url", endpoint), "--mcp-url")
+		h.Require.NotContains(h.Stderr.String(), "sensitive")
+	}
+	h.Require.Nil(api.FindCall("POST", gridSessionsPath))
+}
+
+const gridSessionMCPURL = "https://example.com/mcp"
+const gridSessionMCPPath = "/port/4096/api/integration/remote/connect/oauth"
+
+func gridSessionMCPAPI(t *testing.T, login string) (*CommandHarness, *MockManagementAPI) {
+	t.Helper()
+	h, api := gridSessionTerminalAPI(t)
+	api.SetRouteFunc("GET", "/port/4096/api/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sandbox-token" || r.Header.Get("Cookie") != "opencode_session=test-session-secret" {
+			t.Error("missing private OpenCode credentials")
+		}
+		status := "needs_auth"
+		if api.FindCall("POST", gridSessionMCPPath+"/attempt/complete") != nil {
+			status = "connected"
+		}
+		fmt.Fprintf(w, `{"data":[{"name":"remote","integrationID":"remote","status":{"status":%q}}]}`, status)
+	})
+	api.SetRoute("GET", "/port/4096/api/integration/remote", 200, map[string]any{"data": map[string]any{"methods": []any{map[string]string{"type": "oauth", "id": "browser"}}}})
+	api.SetRoute("POST", gridSessionMCPPath, 200, map[string]any{"data": map[string]any{"url": login, "attemptID": "attempt", "paste": true}})
+	api.SetRouteFunc("POST", gridSessionMCPPath+"/attempt/complete", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	api.SetRouteFunc("DELETE", gridSessionMCPPath+"/attempt", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	return h, api
+}
+
+func Test_Grid_Session_Create_MCP(t *testing.T) {
+	// OpenCode chooses the loopback port before the CLI listens on it.
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback := "http://" + listener.Addr().String() + "/callback"
+	login := "https://example.com/authorize?code_challenge_method=S256&code_challenge=challenge&state=pending&redirect_uri=" + url.QueryEscape(callback)
+	h, api := gridSessionMCPAPI(t, login)
+	redirect := callback + "?code=one-use&state=pending"
+	h.OpenURL = func(raw string) error {
+		h.Require.Equal(login, raw)
+		client := http.Client{Timeout: 5 * time.Second}
+		for _, test := range []struct {
+			url    string
+			status int
+		}{
+			{callback + "?code=ignore&state=wrong", 404},
+			{callback + "/elsewhere?code=ignore&state=pending", 404},
+			{redirect, 200},
+		} {
+			resp, err := client.Get(test.url)
+			h.Require.NoError(err)
+			resp.Body.Close()
+			h.Require.Equal(test.status, resp.StatusCode)
+		}
+		return nil
+	}
+	h.Require.NoError(listener.Close())
+	h.Require.NoError(h.Execute("grid", "session", "create", "--yes", "--mcp-url", gridSessionMCPURL, "--verbose"))
+	h.Require.JSONEq(`{"mcp_url":"https://example.com/mcp"}`, api.FindCall("POST", gridSessionsPath).Body)
+	h.Require.JSONEq(`{"methodID":"browser"}`, api.FindCall("POST", gridSessionMCPPath).Body)
+	h.Require.Equal(1, countCalls(api, "POST", gridSessionMCPPath+"/attempt/complete"))
+	h.Require.Equal(redirect, api.FindCall("POST", gridSessionMCPPath+"/attempt/complete").BodyJSON(t)["code"])
+	h.Require.Contains(h.Stderr.String(), "MCP connected")
+	for _, s := range []string{"one-use", "pending", "test-session-secret", "sandbox-token"} {
+		h.Require.NotContains(h.Stdout.String()+h.Stderr.String(), s)
+	}
+}
+
+func Test_Grid_Session_Create_MCPRefusesUntrustedLogin(t *testing.T) {
+	for _, login := range []string{
+		"https://other.example/authorize",
+		"https://example.com/authorize?state=pending",
+		"https://example.com/authorize?code_challenge_method=plain&code_challenge=challenge&state=pending&redirect_uri=http://localhost:1234/callback",
+		"https://example.com/authorize?code_challenge_method=S256&code_challenge=challenge&state=pending&redirect_uri=http://other.example:1234/callback",
+	} {
+		h, api := gridSessionMCPAPI(t, login)
+		h.Require.NoError(h.Execute("grid", "session", "create", "--yes", "--mcp-url", gridSessionMCPURL))
+		h.Require.Contains(h.Stderr.String(), "MCP setup failed")
+		h.Require.Contains(h.Stderr.String(), "finish sign-in in OpenCode's MCP panel")
+		h.Require.Contains(h.Stdout.String(), "grid session pair --name review")
+		h.Require.Contains(h.Stdout.String(), "https://p.example/auth/connect/abc123")
+		h.Require.Equal(1, countCalls(api, "POST", gridSessionsPath))
+		h.Require.Equal(1, countCalls(api, "POST", gridSessionPath+"/pair"))
+		h.Require.Empty(h.OpenedURLs)
+		h.Require.Contains(h.Stdout.String(), "grid session connect --name review")
+		h.Require.NotContains(h.Stderr.String(), "pending")
+		h.Require.NotNil(api.FindCall("DELETE", gridSessionMCPPath+"/attempt"))
+		h.Require.Nil(api.FindCall("DELETE", gridSessionPath))
+		h.Require.Nil(api.FindCall("POST", gridSessionMCPPath+"/attempt/complete"))
+	}
+}
+
+func Test_Grid_Session_Create_MCPJSON(t *testing.T) {
+	h, api := gridSessionTerminalAPI(t)
+	h.Require.NoError(h.Execute("grid", "session", "create", "--yes", "--mcp-url", gridSessionMCPURL, "-o", "json"))
+	h.Require.JSONEq(`{"mcp_url":"https://example.com/mcp"}`, api.FindCall("POST", gridSessionsPath).Body)
+	h.Require.Empty(h.OpenedURLs)
+	h.Require.Nil(api.FindCall("GET", gridSessionSandbox))
+	h.Require.Nil(api.FindCall("POST", gridSessionPath+"/pair"))
+}
+
+func Test_Grid_Session_Create_MCPAlreadyConnected(t *testing.T) {
+	h, api := gridSessionTerminalAPI(t)
+	api.SetRoute("GET", "/port/4096/api/mcp", 200, map[string]any{"data": []any{map[string]any{"name": "remote", "status": map[string]string{"status": "connected"}}}})
+	h.Require.NoError(h.Execute("grid", "session", "create", "--yes", "--mcp-url", gridSessionMCPURL))
+	h.Require.Empty(h.OpenedURLs)
+	h.Require.Nil(api.FindCall("POST", gridSessionMCPPath))
+	h.Require.Contains(h.Stderr.String(), "MCP connected")
+	h.Require.NotNil(api.FindCall("POST", gridSessionPath+"/pair"))
 }
