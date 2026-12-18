@@ -40,8 +40,10 @@ type CommandHarness struct {
 	StdinReader io.Reader
 
 	OpenedURLs []string
-	ExitCode   int
-	exited     bool
+	// OpenURL can complete a simulated browser callback while a command is running.
+	OpenURL  func(string) error
+	ExitCode int
+	exited   bool
 
 	mockManagementAPI *MockManagementAPI
 }
@@ -81,6 +83,9 @@ func (h *CommandHarness) Execute(args ...string) error {
 		},
 		OpenURL: func(url string) error {
 			h.OpenedURLs = append(h.OpenedURLs, url)
+			if h.OpenURL != nil {
+				return h.OpenURL(url)
+			}
 			return nil
 		},
 		StrictOutputChecks: true,
