@@ -107,7 +107,7 @@ var commandOrgTelemetryExport = Command{
 type OrgTelemetryExportCreateFlags struct {
 	CommandFlags
 
-	Type                      string             `flag:"type" desc:"Kind of telemetry: logs, metrics or genai-traces. Each kind needs its export enabled for the organization; contact support to enable it." enum:"logs,metrics,genai-traces" default:"logs"`
+	Type                      string             `flag:"type" desc:"Kind of telemetry: logs, metrics or genai-traces. Each kind needs its export enabled for the organization; contact support to enable it." enum:"logs,metrics,genai-traces" required:"true"`
 	Endpoint                  string             `flag:"endpoint" desc:"URL of the OTLP endpoint. Must use HTTPS." required:"true"`
 	AuthHeaderName            string             `flag:"auth-header-name" desc:"Name of the header that authenticates to the endpoint, such as Authorization." required:"true"`
 	AuthHeaderValue           string             `flag:"auth-header-value" desc:"Value of the authentication header. Stored as a secret and never returned." required:"true"`
@@ -120,7 +120,7 @@ type OrgTelemetryExportCreateFlags struct {
 type OrgTelemetryExportDescribeFlags struct {
 	CommandFlags
 
-	Type string `flag:"type" desc:"Kind of telemetry: logs, metrics or genai-traces." enum:"logs,metrics,genai-traces" default:"logs"`
+	Type string `flag:"type" desc:"Kind of telemetry: logs, metrics or genai-traces." enum:"logs,metrics,genai-traces" required:"true"`
 }
 
 type OrgTelemetryExportUpdateFlags struct {

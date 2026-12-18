@@ -75,6 +75,7 @@ func Test_Org_TelemetryExport_Create_BadAdditionalHeader(t *testing.T) {
 	m := h.MockManagementAPI()
 
 	h.Require.Error(h.Execute("org", "telemetry-export", "create",
+		"--type", "logs",
 		"--endpoint", "https://otel.example.com",
 		"--auth-header-name", "Authorization",
 		"--auth-header-value", "v",
@@ -97,12 +98,28 @@ func Test_Org_TelemetryExport_Describe_GenAITraces(t *testing.T) {
 	h.Require.NotContains(out, "Metrics temporality:")
 }
 
-func Test_Org_TelemetryExport_Describe_DefaultsToLogs(t *testing.T) {
+func Test_Org_TelemetryExport_Create_RequiresType(t *testing.T) {
+	h := NewCommandHarness(t)
+
+	h.Require.ErrorContains(h.Execute("org", "telemetry-export", "create",
+		"--endpoint", "https://otel.example.com",
+		"--auth-header-name", "Authorization",
+		"--auth-header-value", "v",
+	), `required flag(s) "type" not set`)
+}
+
+func Test_Org_TelemetryExport_Describe_RequiresType(t *testing.T) {
+	h := NewCommandHarness(t)
+
+	h.Require.ErrorContains(h.Execute("org", "telemetry-export", "describe"), `required flag(s) "type" not set`)
+}
+
+func Test_Org_TelemetryExport_Describe_Logs(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := h.MockManagementAPI()
 	m.SetRoute("GET", "/v1/telemetry_export_config", 200, telemetryExportFixture("tec3", "logs"))
 
-	h.Require.NoError(h.Execute("org", "telemetry-export", "describe"))
+	h.Require.NoError(h.Execute("org", "telemetry-export", "describe", "--type", "logs"))
 	h.Require.Equal("logs", m.FindCall("GET", "/v1/telemetry_export_config").Query().Get("export_type"))
 }
 
