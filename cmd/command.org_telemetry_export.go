@@ -21,25 +21,26 @@ var commandOrgTelemetryExport = Command{
 			Description: orgTelemetryExportPrereleaseNotice +
 				"Create an export that sends one kind of telemetry to an OTLP endpoint over HTTPS. Fails when " +
 				"the organization already has an export of that kind; run 'baseten org telemetry-export update' " +
-				"to change it. Requires an organization admin.",
+				"to change it. Requires an organization admin. Enter the full authentication header value " +
+				"at the hidden prompt or pipe it to stdin. The value is stored as a secret and never returned.",
 			Flags: OrgTelemetryExportCreateFlags{},
 			Output: &CommandOutput[managementapi.TelemetryExportConfig]{
 				TextDescription: "Prints the new export's ID on stdout, and \"Created <type> telemetry export\" on stderr.",
 				Examples: []CommandExample{
 					{
-						Description: "Export GenAI traces to Langfuse.",
+						Description: "Export GenAI traces to Langfuse. Include the Basic prefix at the prompt.",
 						CommandLines: []string{
 							"baseten org telemetry-export create --type genai-traces",
 							"--endpoint https://cloud.langfuse.com/api/public/otel/v1/traces",
-							"--auth-header-name Authorization --auth-header-value \"Basic $LANGFUSE_AUTH\"",
+							"--auth-header-name Authorization",
 						},
 					},
 					{
 						Description: "Export metrics to Datadog, which takes delta temporality.",
 						CommandLines: []string{
-							"baseten org telemetry-export create --type metrics",
+							"printf '%s' \"$DD_API_KEY\" | baseten org telemetry-export create --type metrics",
 							"--endpoint https://otlp.us5.datadoghq.com/v1/metrics --metrics-temporality delta",
-							"--auth-header-name DD-API-KEY --auth-header-value \"$DD_API_KEY\"",
+							"--auth-header-name DD-API-KEY",
 						},
 					},
 				},
@@ -47,7 +48,7 @@ var commandOrgTelemetryExport = Command{
 					Description: "Print just the new export's ID.",
 					CommandLines: []string{
 						"baseten org telemetry-export create --type logs --endpoint <endpoint>",
-						"--auth-header-name <name> --auth-header-value <value> --jq '.id'",
+						"--auth-header-name <name> --jq '.id'",
 					},
 				},
 			},
@@ -92,7 +93,7 @@ var commandOrgTelemetryExport = Command{
 					},
 					{
 						Description: "Rotate an export's credential.",
-						Command:     "baseten org telemetry-export update --id <id> --auth-header-value \"Basic $NEW_AUTH\"",
+						Command:     "baseten org telemetry-export update --id <id> --rotate-auth-header",
 					},
 				},
 				JQExample: CommandExample{
@@ -110,7 +111,6 @@ type OrgTelemetryExportCreateFlags struct {
 	Type                      string             `flag:"type" desc:"Kind of telemetry: logs, metrics or genai-traces. Each kind needs its export enabled for the organization; contact support to enable it." enum:"logs,metrics,genai-traces" required:"true"`
 	Endpoint                  string             `flag:"endpoint" desc:"URL of the OTLP endpoint. Must use HTTPS." required:"true"`
 	AuthHeaderName            string             `flag:"auth-header-name" desc:"Name of the header that authenticates to the endpoint, such as Authorization." required:"true"`
-	AuthHeaderValue           string             `flag:"auth-header-value" desc:"Value of the authentication header. Stored as a secret and never returned." required:"true"`
 	AdditionalHeaders         []string           `flag:"additional-header" desc:"Another header to send with each export request, as KEY=VALUE. Repeatable, up to 3."`
 	Enabled                   OptionalFlag[bool] `flag:"enabled" desc:"Whether to start exporting. Defaults to true."`
 	MetricsTemporality        string             `flag:"metrics-temporality" desc:"For --type metrics: send counters and histograms as cumulative totals, or as deltas since the previous point (required by Datadog). Defaults to cumulative." enum:"cumulative,delta"`
@@ -129,7 +129,7 @@ type OrgTelemetryExportUpdateFlags struct {
 	ID                     string             `flag:"id" desc:"ID of the export. Run 'baseten org telemetry-export describe' to find it." required:"true"`
 	Endpoint               string             `flag:"endpoint" desc:"New URL of the OTLP endpoint. Must use HTTPS."`
 	AuthHeaderName         string             `flag:"auth-header-name" desc:"New name of the authentication header."`
-	AuthHeaderValue        string             `flag:"auth-header-value" desc:"New value of the authentication header. Stored as a secret and never returned."`
+	RotateAuthHeader       bool               `flag:"rotate-auth-header" desc:"Replace the authentication header value. Enter the new value at the hidden prompt or pipe it to stdin."`
 	AdditionalHeaders      []string           `flag:"additional-header" desc:"Header to send with each export request, as KEY=VALUE, replacing all of the export's additional headers. Repeatable, up to 3."`
 	ClearAdditionalHeaders bool               `flag:"clear-additional-headers" desc:"Remove all additional headers. Keeps the authentication header. Cannot be used with --additional-header."`
 	Enabled                OptionalFlag[bool] `flag:"enabled" desc:"Whether to export. Pass false to pause the export."`

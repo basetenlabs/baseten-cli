@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
 
+	"charm.land/huh/v2"
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 )
@@ -21,6 +23,29 @@ func telemetryExportTypeToAPIValue(value string) string {
 	return strings.ReplaceAll(value, "-", "_")
 }
 
+func readTelemetryAuthHeader(ctx *CommandContext) (string, error) {
+	var value string
+	if ctx.IsInteractive() {
+		err := ctx.RunPrompt(huh.NewInput().
+			Title("Authentication header value").
+			EchoMode(huh.EchoModePassword).
+			Value(&value))
+		if err != nil {
+			return "", err
+		}
+	} else {
+		buf, err := io.ReadAll(ctx.Stdin)
+		if err != nil {
+			return "", fmt.Errorf("reading authentication header from stdin: %w", err)
+		}
+		value = strings.TrimRight(string(buf), "\r\n")
+	}
+	if strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n") {
+		return "", cmd.NewErrUsagef("supply a single non-empty authentication header value at the prompt or via stdin")
+	}
+	return value, nil
+}
+
 func commandOrgTelemetryExportCreate(ctx *CommandContext, flags *cmd.OrgTelemetryExportCreateFlags) error {
 	headers, err := sandboxParseKeyValues("additional-header", flags.AdditionalHeaders)
 	if err != nil {
@@ -32,11 +57,10 @@ func commandOrgTelemetryExportCreate(ctx *CommandContext, flags *cmd.OrgTelemetr
 	}
 	exportType := managementapi.CreateTelemetryExportConfigRequestExportType(telemetryExportTypeToAPIValue(flags.Type))
 	req := managementapi.CreateTelemetryExportConfigRequest{
-		ExportType:      &exportType,
-		Endpoint:        flags.Endpoint,
-		AuthHeaderName:  flags.AuthHeaderName,
-		AuthHeaderValue: flags.AuthHeaderValue,
-		Enabled:         enabled,
+		ExportType:     &exportType,
+		Endpoint:       flags.Endpoint,
+		AuthHeaderName: flags.AuthHeaderName,
+		Enabled:        enabled,
 	}
 	if headers != nil {
 		req.AdditionalHeaders = &headers
@@ -50,6 +74,10 @@ func commandOrgTelemetryExportCreate(ctx *CommandContext, flags *cmd.OrgTelemetr
 	}
 
 	cl, err := ctx.NewManagementClient()
+	if err != nil {
+		return err
+	}
+	req.AuthHeaderValue, err = readTelemetryAuthHeader(ctx)
 	if err != nil {
 		return err
 	}
@@ -136,9 +164,6 @@ func commandOrgTelemetryExportUpdate(ctx *CommandContext, flags *cmd.OrgTelemetr
 	if flags.AuthHeaderName != "" {
 		req.AuthHeaderName = &flags.AuthHeaderName
 	}
-	if flags.AuthHeaderValue != "" {
-		req.AuthHeaderValue = &flags.AuthHeaderValue
-	}
 	if headers != nil {
 		req.AdditionalHeaders = &headers
 	}
@@ -147,14 +172,21 @@ func commandOrgTelemetryExportUpdate(ctx *CommandContext, flags *cmd.OrgTelemetr
 		temporality := managementapi.PatchTelemetryExportConfigRequestMetricsTemporality(flags.MetricsTemporality)
 		req.MetricsTemporality = &temporality
 	}
-	if req == (managementapi.PatchTelemetryExportConfigRequest{}) {
-		return cmd.NewErrUsagef("nothing to update; pass --endpoint, --auth-header-name, --auth-header-value, " +
+	if !flags.RotateAuthHeader && req == (managementapi.PatchTelemetryExportConfigRequest{}) {
+		return cmd.NewErrUsagef("nothing to update; pass --endpoint, --auth-header-name, --rotate-auth-header, " +
 			"--additional-header, --clear-additional-headers, --enabled or --metrics-temporality")
 	}
 
 	cl, err := ctx.NewManagementClient()
 	if err != nil {
 		return err
+	}
+	if flags.RotateAuthHeader {
+		value, err := readTelemetryAuthHeader(ctx)
+		if err != nil {
+			return err
+		}
+		req.AuthHeaderValue = &value
 	}
 	config, err := cl.API().PatchTelemetryExportConfig(ctx, flags.ID, req)
 	if err != nil {
