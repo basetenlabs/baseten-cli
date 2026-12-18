@@ -11,11 +11,12 @@ var commandGridSession = Command{
 	Description: gridPrereleaseNotice + "A session runs OpenCode in a sandbox. Conversations in one session share files and credentials.",
 	Children: []Command{
 		{
-			Name:        "create",
-			Hidden:      true,
-			Summary:     "Start a Grid coding session (PRE-RELEASE)",
-			Description: gridPrereleaseNotice + "Start a paid sandbox. Anyone with shell access to the sandbox can use its credentials. Interactive create also prints a browser link. JSON and redirected output do not create a preview. " + gridSessionPairingNotice + " " + gridTeamDescription,
-			Flags:       GridSessionCreateFlags{},
+			Name:    "create",
+			Hidden:  true,
+			Summary: "Start a Grid coding session (PRE-RELEASE)",
+			Description: gridPrereleaseNotice + "Start a paid sandbox. Anyone with shell access to the sandbox can use its credentials. Interactive create also prints a browser link. JSON and redirected output do not create a preview. " + gridSessionPairingNotice + "\n\n" +
+				"With --github-repo, approve the device code once for all requested repositories. After a JSON or redirected create, run 'grid session connect' in a terminal to finish GitHub sign-in. " + gridTeamDescription,
+			Flags: GridSessionCreateFlags{},
 			Output: &CommandOutput[GridSession]{
 				TextDescription: "A connect command and one-use browser link in a terminal; the session name when redirected. JSON includes the session ID, team, status and expiry.",
 				Examples: []CommandExample{{
@@ -103,8 +104,9 @@ var commandGridSession = Command{
 type GridSessionCreateFlags struct {
 	CommandFlags
 	GridTeamFlags
-	Name string `flag:"name" desc:"Session name. Omit to generate one."`
-	Yes  bool   `flag:"yes" desc:"Skip confirmation. Required when stdin is not a terminal."`
+	Name       string   `flag:"name" desc:"Session name. Omit to generate one."`
+	GitHubRepo []string `flag:"github-repo" desc:"A GitHub repository (OWNER/REPO) to clone into the sandbox. Repeat for more repositories."`
+	Yes        bool     `flag:"yes" desc:"Skip confirmation. Required when stdin is not a terminal."`
 }
 
 type GridSessionListFlags struct {

@@ -1,6 +1,7 @@
 package cmd_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -363,4 +364,45 @@ func Test_Grid_Session_Pair_LinkOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_Grid_Session_Create_GitHub(t *testing.T) {
+	h, api := gridSessionAPI(t)
+	t.Setenv("GH_TOKEN", "ambient-secret")
+	h.Context = cmd.WithPromptAnswers(cmd.WithTerminalWidth(h.Context, 100))
+	h.Context = cmd.WithSleep(h.Context, func(context.Context, time.Duration) error { return nil })
+	session := map[string]any{"id": "abc1234", "name": "review", "team_id": "team-a", "status": "STARTING"}
+	api.SetRoute("POST", gridSessionsPath, 200, session)
+	api.SetRouteFunc("GET", gridSessionPath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if countCalls(api, "GET", gridSessionPath) <= 2 {
+			session["github_device_code"] = "ABCD-1234"
+		} else {
+			session["status"] = "RUNNING"
+			delete(session, "github_device_code")
+		}
+		_ = json.NewEncoder(w).Encode(session)
+	})
+	h.Require.NoError(h.Execute("grid", "session", "create", "--yes", "--github-repo", "owner/a", "--github-repo", "other_owner/b"))
+	h.Require.JSONEq(`{"github_repos":["owner/a","other_owner/b"]}`, api.FindCall("POST", gridSessionsPath).Body)
+	h.Require.Equal(1, strings.Count(h.Stderr.String(), "ABCD-1234"))
+	h.Require.NotContains(h.Stdout.String(), "ABCD-1234")
+	h.Require.Equal(3, countCalls(api, "GET", gridSessionPath))
+	h.Require.Equal(1, countCalls(api, "POST", gridSessionPath+"/pair"))
+}
+
+func Test_Grid_Session_Create_InvalidGitHubRepo(t *testing.T) {
+	h, api := gridSessionAPI(t)
+	h.Require.ErrorContains(h.Execute("grid", "session", "create", "--yes", "--github-repo", "https://github.com/owner/repo"), "OWNER/REPO")
+	h.Require.Nil(api.FindCall("POST", gridSessionsPath))
+}
+
+func Test_Grid_Session_Create_GitHubJSON(t *testing.T) {
+	h, api := gridSessionAPI(t)
+	api.SetRoute("POST", gridSessionsPath, 200, map[string]any{"id": "abc1234", "name": "review", "team_id": "team-a", "status": "STARTING"})
+	h.Require.NoError(h.Execute("grid", "session", "create", "--yes", "--github-repo", "owner/a", "--jq", ".name"))
+	h.Require.Contains(h.Stdout.String(), "review")
+	h.Require.Contains(h.Stderr.String(), "grid session connect --name review")
+	h.Require.Nil(api.FindCall("GET", gridSessionPath))
+	h.Require.Nil(api.FindCall("POST", gridSessionPath+"/pair"))
 }

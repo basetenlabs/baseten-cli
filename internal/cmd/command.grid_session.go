@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -62,7 +63,14 @@ func gridSessionRequest(ctx context.Context, api *managementapi.Client, method, 
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+var gridSessionRepo = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+$`)
+
 func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags) error {
+	for _, repo := range f.GitHubRepo {
+		if !gridSessionRepo.MatchString(repo) || strings.HasSuffix(repo, "/.") || strings.HasSuffix(repo, "/..") {
+			return cmd.NewErrUsagef("--github-repo must be OWNER/REPO")
+		}
+	}
 	_, tty := ctx.TerminalWidth()
 	interactive := tty && ctx.IsInteractive() && !ctx.JSON
 	if !f.Yes {
@@ -80,15 +88,23 @@ func commandGridSessionCreate(ctx *CommandContext, f *cmd.GridSessionCreateFlags
 	}
 	session, err := CallWithTeam(ctx, cl.API(), f.Team, func(teamID *string) (cmd.GridSession, error) {
 		body := struct {
-			TeamID *string `json:"team_id,omitempty"`
-			Name   string  `json:"name,omitempty"`
-		}{TeamID: teamID, Name: f.Name}
+			TeamID      *string  `json:"team_id,omitempty"`
+			Name        string   `json:"name,omitempty"`
+			GitHubRepos []string `json:"github_repos,omitempty"`
+		}{
+			TeamID:      teamID,
+			Name:        f.Name,
+			GitHubRepos: f.GitHubRepo,
+		}
 		var session cmd.GridSession
 		err := gridSessionRequest(ctx, cl.API(), http.MethodPost, "", body, &session)
 		return session, err
 	})
 	if err != nil {
 		return fmt.Errorf("creating Grid session: %w", err)
+	}
+	if !interactive && len(f.GitHubRepo) > 0 && session.Status == "STARTING" {
+		ctx.Logf("To finish GitHub sign-in, run in a terminal: %s\n", gridSessionCommand(ctx, "connect", &session))
 	}
 	if ctx.JSON {
 		ctx.OutputJSON(session)
@@ -127,6 +143,7 @@ func gridSessionWait(ctx *CommandContext, api *managementapi.Client, session *cm
 	if session.Status == "STARTING" {
 		ctx.Logf("Waiting for Grid session %s…\n", session.Name)
 	}
+	var lastCode string
 	for i := 0; session.Status == "STARTING"; i++ {
 		if i == 600 {
 			return fmt.Errorf("session %s is still starting; check 'baseten grid session list' before trying again", session.Name)
@@ -136,12 +153,27 @@ func gridSessionWait(ctx *CommandContext, api *managementapi.Client, session *cm
 				return err
 			}
 		}
-		var current cmd.GridSession
+		// The device code belongs only in the interactive sign-in prompt,
+		// never in session listings or structured command output.
+		var current struct {
+			cmd.GridSession
+			GitHubDeviceCode string `json:"github_device_code"`
+		}
 		if err := gridSessionRequest(ctx, api, http.MethodGet, "/"+url.PathEscape(session.ID), nil, &current); err != nil {
 			return fmt.Errorf("checking Grid session %s: %w", session.Name, err)
 		}
 		if current.ID != session.ID || current.TeamID != session.TeamID || current.Name != session.Name {
 			return fmt.Errorf("identity of Grid session %s changed during setup", session.Name)
+		}
+		if code := current.GitHubDeviceCode; current.Status == "STARTING" && code != "" && code != lastCode {
+			if _, tty := ctx.TerminalWidth(); !tty || !ctx.IsInteractive() || ctx.JSON {
+				return fmt.Errorf("GitHub sign-in pending; run in a terminal: %s", gridSessionCommand(ctx, "connect", session))
+			}
+			if !gridSessionIdentifier.MatchString(code) {
+				return fmt.Errorf("invalid GitHub device code")
+			}
+			ctx.Logf("Open https://github.com/login/device and enter %s\nWaiting for GitHub authorization…\n", code)
+			lastCode = code
 		}
 		session.Status = current.Status
 	}
