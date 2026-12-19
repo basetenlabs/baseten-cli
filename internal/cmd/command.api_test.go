@@ -180,6 +180,22 @@ func Test_API_Management_HTTPError(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "status 404")
 }
 
+func Test_API_Management_JQNotAppliedToHTTPError(t *testing.T) {
+	h, _ := newAPIHarness(t, 403, map[string]any{
+		"error":   "PERMISSION_DENIED",
+		"message": "token lacks the sandboxes scope",
+	})
+	err := h.Execute(
+		"api", "management", "--jq", "{expires_at}", "token",
+		"-F", `scopes=["sandboxes"]`,
+	)
+	h.Require.Error(err)
+	out := h.Stdout.String()
+	h.Require.Contains(out, "PERMISSION_DENIED")
+	h.Require.Contains(out, "token lacks the sandboxes scope")
+	h.Require.NotContains(out, `"expires_at"`)
+}
+
 func Test_API_Management_VerboseOnHTTPError(t *testing.T) {
 	h, _ := newAPIHarness(t, 404, map[string]any{"error": "not found"})
 	err := h.Execute("api", "management", "models", "-v")
