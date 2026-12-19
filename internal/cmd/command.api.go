@@ -194,7 +194,13 @@ func outputAPIResponse(ctx *CommandContext, resp *http.Response) error {
 		if len(respBody) > 0 {
 			var parsed any
 			if err := json.Unmarshal(respBody, &parsed); err == nil {
-				ctx.OutputJSON(parsed)
+				if resp.StatusCode >= 400 {
+					// An error body is the server's explanation, not the
+					// command's payload, so --jq must not filter it away.
+					ctx.encodeJSON(parsed)
+				} else {
+					ctx.OutputJSON(parsed)
+				}
 			} else {
 				ctx.Output(string(respBody))
 			}
