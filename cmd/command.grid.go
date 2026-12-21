@@ -35,7 +35,7 @@ var commandGrid = Command{
 				"Setup records its team and options so 'grid sync' can replay them. Restart the harness after setup. " +
 				"For Codex, setup also signs Codex out of ChatGPT and turns off ChatGPT login while Grid is set up, unless you answer No or pass --keep-chatgpt-login, and restarts Codex's background server if one is running, asking first when Codex sessions are attached to it. " +
 				"For OpenCode, setup writes OpenCode 2's native settings format unless the file has V1 settings or an OpenCode 1 install is present; when using the native format and all OpenCode installs are 2.5.1 or newer, setup configures a command identity running 'baseten grid token' instead of a long-lived Grid API key. " +
-				"For Oh My Pi (omp), setup adds the baseten-harness provider to models.yml and sets modelRoles.default in config.yml if unset. Use --primary-route-id to switch from another provider. The background route sets modelRoles.tiny for titles and summaries. Use --background-route-id to replace an existing tiny model. Other roles, including smol, are left alone. " +
+				"For Oh My Pi (omp), setup adds the baseten-harness provider to models.yml and sets modelRoles.default in config.yml if unset. Use --primary-route-id to switch from another provider. The background route sets modelRoles.tiny for titles and summaries. Use --background-route-id to replace an existing tiny model. Other roles, including smol, are left alone. Each omp profile uses one team. Run setup again with --team to change just that profile. " +
 				"For Claude Desktop, setup adds a config to the app's third-party config library and switches the app to third-party mode; quit and reopen the app to load it.\n\n" +
 				"Setup also adds a served-model indicator for intelligent routes in Claude Code, Pi, and OpenCode 2. " +
 				"To turn it off, set BASETEN_CLAUDE_SERVED_MODEL, BASETEN_PI_SERVED_MODEL, or BASETEN_OPENCODE_SERVED_MODEL to 0.\n\n" +
@@ -674,8 +674,9 @@ type GridLoginFlags struct {
 // GridTokenFlags are the flags for `baseten grid token`.
 type GridTokenFlags struct {
 	CommandFlags
-	Harness string `flag:"harness" desc:"Harness the token is for, as configured by 'grid setup'. claude-code is accepted for settings written before the claude harness covered Claude Desktop." enum:"claude,codex,opencode,pi,omp,claude-code" required:"true"`
-	Team    string `flag:"team" desc:"Team name or ID the token is for. Defaults to the team the harness was set up with."`
+	ConfigDir string `flag:"config-dir" desc:"Agent directory of the omp profile that requested the token."`
+	Harness   string `flag:"harness" desc:"Harness the token is for, as configured by 'grid setup'. claude-code is accepted for settings written before the claude harness covered Claude Desktop." enum:"claude,codex,opencode,pi,omp,claude-code" required:"true"`
+	Team      string `flag:"team" desc:"Team name or ID the token is for. Defaults to the team the harness was set up with."`
 }
 
 type GridClaudeServedModelFlags struct {

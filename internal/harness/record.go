@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 )
 
 // recordFileName names the file of setup records, next to the CLI's auth.json.
@@ -56,6 +59,31 @@ type RecordFile struct {
 	Harnesses map[string]Record `json:"harnesses"`
 }
 
+// RecordKey scopes omp to its agent directory. The same profile can use
+// models.yml or models.yaml, and --config-dir can select it without OMP_PROFILE.
+func RecordKey(name, config string) string {
+	if name != OMP {
+		return name
+	}
+	dir := filepath.Dir(config)
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+	}
+	return OMP + ":" + dir
+}
+
+// RecordsFor returns all configured profiles of a harness in a stable order.
+func (f RecordFile) RecordsFor(name string) []Record {
+	var records []Record
+	for key, record := range f.Harnesses {
+		if key == RecordKey(name, record.Config) {
+			records = append(records, record)
+		}
+	}
+	slices.SortFunc(records, func(a, b Record) int { return strings.Compare(a.Config, b.Config) })
+	return records
+}
+
 // LoadRecords reads the setup records in dir. A missing file is an empty
 // record file.
 func LoadRecords(dir string) (RecordFile, error) {
@@ -79,6 +107,14 @@ func LoadRecords(dir string) (RecordFile, error) {
 			file.Harnesses[Claude] = record
 		}
 		delete(file.Harnesses, ClaudeCode)
+	}
+	// Earlier omp setups had one entry for the whole machine.
+	if record, ok := file.Harnesses[OMP]; ok {
+		key := RecordKey(OMP, record.Config)
+		if _, exists := file.Harnesses[key]; !exists {
+			file.Harnesses[key] = record
+		}
+		delete(file.Harnesses, OMP)
 	}
 	return file, nil
 }

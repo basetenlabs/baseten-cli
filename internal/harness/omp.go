@@ -18,14 +18,23 @@ type ompHarness struct{ piHarness }
 func (ompHarness) Name() string { return OMP }
 
 func (h ompHarness) Detect(ctx context.Context, execer Execer, dir string) (Detection, error) {
+	path, err := OMPConfigPath(dir)
+	if err != nil {
+		return Detection{}, err
+	}
+	return detect(ctx, execer, h.Name(), []candidate{cliCandidate("omp")}, path)
+}
+
+// OMPConfigPath resolves the selected profile without launching omp from its token helper.
+func OMPConfigPath(dir string) (string, error) {
 	if dir == "" {
 		var err error
 		dir, err = ompAgentDir()
 		if err != nil {
-			return Detection{}, err
+			return "", err
 		}
 	}
-	return detect(ctx, execer, h.Name(), []candidate{cliCandidate("omp")}, ompYAMLPath(dir, "models"))
+	return filepath.Abs(ompYAMLPath(dir, "models"))
 }
 
 func ompAgentDir() (string, error) {

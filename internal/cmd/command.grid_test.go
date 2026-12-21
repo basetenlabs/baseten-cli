@@ -4733,6 +4733,74 @@ func Test_Grid_Sync_ServerDefaults(t *testing.T) {
 	}
 }
 
+func Test_Grid_OMPProfileTeams(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := fakeGridAPI(t)
+	api.SetRoute("GET", "/v1/teams", 200, gridTwoTeams)
+	setHarnessRoutes(api, "acme/primary")
+	api.SetRouteFunc("POST", "/v1/grid/token", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TeamID string `json:"team_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"team_id": req.TeamID, "token": "token-" + req.TeamID, "expires_at": time.Now().Add(time.Hour)})
+	})
+	setup := func(profile, team string) string {
+		t.Helper()
+		t.Setenv("OMP_PROFILE", profile)
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "omp", "--team", team, "--yes"))
+		return filepath.Join(os.Getenv("HOME"), ".omp", "profiles", profile, "agent")
+	}
+	token := func(team string, args ...string) {
+		t.Helper()
+		h.Require.NoError(h.Execute(append([]string{"grid", "token", "--harness", "omp", "--profile", "alice"}, args...)...))
+		h.Require.Equal("token-"+team+"\n", h.Stdout.String())
+	}
+	work := setup("work", "team-a")
+	// A setup written before profile scoping must survive the second setup.
+	file := harnessRecordFile(t)
+	records := file.RecordsFor(harness.OMP)
+	h.Require.Len(records, 1)
+	saveHarnessRecordFile(t, harness.RecordFile{Harnesses: map[string]harness.Record{"omp": records[0]}})
+	personal := setup("personal", "team-b")
+	t.Setenv("OMP_PROFILE", "work")
+	token("team-a")
+	token("team-b", "--config-dir", personal)
+	token("team-b", "--team", "Research")
+	token("team-a")
+
+	// Sync both profiles, regardless of which one is active in the shell.
+	setHarnessRoutes(api, "acme/primary", "acme/new")
+	before := len(api.Calls())
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	var teams []string
+	for _, call := range api.Calls()[before:] {
+		if call.Path == "/v1/grid/routes" {
+			teams = append(teams, call.Query().Get("team_id"))
+		}
+	}
+	h.Require.ElementsMatch([]string{"team-a", "team-b"}, teams)
+	for _, dir := range []string{work, personal} {
+		provider := readHarnessSettings(t, "omp", harnessSettingsFile("omp", dir))["providers"].(map[string]any)["baseten-harness"].(map[string]any)
+		h.Require.Len(provider["models"], 2)
+		quoted, err := harness.QuoteShellArg("--config-dir", dir)
+		h.Require.NoError(err)
+		h.Require.Contains(provider["apiKey"], "--config-dir "+quoted)
+	}
+	// Reassign just work, then remove it. A stale helper must not fall back to personal.
+	setup("work", "Research")
+	token("team-b", "--config-dir", work)
+	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "omp", "--yes"))
+	t.Setenv("OMP_PROFILE", "personal")
+	h.Require.Error(h.Execute("grid", "token", "--harness", "omp", "--config-dir", work))
+	h.Require.Empty(h.Stdout.String())
+	token("team-b")
+}
+
 func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {
 	skipUnlessSupported(t)
 	h, api, _ := harnessDefaultsAPI(t, map[string]any{"omp": map[string]any{
@@ -4760,7 +4828,9 @@ func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {
 	models, err := os.ReadFile(harnessSettingsFile("omp", dir))
 	h.Require.NoError(err)
 	h.Require.Contains(string(models), "acme/new")
-	record := harnessRecordFile(t).Harnesses["omp"]
+	records := harnessRecordFile(t).RecordsFor(harness.OMP)
+	h.Require.Len(records, 1)
+	record := records[0]
 	h.Require.Empty(record.Route)
 	h.Require.Empty(record.BackgroundRoute)
 
@@ -4795,7 +4865,7 @@ func Test_Grid_Sync_OMP(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.Contains(provider()["apiKey"], "grid token --harness omp --profile "+profile)
 	api.SetRoute("POST", "/v1/grid/token", 200, map[string]any{"token": "test-omp-token", "expires_at": time.Now().Add(time.Hour), "team_id": "team-a"})
-	h.Require.NoError(h.Execute("grid", "token", "--harness", "omp", "--profile", "alice"))
+	h.Require.NoError(h.Execute("grid", "token", "--harness", "omp", "--profile", "alice", "--config-dir", dir))
 	h.Require.Equal("test-omp-token\n", h.Stdout.String())
 
 	// A new route advertises both APIs, but needs Responses for reasoning with tools.
@@ -4823,7 +4893,7 @@ func Test_Grid_Sync_OMP(t *testing.T) {
 	h.Require.Len(provider()["models"], 1)
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "omp", "--config-dir", dir, "--yes"))
 	h.Require.Equal(map[string]any{"default": "other/new", "slow": "other/slow"}, readHarnessSettings(t, "omp", config)["modelRoles"])
-	h.Require.NotContains(harnessRecordFile(t).Harnesses, "omp")
+	h.Require.Empty(harnessRecordFile(t).RecordsFor(harness.OMP))
 }
 
 func Test_Grid_Sync_DryRun(t *testing.T) {

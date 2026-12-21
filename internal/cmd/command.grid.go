@@ -85,6 +85,10 @@ type gridSelectedHarness struct {
 	selection gridHarnessSelection
 }
 
+func (h gridSelectedHarness) recordKey() string {
+	return harness.RecordKey(h.Name(), h.detection.Path)
+}
+
 type gridSyncRun struct {
 	team    *managementapi.Team
 	targets []gridHarnessTarget
@@ -645,7 +649,9 @@ func gridHarnessRestartNotice(ctx *CommandContext, summary string, harnesses []g
 	}
 	var apps []string
 	for _, h := range harnesses {
-		apps = append(apps, gridHarnessLabel(h.Name()))
+		if !slices.Contains(apps, gridHarnessLabel(h.Name())) {
+			apps = append(apps, gridHarnessLabel(h.Name()))
+		}
 		if h.Name() == harness.Claude && harness.HasClaudeDesktop(h.detection.Installs) {
 			apps = append(apps, "Claude Desktop")
 		}
@@ -758,35 +764,36 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 	// the targets of this current `sync`.
 	var targets []gridHarnessTarget
 	for _, h := range harness.All() {
-		record, ok := file.Harnesses[h.Name()]
-		if !ok || record.Profile != profile || record.ManagementURL != managementURL {
-			continue
-		}
-		d, err := h.Detect(ctx, ctx.Execer(), filepath.Dir(record.Config))
-		if err != nil {
-			return err
-		}
-		if !harness.SamePath(d.Path, record.Config) {
-			continue
-		}
-		status, err := h.Inspect(d)
-		if err != nil {
-			ctx.Warnf("skipping %s: settings at %s are misconfigured: %v", h.Name(), gridHarnessDisplayPath(d.Path), err)
-			continue
-		}
-		if status.State == harness.StateNotConfigured {
-			continue
-		}
-		for _, u := range updates {
-			if ctx.Command.Flags().Changed(u.flag) && (u.harness == "" || u.harness == h.Name()) {
-				u.set(&record)
+		for _, record := range file.RecordsFor(h.Name()) {
+			if record.Profile != profile || record.ManagementURL != managementURL {
+				continue
 			}
+			d, err := h.Detect(ctx, ctx.Execer(), filepath.Dir(record.Config))
+			if err != nil {
+				return err
+			}
+			if !harness.SamePath(d.Path, record.Config) {
+				continue
+			}
+			status, err := h.Inspect(d)
+			if err != nil {
+				ctx.Warnf("skipping %s: settings at %s are misconfigured: %v", h.Name(), gridHarnessDisplayPath(d.Path), err)
+				continue
+			}
+			if status.State == harness.StateNotConfigured {
+				continue
+			}
+			for _, u := range updates {
+				if ctx.Command.Flags().Changed(u.flag) && (u.harness == "" || u.harness == h.Name()) {
+					u.set(&record)
+				}
+			}
+			targets = append(targets, gridHarnessTarget{
+				gridSelectedHarness: gridSelectedHarness{Harness: h, detection: d},
+				record:              record,
+				current:             harness.Selection{Primary: status.DefaultRoute, Background: status.BackgroundRoute},
+			})
 		}
-		targets = append(targets, gridHarnessTarget{
-			gridSelectedHarness: gridSelectedHarness{Harness: h, detection: d},
-			record:              record,
-			current:             harness.Selection{Primary: status.DefaultRoute, Background: status.BackgroundRoute},
-		})
 	}
 	if len(targets) == 0 {
 		if ctx.JSON {
@@ -906,7 +913,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 	}
 	var updated []gridSelectedHarness
 	for _, t := range targets {
-		if slices.ContainsFunc(plans, func(p *harness.Plan) bool { return p.Harness == t.Name() && p.Changed }) {
+		if slices.ContainsFunc(plans, func(p *harness.Plan) bool { return p.Changed && harness.RecordKey(p.Harness, p.Path) == t.recordKey() }) {
 			updated = append(updated, t.gridSelectedHarness)
 		}
 	}
@@ -979,7 +986,7 @@ func gridRecordHarnessSetup(ctx *CommandContext, team *managementapi.Team, targe
 		t.record.Profile = profile
 		t.record.ManagementURL = managementURL
 		t.record.TeamID = team.Id
-		file.Harnesses[t.Name()] = t.record
+		file.Harnesses[t.recordKey()] = t.record
 	}
 	return harness.SaveRecords(dir, file)
 }
@@ -988,14 +995,13 @@ func gridRecordHarnessSetup(ctx *CommandContext, team *managementapi.Team, targe
 // fell back to defaults and deferred codex restarts.
 func gridSaveHarnessRecords(dir string, file harness.RecordFile, targets []gridHarnessTarget) error {
 	for i := range targets {
-		file.Harnesses[targets[i].Name()] = targets[i].record
+		file.Harnesses[targets[i].recordKey()] = targets[i].record
 	}
 	return harness.SaveRecords(dir, file)
 }
 
-// gridForgetHarnessRecords removes the setup records of the named harnesses, so
-// sync no longer refreshes them.
-func gridForgetHarnessRecords(names []string) error {
+// gridForgetHarnessRecords removes only the selected configurations from sync.
+func gridForgetHarnessRecords(selected []gridSelectedHarness) error {
 	dir, err := auth.DefaultConfigDir()
 	if err != nil {
 		return err
@@ -1004,8 +1010,8 @@ func gridForgetHarnessRecords(names []string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		delete(file.Harnesses, name)
+	for _, choice := range selected {
+		delete(file.Harnesses, choice.recordKey())
 	}
 	return harness.SaveRecords(dir, file)
 }
@@ -1364,11 +1370,7 @@ func commandGridTeardown(ctx *CommandContext, f *cmd.GridTeardownFlags) error {
 		// A hand-reverted harness still has a record; forget it so a restored
 		// settings file doesn't bring it back under sync.
 		if !f.DryRun {
-			var all []string
-			for _, choice := range selected {
-				all = append(all, choice.Name())
-			}
-			if err := gridForgetHarnessRecords(all); err != nil {
+			if err := gridForgetHarnessRecords(selected); err != nil {
 				return err
 			}
 		}
@@ -1419,12 +1421,13 @@ func commandGridTeardown(ctx *CommandContext, f *cmd.GridTeardownFlags) error {
 		return err
 	}
 	// Teardown forgets the recorded setup so sync no longer refreshes these.
-	if err := gridForgetHarnessRecords(names); err != nil {
+	removed := slices.DeleteFunc(slices.Clone(selected), func(h gridSelectedHarness) bool {
+		return !slices.Contains(names, h.Name())
+	})
+	if err := gridForgetHarnessRecords(removed); err != nil {
 		return err
 	}
-	gridHarnessRestartNotice(ctx, "Grid is removed.", slices.DeleteFunc(slices.Clone(selected), func(h gridSelectedHarness) bool {
-		return !slices.Contains(names, h.Name())
-	}))
+	gridHarnessRestartNotice(ctx, "Grid is removed.", removed)
 	for _, choice := range selected {
 		if choice.Name() == harness.Codex && slices.Contains(names, harness.Codex) {
 			gridHarnessRestartCodexDaemon(ctx, filepath.Dir(choice.detection.Path), f.Yes)
@@ -1505,7 +1508,7 @@ func gridHarnessVerboseSetupSummary(ctx *CommandContext, team *managementapi.Tea
 		}
 		result := "Already configured"
 		for _, p := range plans {
-			if p.Harness != choice.Name() || !p.Changed {
+			if !p.Changed || harness.RecordKey(p.Harness, p.Path) != choice.recordKey() {
 				continue
 			}
 			result = "Changes ready to apply"
@@ -1584,7 +1587,7 @@ func gridProtectedHarnessCredentials(ctx *CommandContext, selected []gridSelecte
 	protected = make([]bool, len(selected))
 	kept := false
 	for i, s := range selected {
-		record, ok := file.Harnesses[s.Name()]
+		record, ok := file.Harnesses[s.recordKey()]
 		if ok && record.CredentialSource == harness.CredentialSourceSession && harness.SamePath(record.Config, s.detection.Path) {
 			protected[i] = true
 			kept = true
@@ -2059,7 +2062,16 @@ func commandGridToken(ctx *CommandContext, flags *cmd.GridTokenFlags) error {
 		return err
 	}
 	name := harness.Normalize(flags.Harness)
-	record, ok := file.Harnesses[name]
+	var config string
+	if name == harness.OMP {
+		config, err = harness.OMPConfigPath(flags.ConfigDir)
+		if err != nil {
+			return err
+		}
+	} else if flags.ConfigDir != "" {
+		return cmd.NewErrUsagef("--config-dir is only supported for omp tokens")
+	}
+	record, ok := file.Harnesses[harness.RecordKey(name, config)]
 	if !ok {
 		return fmt.Errorf("%s is not set up; run `baseten grid setup`", name)
 	}
