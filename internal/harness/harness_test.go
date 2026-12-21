@@ -954,8 +954,13 @@ func TestGitContextSanitizesOriginURL(t *testing.T) {
 	require.NoError(t, os.WriteFile(plugin, openCodeGitContextSource, 0o600))
 	extension := filepath.Join(dir, "extension.mts")
 	require.NoError(t, os.WriteFile(extension, piGitContextSource, 0o600))
-	openCodeDriver := `const { pathToFileURL } = await import("node:url"); const { default: plugin } = await import(pathToFileURL(process.argv[1]).href); const hooks = await plugin.server({ directory: process.cwd() }); const out = { system: [] }; await hooks["experimental.chat.system.transform"]({ sessionID: "s" }, out); process.stdout.write(out.system.map((line) => line + "\n").join(""))`
-	piDriver := `const { pathToFileURL } = await import("node:url"); const { execFile } = await import("node:child_process"); const { default: extension } = await import(pathToFileURL(process.argv[1]).href); const handlers = {}; extension({ on: (event, fn) => { handlers[event] = fn }, exec: (cmd, args, opts) => new Promise((resolve) => execFile(cmd, args, opts, (error, stdout) => resolve({ code: error ? 1 : 0, stdout: String(stdout) }))) }); await handlers.session_start({}, { cwd: process.cwd() }); const event = { systemPromptOptions: { sections: {} } }; await handlers.before_agent_start(event); const line = event.systemPromptOptions.sections.baseten_git_context; if (line) process.stdout.write(line + "\n")`
+	// Each driver loads the shipped file once, as its harness would, and for
+	// every case sets the repository's origin, unless the case names none,
+	// then runs the hooks in a session of its own. It prints the git context
+	// line of each case as one JSON array, so a single node process covers
+	// them all.
+	openCodeDriver := `const { pathToFileURL } = await import("node:url"); const { execFileSync } = await import("node:child_process"); const { default: plugin } = await import(pathToFileURL(process.argv[1]).href); const lines = []; for (const [i, c] of JSON.parse(process.argv[2]).entries()) { if (c.url !== null) execFileSync("git", ["config", "remote.origin.url", c.url], { cwd: c.dir }); const hooks = await plugin.server({ directory: c.dir }); const out = { system: [] }; await hooks["experimental.chat.system.transform"]({ sessionID: "s" + i }, out); lines.push(out.system.join("\n")) } process.stdout.write(JSON.stringify(lines))`
+	piDriver := `const { pathToFileURL } = await import("node:url"); const { execFile, execFileSync } = await import("node:child_process"); const { default: extension } = await import(pathToFileURL(process.argv[1]).href); const handlers = {}; extension({ on: (event, fn) => { handlers[event] = fn }, exec: (cmd, args, opts) => new Promise((resolve) => execFile(cmd, args, opts, (error, stdout) => resolve({ code: error ? 1 : 0, stdout: String(stdout) }))) }); const lines = []; for (const c of JSON.parse(process.argv[2])) { if (c.url !== null) execFileSync("git", ["config", "remote.origin.url", c.url], { cwd: c.dir }); await handlers.session_start({}, { cwd: c.dir }); const event = { systemPromptOptions: { sections: {} } }; await handlers.before_agent_start(event); lines.push(event.systemPromptOptions.sections.baseten_git_context ?? "") } process.stdout.write(JSON.stringify(lines))`
 	run := func(t *testing.T, dir string, args ...string) string {
 		t.Helper()
 		command := exec.Command(args[0], args[1:]...)
@@ -964,9 +969,6 @@ func TestGitContextSanitizesOriginURL(t *testing.T) {
 		require.NoError(t, err)
 		return string(out)
 	}
-	repo := t.TempDir()
-	run(t, repo, "git", "init", "-q")
-	branch := strings.TrimSpace(run(t, repo, "git", "branch", "--show-current"))
 	stripTypes := exec.Command("node", "--experimental-strip-types", "-e", "").Run() == nil
 	vectors := [][2]string{
 		{"https://user:secret@example.com/org/repo.git", "https://example.com/org/repo.git"},
@@ -1006,22 +1008,57 @@ func TestGitContextSanitizesOriginURL(t *testing.T) {
 		{"alice@host.example", "alice@host.example"},
 		{"C:\\srv\\repo.git", "C:\\srv\\repo.git"},
 	}
+	// gitCase is a working directory and the origin to give it first, nil for
+	// none.
+	type gitCase struct {
+		Dir string  `json:"dir"`
+		URL *string `json:"url"`
+	}
 	for _, column := range []struct {
-		name    string
+		name string
+		// node is the driver's command, which takes the cases as its last
+		// argument. Without one, command runs once per case.
+		node    []string
 		command []string
 	}{
-		{"claude", []string{"sh", "-c", claudeSessionStartCommand}},
-		{"opencode", []string{"node", "--input-type=module", "-e", openCodeDriver, plugin}},
-		{"pi", []string{"node", "--experimental-strip-types", "--input-type=module", "-e", piDriver, extension}},
+		{name: "claude", command: []string{"sh", "-c", claudeSessionStartCommand}},
+		{name: "opencode", node: []string{"node", "--input-type=module", "-e", openCodeDriver, plugin}},
+		{name: "pi", node: []string{"node", "--experimental-strip-types", "--input-type=module", "-e", piDriver, extension}},
 	} {
 		t.Run(column.name, func(t *testing.T) {
+			t.Parallel()
 			if column.name == "pi" && !stripTypes {
 				t.Skip("node cannot strip TypeScript types")
 			}
-			require.Empty(t, run(t, t.TempDir(), column.command...))
+			// A repository of the column's own, since each case rewrites its
+			// origin. The first case is outside any repository.
+			repo := t.TempDir()
+			run(t, repo, "git", "init", "-q")
+			branch := strings.TrimSpace(run(t, repo, "git", "branch", "--show-current"))
+			cases, want := []gitCase{{Dir: t.TempDir()}}, []string{""}
 			for _, v := range vectors {
-				run(t, repo, "git", "config", "remote.origin.url", v[0])
-				require.Equal(t, "repo="+v[1]+" branch="+branch+" commit=\n", run(t, repo, column.command...), v[0])
+				cases = append(cases, gitCase{Dir: repo, URL: &v[0]})
+				want = append(want, "repo="+v[1]+" branch="+branch+" commit=")
+			}
+			var got []string
+			if column.node != nil {
+				raw, err := json.Marshal(cases)
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal([]byte(run(t, repo, append(column.node, string(raw))...)), &got))
+			} else {
+				for _, c := range cases {
+					if c.URL != nil {
+						run(t, c.Dir, "git", "config", "remote.origin.url", *c.URL)
+					}
+					got = append(got, strings.TrimSuffix(run(t, c.Dir, column.command...), "\n"))
+				}
+			}
+			for i, c := range cases {
+				origin := "no repository"
+				if c.URL != nil {
+					origin = *c.URL
+				}
+				require.Equal(t, want[i], got[i], origin)
 			}
 		})
 	}

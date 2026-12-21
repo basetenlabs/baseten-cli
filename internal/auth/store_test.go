@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/auth"
@@ -75,6 +76,36 @@ func TestStore_SetAPIKeyProfile_Insecure(t *testing.T) {
 	got, err := s.GetAPIKey(t.Context(), profileA)
 	require.NoError(t, err)
 	require.Equal(t, apiKeyA, got)
+}
+
+func TestStore_InsecureStorageEnvSkipsKeyring(t *testing.T) {
+	keyring.MockInit()
+	require.NoError(t, keyring.Set("baseten-profile", profileA, "keyring-key"))
+	t.Setenv("BASETEN_AUTH_INSECURE_STORAGE", "1")
+	dir := t.TempDir()
+	s := auth.NewStore(auth.StoreOptions{Dir: dir})
+
+	var warnings []string
+	warn := func(w string) { warnings = append(warnings, w) }
+	require.NoError(t, s.SetAPIKeyProfile(t.Context(), profileA, remoteURL, apiKeyA, true, warn))
+	got, err := s.GetAPIKey(t.Context(), profileA)
+	require.NoError(t, err)
+	require.Equal(t, apiKeyA, got, "the plaintext key, not the keyring's")
+
+	scope := auth.GridTokenScope{ManagementURL: remoteURL, Identity: "user-a"}
+	token := auth.GridToken{Token: "grid-token", ExpiresAt: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}
+	require.NoError(t, s.SetGridToken(t.Context(), scope, "team-a", token, warn))
+	cached, err := s.GetGridToken(t.Context(), scope, "team-a")
+	require.NoError(t, err)
+	require.Equal(t, &token, cached)
+	require.FileExists(t, filepath.Join(dir, "auth.grid.json"))
+	require.NoError(t, s.ClearGridTokens(t.Context(), scope))
+
+	require.NoError(t, s.RemoveProfile(t.Context(), profileA))
+	require.Empty(t, warnings)
+	stale, err := keyring.Get("baseten-profile", profileA)
+	require.NoError(t, err)
+	require.Equal(t, "keyring-key", stale, "the keyring is never touched")
 }
 
 func TestStore_SetOAuthProfile_Keyring(t *testing.T) {

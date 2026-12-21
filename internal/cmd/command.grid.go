@@ -390,22 +390,23 @@ func commandGridSetup(ctx *CommandContext, f *cmd.GridSetupFlags) error {
 	if f.UseSessionCredential && f.KeyName != "" {
 		return cmd.NewErrUsagef("--key-name is not used with --use-session-credential; the session's API key already exists")
 	}
+	session, err := ctx.authInfo.Session()
+	if err != nil {
+		return err
+	}
+	// Workload identity has neither a profile the helper could resolve inside
+	// the harness nor a long-lived key to install. Checked before anything on
+	// this machine, since no harness could use it.
+	if session.WorkloadIdentity() != nil {
+		return cmd.NewErrUsagef("harness setup needs a stored profile or an API key; workload identity " +
+			"credentials are short-lived and cannot be installed in a harness")
+	}
 	if err := gridRequireGit(ctx, f.GitContext); err != nil {
 		return err
 	}
 	selected, err := gridSelectHarnesses(ctx, f.GridHarnessFlags, true)
 	if err != nil {
 		return err
-	}
-	session, err := ctx.authInfo.Session()
-	if err != nil {
-		return err
-	}
-	// Workload identity has neither a profile the helper could resolve inside
-	// the harness nor a long-lived key to install.
-	if session.WorkloadIdentity() != nil {
-		return cmd.NewErrUsagef("harness setup needs a stored profile or an API key; workload identity " +
-			"credentials are short-lived and cannot be installed in a harness")
 	}
 	// Only an API key session has a key to install, which no login provides.
 	if f.UseSessionCredential && !session.UsesAPIKey() {

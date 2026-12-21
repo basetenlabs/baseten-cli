@@ -170,7 +170,11 @@ type StoreOptions struct {
 
 // NewStore creates a Store from the given options.
 func NewStore(opts StoreOptions) *Store {
-	return &Store{dir: opts.Dir, insecureStorage: opts.InsecureStorage}
+	return &Store{dir: opts.Dir, insecureStorage: opts.InsecureStorage || keyringDisabled()}
+}
+
+func keyringDisabled() bool {
+	return os.Getenv("BASETEN_AUTH_INSECURE_STORAGE") == "1"
 }
 
 // DefaultConfigDir returns the config directory:
@@ -240,6 +244,9 @@ func keyringDo(ctx context.Context, fn func() error) error {
 	// abandoned rather than awaited, since the process exits shortly after.
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if keyringDisabled() {
+		return keyring.ErrNotFound
 	}
 	done := make(chan error, 1)
 	go func() { done <- fn() }()

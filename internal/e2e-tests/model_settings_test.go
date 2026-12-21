@@ -1,14 +1,9 @@
-//go:build e2e
-
 package e2etests
 
 import (
 	"encoding/json"
 	"fmt"
-	"testing"
 	"time"
-
-	"github.com/stretchr/testify/require"
 )
 
 // Values written by the settings phases. The deployment and environment phases
@@ -108,93 +103,93 @@ type scheduleJSON struct {
 }
 
 // describeDeployment reads the initial deployment's current settings.
-func (l *lifecycle) describeDeployment(t *testing.T) deploymentSettingsJSON {
-	t.Helper()
-	out := mustCLI(t, "model", "deployment", "describe",
+func (l *lifecycle) describeDeployment(e *e2eEnv) deploymentSettingsJSON {
+	e.T.Helper()
+	out := e.mustCLI("model", "deployment", "describe",
 		"--model-id", l.modelID, "--deployment-id", l.initialDeploymentID, "--output", "json")
 	var deployment deploymentSettingsJSON
-	require.NoError(t, json.Unmarshal([]byte(out), &deployment))
-	require.NotNil(t, deployment.AutoscalingSettings, "deployment has no autoscaling settings")
+	e.NoError(json.Unmarshal([]byte(out), &deployment))
+	e.NotNil(deployment.AutoscalingSettings, "deployment has no autoscaling settings")
 	return deployment
 }
 
 // describeEnvironment reads the production environment's current settings.
-func (l *lifecycle) describeEnvironment(t *testing.T) environmentSettingsJSON {
-	t.Helper()
-	out := mustCLI(t, "model", "environment", "describe",
+func (l *lifecycle) describeEnvironment(e *e2eEnv) environmentSettingsJSON {
+	e.T.Helper()
+	out := e.mustCLI("model", "environment", "describe",
 		"--model-id", l.modelID, "--environment", "production", "--output", "json")
 	var environment environmentSettingsJSON
-	require.NoError(t, json.Unmarshal([]byte(out), &environment))
+	e.NoError(json.Unmarshal([]byte(out), &environment))
 	return environment
 }
 
 // listSchedules reads the production environment's schedule collection through
 // the list command, which prints the collection rather than the environment.
-func (l *lifecycle) listSchedules(t *testing.T) schedulesJSON {
-	t.Helper()
-	out := mustCLI(t, "model", "environment", "autoscaling-schedule", "list",
+func (l *lifecycle) listSchedules(e *e2eEnv) schedulesJSON {
+	e.T.Helper()
+	out := e.mustCLI("model", "environment", "autoscaling-schedule", "list",
 		"--model-id", l.modelID, "--environment", "production", "--output", "json")
 	var schedules schedulesJSON
-	require.NoError(t, json.Unmarshal([]byte(out), &schedules))
+	e.NoError(json.Unmarshal([]byte(out), &schedules))
 	return schedules
 }
 
 // findSchedule returns the schedule with the given name, failing when absent.
-func findSchedule(t *testing.T, schedules schedulesJSON, name string) scheduleJSON {
-	t.Helper()
+func findSchedule(e *e2eEnv, schedules schedulesJSON, name string) scheduleJSON {
+	e.T.Helper()
 	for _, schedule := range schedules.Schedules {
 		if schedule.Name == name {
 			return schedule
 		}
 	}
-	t.Fatalf("no autoscaling schedule named %q in %d schedules", name, len(schedules.Schedules))
+	e.T.Fatalf("no autoscaling schedule named %q in %d schedules", name, len(schedules.Schedules))
 	return scheduleJSON{}
 }
 
 // DeploymentSettings renames the deployment and updates its autoscaling
 // settings. A deployment serving an environment is updated through that
 // environment server-side, so each write is also asserted on the environment.
-func (l *lifecycle) DeploymentSettings(t *testing.T) {
-	t.Run("Rename", func(t *testing.T) {
-		renamed := fmt.Sprintf("cli-e2e-renamed-%s", randomSuffix(t))
-		mustCLI(t, "model", "deployment", "rename",
+func (l *lifecycle) DeploymentSettings(e *e2eEnv) {
+	e.run("Rename", func(e *e2eEnv) {
+		renamed := fmt.Sprintf("cli-e2e-renamed-%s", randomSuffix(e.T))
+		e.mustCLI("model", "deployment", "rename",
 			"--model-id", l.modelID, "--deployment-id", l.initialDeploymentID, "--new-name", renamed)
-		require.Equal(t, renamed, l.describeDeployment(t).Name)
+		e.Equal(renamed, l.describeDeployment(e).Name)
 
 		// Renamed back so the later name-based lookups still resolve.
-		mustCLI(t, "model", "deployment", "rename",
+		e.mustCLI("model", "deployment", "rename",
 			"--model-id", l.modelID, "--deployment-id", l.initialDeploymentID,
 			"--new-name", l.deploymentName)
-		require.Equal(t, l.deploymentName, l.describeDeployment(t).Name)
+		e.Equal(l.deploymentName, l.describeDeployment(e).Name)
 	})
 
-	t.Run("UpdateAutoscaling", func(t *testing.T) {
-		before := l.describeDeployment(t)
-		out := mustCLI(t, "model", "deployment", "update-autoscaling",
+	e.run("UpdateAutoscaling", func(e *e2eEnv) {
+		before := l.describeDeployment(e)
+		out := e.mustCLI("model", "deployment", "update-autoscaling",
 			"--model-id", l.modelID, "--deployment-id", l.initialDeploymentID,
 			"--autoscaling-window", fmt.Sprint(deploymentAutoscalingWindow),
 			"--scale-down-delay", fmt.Sprint(deploymentScaleDownDelay),
 			"--concurrency-target", fmt.Sprint(deploymentConcurrencyTarget),
 			"--output", "json")
 		var resp deploymentAutoscalingResponseJSON
-		require.NoError(t, json.Unmarshal([]byte(out), &resp))
-		t.Logf("update-autoscaling returned %s (%s); deployment status was %s",
+		e.NoError(json.Unmarshal([]byte(out), &resp))
+		e.T.Logf("update-autoscaling returned %s (%s); deployment status was %s",
 			resp.Status, resp.Message, before.Status)
 
 		// The omitted replica counts are left alone.
-		deployment := l.describeDeployment(t)
-		require.Equal(t, before.AutoscalingSettings.MinReplica, deployment.AutoscalingSettings.MinReplica)
-		require.Equal(t, before.AutoscalingSettings.MaxReplica, deployment.AutoscalingSettings.MaxReplica)
+		deployment := l.describeDeployment(e)
+		e.Equal(before.AutoscalingSettings.MinReplica, deployment.AutoscalingSettings.MinReplica)
+		e.Equal(before.AutoscalingSettings.MaxReplica, deployment.AutoscalingSettings.MaxReplica)
 
 		// The changed values are asserted on the environment, not on the
 		// deployment. A deployment serving a stable environment is written
 		// through that environment, and only the environment baseline is written
 		// synchronously: an ACCEPTED response means the deployment's own copy is
 		// queued, so reading it back here races the queue.
-		environment := l.describeEnvironment(t)
-		require.Equal(t, deploymentAutoscalingWindow, *environment.AutoscalingSettings.AutoscalingWindow)
-		require.Equal(t, deploymentScaleDownDelay, *environment.AutoscalingSettings.ScaleDownDelay)
-		require.Equal(t, deploymentConcurrencyTarget, environment.AutoscalingSettings.ConcurrencyTarget)
+		environment := l.describeEnvironment(e)
+		e.Equal(deploymentAutoscalingWindow, *environment.AutoscalingSettings.AutoscalingWindow)
+		e.Equal(deploymentScaleDownDelay, *environment.AutoscalingSettings.ScaleDownDelay)
+		e.Equal(deploymentConcurrencyTarget, environment.AutoscalingSettings.ConcurrencyTarget)
 	})
 }
 
@@ -202,43 +197,43 @@ func (l *lifecycle) DeploymentSettings(t *testing.T) {
 // promotion settings. Rolling deploy is deliberately left alone: turning it on
 // would change how the later Redeploy phase behaves, and an in-progress rolling
 // promotion makes the backend reject further settings updates.
-func (l *lifecycle) EnvironmentSettings(t *testing.T) {
-	t.Run("UpdateAutoscaling", func(t *testing.T) {
-		out := mustCLI(t, "model", "environment", "update-autoscaling",
+func (l *lifecycle) EnvironmentSettings(e *e2eEnv) {
+	e.run("UpdateAutoscaling", func(e *e2eEnv) {
+		out := e.mustCLI("model", "environment", "update-autoscaling",
 			"--model-id", l.modelID, "--environment", "production",
 			"--autoscaling-window", fmt.Sprint(environmentAutoscalingWindow),
 			"--scale-down-delay", fmt.Sprint(environmentScaleDownDelay),
 			"--concurrency-target", fmt.Sprint(environmentConcurrencyTarget),
 			"--output", "json")
 		var resp environmentUpdateResponseJSON
-		require.NoError(t, json.Unmarshal([]byte(out), &resp))
+		e.NoError(json.Unmarshal([]byte(out), &resp))
 
 		// The PATCH echoes the updated environment, which must agree with a
 		// subsequent read.
-		require.Equal(t, environmentAutoscalingWindow, *resp.Environment.AutoscalingSettings.AutoscalingWindow)
+		e.Equal(environmentAutoscalingWindow, *resp.Environment.AutoscalingSettings.AutoscalingWindow)
 
-		environment := l.describeEnvironment(t)
-		require.Equal(t, environmentAutoscalingWindow, *environment.AutoscalingSettings.AutoscalingWindow)
-		require.Equal(t, environmentScaleDownDelay, *environment.AutoscalingSettings.ScaleDownDelay)
-		require.Equal(t, environmentConcurrencyTarget, environment.AutoscalingSettings.ConcurrencyTarget)
+		environment := l.describeEnvironment(e)
+		e.Equal(environmentAutoscalingWindow, *environment.AutoscalingSettings.AutoscalingWindow)
+		e.Equal(environmentScaleDownDelay, *environment.AutoscalingSettings.ScaleDownDelay)
+		e.Equal(environmentConcurrencyTarget, environment.AutoscalingSettings.ConcurrencyTarget)
 
 		// The deployment's own copy is deliberately not read here, for the same
 		// reason as the deployment phase: it is written through the queue.
 	})
 
-	t.Run("UpdatePromotion", func(t *testing.T) {
-		before := l.describeEnvironment(t)
-		mustCLI(t, "model", "environment", "update-promotion",
+	e.run("UpdatePromotion", func(e *e2eEnv) {
+		before := l.describeEnvironment(e)
+		e.mustCLI("model", "environment", "update-promotion",
 			"--model-id", l.modelID, "--environment", "production",
 			"--ramp-up-duration-seconds", fmt.Sprint(environmentRampUpDurationSeconds),
 			"--promotion-cleanup-strategy", "scale-to-zero")
 
-		environment := l.describeEnvironment(t)
-		require.Equal(t, environmentRampUpDurationSeconds, *environment.PromotionSettings.RampUpDurationSeconds)
-		require.Equal(t, environmentCleanupStrategy, *environment.PromotionSettings.PromotionCleanupStrategy)
+		environment := l.describeEnvironment(e)
+		e.Equal(environmentRampUpDurationSeconds, *environment.PromotionSettings.RampUpDurationSeconds)
+		e.Equal(environmentCleanupStrategy, *environment.PromotionSettings.PromotionCleanupStrategy)
 
 		// Rolling deploy was omitted, so it is unchanged.
-		require.Equal(t, before.PromotionSettings.RollingDeploy, environment.PromotionSettings.RollingDeploy)
+		e.Equal(before.PromotionSettings.RollingDeploy, environment.PromotionSettings.RollingDeploy)
 	})
 }
 
@@ -248,14 +243,14 @@ func (l *lifecycle) EnvironmentSettings(t *testing.T) {
 // also makes the backend defer environment autoscaling edits to the reconciler
 // rather than writing the deployment, which would invalidate the assertions in
 // the phases above. That is also why this phase runs last.
-func (l *lifecycle) AutoscalingSchedule(t *testing.T) {
-	dailyName := fmt.Sprintf("cli-e2e-daily-%s", randomSuffix(t))
-	hourlyName := fmt.Sprintf("cli-e2e-hourly-%s", randomSuffix(t))
+func (l *lifecycle) AutoscalingSchedule(e *e2eEnv) {
+	dailyName := fmt.Sprintf("cli-e2e-daily-%s", randomSuffix(e.T))
+	hourlyName := fmt.Sprintf("cli-e2e-hourly-%s", randomSuffix(e.T))
 	// Renamed by the Rename sub-test, and the target of everything after it.
 	renamedName := dailyName + "-renamed"
 
-	t.Run("Create", func(t *testing.T) {
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "create",
+	e.run("Create", func(e *e2eEnv) {
+		e.mustCLI("model", "environment", "autoscaling-schedule", "create",
 			"--model-id", l.modelID, "--environment", "production",
 			"--name", dailyName, "--cadence", "daily",
 			"--weekdays", "monday,wednesday",
@@ -265,65 +260,65 @@ func (l *lifecycle) AutoscalingSchedule(t *testing.T) {
 			"--min-replica", "1", "--max-replica", "1",
 			"--enabled", "false")
 
-		schedules := l.listSchedules(t)
-		require.Equal(t, "America/New_York", *schedules.Timezone)
-		schedule := findSchedule(t, schedules, dailyName)
-		require.NotEmpty(t, schedule.ID)
-		require.Equal(t, "DAILY", schedule.Cadence)
-		require.False(t, schedule.Enabled)
-		require.Equal(t, []string{"MONDAY", "WEDNESDAY"}, schedule.Weekdays)
-		require.Equal(t, 3, *schedule.StartHour)
-		require.Equal(t, 15, *schedule.StartMinute)
-		require.Equal(t, 4, *schedule.EndHour)
-		require.Equal(t, 45, *schedule.EndMinute)
-		require.Equal(t, 1, schedule.AutoscalingSettings.MinReplica)
-		require.Equal(t, 1, schedule.AutoscalingSettings.MaxReplica)
+		schedules := l.listSchedules(e)
+		e.Equal("America/New_York", *schedules.Timezone)
+		schedule := findSchedule(e, schedules, dailyName)
+		e.NotEmpty(schedule.ID)
+		e.Equal("DAILY", schedule.Cadence)
+		e.False(schedule.Enabled)
+		e.Equal([]string{"MONDAY", "WEDNESDAY"}, schedule.Weekdays)
+		e.Equal(3, *schedule.StartHour)
+		e.Equal(15, *schedule.StartMinute)
+		e.Equal(4, *schedule.EndHour)
+		e.Equal(45, *schedule.EndMinute)
+		e.Equal(1, schedule.AutoscalingSettings.MinReplica)
+		e.Equal(1, schedule.AutoscalingSettings.MaxReplica)
 
 		// An override the create omitted is null, meaning inherit.
-		require.Nil(t, schedule.AutoscalingSettings.ConcurrencyTarget)
+		e.Nil(schedule.AutoscalingSettings.ConcurrencyTarget)
 
 		// The environment describe carries the same collection, which is what
 		// makes the collection visible without the dedicated list command.
-		environment := l.describeEnvironment(t)
-		require.NotNil(t, environment.AutoscalingSchedules, "environment describe omitted the schedules")
-		findSchedule(t, *environment.AutoscalingSchedules, dailyName)
+		environment := l.describeEnvironment(e)
+		e.NotNil(environment.AutoscalingSchedules, "environment describe omitted the schedules")
+		findSchedule(e, *environment.AutoscalingSchedules, dailyName)
 	})
 
-	t.Run("UpdateMerges", func(t *testing.T) {
-		before := findSchedule(t, l.listSchedules(t), dailyName)
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "update",
+	e.run("UpdateMerges", func(e *e2eEnv) {
+		before := findSchedule(e, l.listSchedules(e), dailyName)
+		e.mustCLI("model", "environment", "autoscaling-schedule", "update",
 			"--model-id", l.modelID, "--environment", "production",
 			"--schedule-name", dailyName, "--concurrency-target", "5")
 
-		after := findSchedule(t, l.listSchedules(t), dailyName)
-		require.Equal(t, 5, *after.AutoscalingSettings.ConcurrencyTarget)
+		after := findSchedule(e, l.listSchedules(e), dailyName)
+		e.Equal(5, *after.AutoscalingSettings.ConcurrencyTarget)
 
 		// Everything the update did not mention survived the wholesale replace
 		// the API performs, which is the point of the read-and-merge.
-		require.Equal(t, before.ID, after.ID)
-		require.Equal(t, before.Cadence, after.Cadence)
-		require.Equal(t, before.Enabled, after.Enabled)
-		require.Equal(t, before.Weekdays, after.Weekdays)
-		require.Equal(t, before.StartHour, after.StartHour)
-		require.Equal(t, before.StartMinute, after.StartMinute)
-		require.Equal(t, before.EndHour, after.EndHour)
-		require.Equal(t, before.EndMinute, after.EndMinute)
-		require.Equal(t, before.AutoscalingSettings.MinReplica, after.AutoscalingSettings.MinReplica)
-		require.Equal(t, before.AutoscalingSettings.MaxReplica, after.AutoscalingSettings.MaxReplica)
+		e.Equal(before.ID, after.ID)
+		e.Equal(before.Cadence, after.Cadence)
+		e.Equal(before.Enabled, after.Enabled)
+		e.Equal(before.Weekdays, after.Weekdays)
+		e.Equal(before.StartHour, after.StartHour)
+		e.Equal(before.StartMinute, after.StartMinute)
+		e.Equal(before.EndHour, after.EndHour)
+		e.Equal(before.EndMinute, after.EndMinute)
+		e.Equal(before.AutoscalingSettings.MinReplica, after.AutoscalingSettings.MinReplica)
+		e.Equal(before.AutoscalingSettings.MaxReplica, after.AutoscalingSettings.MaxReplica)
 	})
 
-	t.Run("Rename", func(t *testing.T) {
-		before := findSchedule(t, l.listSchedules(t), dailyName)
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "update",
+	e.run("Rename", func(e *e2eEnv) {
+		before := findSchedule(e, l.listSchedules(e), dailyName)
+		e.mustCLI("model", "environment", "autoscaling-schedule", "update",
 			"--model-id", l.modelID, "--environment", "production",
 			"--schedule-name", dailyName, "--name", renamedName)
 
-		after := findSchedule(t, l.listSchedules(t), renamedName)
-		require.Equal(t, before.ID, after.ID, "rename should keep the schedule id")
+		after := findSchedule(e, l.listSchedules(e), renamedName)
+		e.Equal(before.ID, after.ID, "rename should keep the schedule id")
 	})
 
-	t.Run("Reshape", func(t *testing.T) {
-		before := findSchedule(t, l.listSchedules(t), renamedName)
+	e.run("Reshape", func(e *e2eEnv) {
+		before := findSchedule(e, l.listSchedules(e), renamedName)
 		// Well past now, since the API rejects a one-time window in the past, and
 		// on a Monday, since the API also rejects a one-time window that
 		// intersects a recurring one and CreateSecond adds a Saturday schedule.
@@ -334,65 +329,65 @@ func (l *lifecycle) AutoscalingSchedule(t *testing.T) {
 		endAt := startAt.Add(2 * time.Hour)
 		layout := "2006-01-02T15:04"
 
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "update",
+		e.mustCLI("model", "environment", "autoscaling-schedule", "update",
 			"--model-id", l.modelID, "--environment", "production",
 			"--schedule-name", renamedName, "--cadence", "one-time",
 			"--start-at", startAt.Format(layout), "--end-at", endAt.Format(layout))
 
-		after := findSchedule(t, l.listSchedules(t), renamedName)
-		require.Equal(t, "ONE_TIME", after.Cadence)
-		require.Equal(t, before.ID, after.ID)
-		require.False(t, after.Enabled, "reshape should carry the enabled state over")
-		require.Equal(t, before.AutoscalingSettings.MinReplica, after.AutoscalingSettings.MinReplica)
-		require.Equal(t, before.AutoscalingSettings.ConcurrencyTarget, after.AutoscalingSettings.ConcurrencyTarget)
+		after := findSchedule(e, l.listSchedules(e), renamedName)
+		e.Equal("ONE_TIME", after.Cadence)
+		e.Equal(before.ID, after.ID)
+		e.False(after.Enabled, "reshape should carry the enabled state over")
+		e.Equal(before.AutoscalingSettings.MinReplica, after.AutoscalingSettings.MinReplica)
+		e.Equal(before.AutoscalingSettings.ConcurrencyTarget, after.AutoscalingSettings.ConcurrencyTarget)
 
-		require.NotNil(t, after.StartAt, "one-time schedule has no start_at")
-		require.NotNil(t, after.EndAt, "one-time schedule has no end_at")
-		require.True(t, after.StartAt.Equal(startAt), "start_at %s != %s", after.StartAt, startAt)
-		require.True(t, after.EndAt.Equal(endAt), "end_at %s != %s", after.EndAt, endAt)
+		e.NotNil(after.StartAt, "one-time schedule has no start_at")
+		e.NotNil(after.EndAt, "one-time schedule has no end_at")
+		e.True(after.StartAt.Equal(startAt), "start_at %s != %s", after.StartAt, startAt)
+		e.True(after.EndAt.Equal(endAt), "end_at %s != %s", after.EndAt, endAt)
 
 		// The recurring fields the old shape used are gone.
-		require.Empty(t, after.Weekdays)
+		e.Empty(after.Weekdays)
 	})
 
-	t.Run("UpdateSettings", func(t *testing.T) {
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "update-settings",
+	e.run("UpdateSettings", func(e *e2eEnv) {
+		e.mustCLI("model", "environment", "autoscaling-schedule", "update-settings",
 			"--model-id", l.modelID, "--environment", "production", "--timezone", "UTC")
 
-		require.Equal(t, "UTC", *l.listSchedules(t).Timezone)
+		e.Equal("UTC", *l.listSchedules(e).Timezone)
 	})
 
-	t.Run("CreateSecond", func(t *testing.T) {
+	e.run("CreateSecond", func(e *e2eEnv) {
 		// The timezone is omitted here: it belongs to the collection, which
 		// already has one.
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "create",
+		e.mustCLI("model", "environment", "autoscaling-schedule", "create",
 			"--model-id", l.modelID, "--environment", "production",
 			"--name", hourlyName, "--cadence", "hourly",
 			"--weekdays", "saturday", "--start-minute", "0", "--end-minute", "30",
 			"--min-replica", "1", "--max-replica", "1",
 			"--enabled", "false")
 
-		schedules := l.listSchedules(t)
-		require.Len(t, schedules.Schedules, 2)
-		require.Equal(t, "HOURLY", findSchedule(t, schedules, hourlyName).Cadence)
+		schedules := l.listSchedules(e)
+		e.Len(schedules.Schedules, 2)
+		e.Equal("HOURLY", findSchedule(e, schedules, hourlyName).Cadence)
 		// Creating a second schedule leaves the first one alone.
-		findSchedule(t, schedules, renamedName)
+		findSchedule(e, schedules, renamedName)
 	})
 
-	t.Run("DeleteByID", func(t *testing.T) {
-		hourly := findSchedule(t, l.listSchedules(t), hourlyName)
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "delete",
+	e.run("DeleteByID", func(e *e2eEnv) {
+		hourly := findSchedule(e, l.listSchedules(e), hourlyName)
+		e.mustCLI("model", "environment", "autoscaling-schedule", "delete",
 			"--model-id", l.modelID, "--environment", "production", "--schedule-id", hourly.ID)
 
-		schedules := l.listSchedules(t)
-		require.Len(t, schedules.Schedules, 1)
-		findSchedule(t, schedules, renamedName)
+		schedules := l.listSchedules(e)
+		e.Len(schedules.Schedules, 1)
+		findSchedule(e, schedules, renamedName)
 	})
 
-	t.Run("DeleteByName", func(t *testing.T) {
-		mustCLI(t, "model", "environment", "autoscaling-schedule", "delete",
+	e.run("DeleteByName", func(e *e2eEnv) {
+		e.mustCLI("model", "environment", "autoscaling-schedule", "delete",
 			"--model-id", l.modelID, "--environment", "production", "--schedule-name", renamedName)
 
-		require.Empty(t, l.listSchedules(t).Schedules)
+		e.Empty(l.listSchedules(e).Schedules)
 	})
 }

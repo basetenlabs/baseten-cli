@@ -27,20 +27,21 @@ Report security issues through our [vulnerability disclosure policy](https://www
 
 ## End-to-end tests
 
-E2e tests live in `internal/e2e-tests/` behind the `e2e` build tag and run against a live Baseten environment. They auto-skip when `BASETEN_E2E_TEST_API_KEY` is unset, so CI must opt in explicitly.
+E2e tests live in `internal/e2e-tests/`, their own Go module, and run against a live Baseten environment. They fail without `BASETEN_E2E_TEST_API_KEY` and `BASETEN_E2E_TEST_REMOTE_URL`. CI runs them on every OS when those secrets are set.
 
-- Keep them fast and high-level smoke only; do not exhaustively cover flag permutations (that belongs in unit tests).
-- Invoke the CLI in-process via `cmd.Execute` rather than shelling out to a built binary.
-- Use the CLI as a user would: only `helpers_test.go` may import this repository's packages.
-- Tests must be idempotent and clean up resources they create.
-- Use random/unique identifiers for created resources so parallel or repeated runs don't clash.
-- Do not assume specific orgs, models, or other state exists; create or look up dynamically.
-- Mark phase boundaries of a long test with `step`, and run with `-v` (as CI does) so they stream and a stuck run is attributable.
+- Keep them fast and high-level smoke only. Flag permutations belong in unit tests.
+- Run the CLI as a user would, through `e2eEnv`, which runs the binary built from this checkout as a subprocess. The tests cannot import the CLI's packages.
+- Every test runs in parallel. Never change the test process's environment or working directory. Set env on the `e2eEnv` instead.
+- Tests must be idempotent and clean up what they create, using unique names so parallel and repeated runs don't clash.
+- Do not assume specific orgs, models, or other state exists. Create or look it up.
+- Mark phase boundaries of a long test with `step`, and run with `-v` (as CI does) so a stuck run is attributable.
+- Grid tests run each harness, so Claude Code, Codex, OpenCode 1, Pi, and Node must be on `PATH`, and `BASETEN_TEST_OPENCODE2` must name an OpenCode 2 executable.
 
 ```bash
 BASETEN_E2E_TEST_API_KEY=... \
 BASETEN_E2E_TEST_REMOTE_URL=... \
-    go test -v -tags=e2e ./internal/e2e-tests/...
+BASETEN_TEST_OPENCODE2=... \
+    go -C internal/e2e-tests test -v -parallel 32 ./...
 ```
 
 ## Releasing
