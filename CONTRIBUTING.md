@@ -47,7 +47,7 @@ BASETEN_E2E_TEST_REMOTE_URL=... \
 
 Start every release with [`scripts/release.sh`](scripts/release.sh). It saves a draft GitHub release, then tags the commit and pushes the tag. The tag runs the [release workflow](.github/workflows/release.yml), which builds the binaries and signs the Windows ones. The [publish workflow](.github/workflows/publish.yml) then checks that the tag, the pre-release checkbox, and the title agree. After approval, it attaches the binaries, publishes the release, and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten).
 
-Run the script with `--dry-run` first to check the release without creating anything. Without `--yes`, it asks for confirmation before creating anything.
+Run the script with `--dry-run` first to check the release without creating anything. Without `--yes`, it asks for confirmation before creating anything. The workflows' own steps live in [`.github/scripts`](.github/scripts/README.md); only CI runs those.
 
 Never publish the draft yourself. Releases are immutable: once published, nothing can be attached, so a release published without its binaries stays that way, and its version can't be reused.
 
