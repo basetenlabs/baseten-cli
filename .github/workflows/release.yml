@@ -1,12 +1,22 @@
 name: release
 
-# Builds and signs a release when its tag is pushed, and saves the archives
-# and checksums as an artifact of this run. publish.yml then checks and
-# publishes them, and updates the Homebrew tap (see there).
+# Runs when a release's tag is pushed. Every release, RC or stable, needs
+# approval from a second person before anything is published:
 #
-# GitHub runs this workflow from the tagged commit. Anyone with write access
-# can create an RC tag on any branch, so this workflow holds no publishing
-# credentials: it can only read the repository and sign Windows binaries.
+# 1. check: the tag, the pre-release checkbox and the title agree, and a
+#    stable tag is on main.
+# 2. build: builds the binaries, signs the Windows ones, and saves the
+#    archives and checksums as an artifact of this run.
+# 3. verify-windows-signature: checks the signatures on Windows.
+# 4. publish: waits until someone on the CLI release approvers team, other
+#    than whoever cut the release, approves the release environment. Then it
+#    uploads the archives, updates the Homebrew tap and, for a stable release,
+#    opens the README pull request.
+#
+# GitHub runs this file from the tagged commit, and anyone with write access
+# can create an RC tag on any branch. An approver lets that commit's copy of
+# this file use the tap app's key, so CONTRIBUTING.md asks approvers to check
+# the commit first.
 
 on:
   push:
@@ -17,10 +27,55 @@ permissions:
   contents: read
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      kind: ${{ steps.check.outputs.kind }}
+    steps:
+      # Fails before building anything unless the tag, the pre-release
+      # checkbox and the title agree, so an RC never becomes "Latest" or
+      # updates the stable formula.
+      - name: Check the tag and the release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            kind=rc
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            kind=stable
+          else
+            fail "$TAG is not a vX.Y.Z or vX.Y.Z-rc.N tag"
+          fi
+
+          release=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,name) ||
+            fail "No GitHub release for $TAG. Create the release in GitHub, which creates the tag, instead of pushing a tag."
+          is_prerelease=$(jq -r .isPrerelease <<<"$release")
+          name=$(jq -r .name <<<"$release")
+          if [[ "$kind" == rc ]]; then
+            [[ "$is_prerelease" == true && "$name" == "[UNSTABLE] $TAG"* ]] ||
+              fail "$TAG is a prerelease tag, so the release must be marked as a pre-release with a title starting with \"[UNSTABLE] $TAG\"."
+          else
+            [[ "$is_prerelease" == false && "$name" == "$TAG" ]] ||
+              fail "$TAG is a stable tag, so the release must not be marked as a pre-release and must be titled \"$TAG\"."
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
+            [[ "$status" == ahead || "$status" == identical ]] || fail "stable tag $TAG points at $GITHUB_SHA, which is not on main"
+          fi
+
+          {
+            echo "version=${TAG#v}"
+            echo "kind=$kind"
+          } >> "$GITHUB_OUTPUT"
+
   build:
+    needs: check
     runs-on: ubuntu-latest
     # The github-action-signer Azure identity trusts only jobs in this
-    # environment. It has no reviewers, so RCs are signed too.
+    # environment, which accepts only v* tags. It has no reviewers, so the
+    # approver sees a signed and verified build before approving publish.
     environment: signing
     permissions:
       contents: read
@@ -86,3 +141,209 @@ jobs:
             dist/checksums.txt
           if-no-files-found: error
           retention-days: 1
+
+  # Checks the Windows binaries before anything is published.
+  verify-windows-signature:
+    needs: [check, build]
+    runs-on: windows-latest
+    steps:
+      - uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Check the signature on each baseten.exe
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = (@('amd64', 'arm64') | ForEach-Object { "baseten_$($env:VERSION)_windows_$_.zip" }) -join ', '
+          $zips = @(Get-ChildItem dist -Filter *.zip | Sort-Object Name)
+          $found = ($zips | ForEach-Object Name) -join ', '
+          if ($found -ne $expected) { throw "expected $expected, found $found" }
+          $failed = $false
+          foreach ($zip in $zips) {
+            $dir = Join-Path dist $zip.BaseName
+            Expand-Archive $zip.FullName -DestinationPath $dir
+            $sig = Get-AuthenticodeSignature (Join-Path $dir baseten.exe)
+            Write-Host "$($zip.Name): $($sig.Status) / $($sig.SignerCertificate.Subject) / timestamped: $($null -ne $sig.TimeStamperCertificate)"
+            if ($sig.Status -ne 'Valid' -or
+                $sig.SignerCertificate.Subject -notlike '*O="Baseten Labs, Inc."*' -or
+                $null -eq $sig.TimeStamperCertificate) {
+              Write-Host "::error::$($zip.Name) is not signed and timestamped by Baseten Labs, Inc."
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+
+  publish:
+    needs: [check, verify-windows-signature]
+    runs-on: ubuntu-latest
+    # Needs approval from someone on the CLI release approvers team other than
+    # whoever cut the release, and holds the tap app's key.
+    environment: release
+    permissions:
+      contents: write # upload to the release, push the README branch
+      pull-requests: write # open the README pull request
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.check.outputs.version }}
+      KIND: ${{ needs.check.outputs.kind }}
+    steps:
+      - uses: chainguard-actions/actions-download-artifact@d0056a87e7a5e15c79b2dc00f9a66d1aaf86907d # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Check the archives
+        working-directory: dist
+        run: |
+          expected=$(
+            for os in darwin linux; do for arch in amd64 arm64; do echo "baseten_${VERSION}_${os}_${arch}.tar.gz"; done; done
+            for arch in amd64 arm64; do echo "baseten_${VERSION}_windows_${arch}.zip"; done
+          )
+          if [[ "$(awk '{print $2}' checksums.txt | sort)" != "$(sort <<<"$expected")" ]]; then
+            echo "::error::checksums.txt doesn't list exactly the six archives for $VERSION"
+            exit 1
+          fi
+          sha256sum --check --strict checksums.txt
+
+      - name: Upload the archives to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/checksums.txt --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Generate a token scoped to homebrew-baseten
+        id: app-token
+        uses: chainguard-actions/actions-create-github-app-token@15b37cc57a685e864ed64f9fd595932cdfc6ed2e # v3.3.0
+        with:
+          client-id: ${{ secrets.APP_HOMEBREW_UPDATER_CLIENT_ID }}
+          private-key: ${{ secrets.APP_HOMEBREW_UPDATER_PRIVATE_KEY }}
+          owner: basetenlabs
+          repositories: homebrew-baseten
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+        with:
+          repository: basetenlabs/homebrew-baseten
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+          path: tap
+      # Writes the formulas here, from the tag, version and checksums checked
+      # above, rather than having GoReleaser write them during the build:
+      # Homebrew runs a formula's Ruby whenever it loads the file, so nothing
+      # the build ran gets to write it. An RC updates only baseten-rc. A stable
+      # release updates both formulas.
+      - name: Update the Homebrew tap
+        working-directory: tap
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          sha() {
+            local s
+            s=$(awk -v f="baseten_${VERSION}_$1" '$2 == f { print $1 }' ../dist/checksums.txt)
+            [[ "$s" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no sha256 for $1" >&2; exit 1; }
+            echo "$s"
+          }
+          darwin_amd64=$(sha darwin_amd64.tar.gz)
+          darwin_arm64=$(sha darwin_arm64.tar.gz)
+          linux_amd64=$(sha linux_amd64.tar.gz)
+          linux_arm64=$(sha linux_arm64.tar.gz)
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/baseten_$VERSION"
+          # formula <class> <description> <conflicting formula>
+          formula() {
+            cat <<RUBY
+          # typed: false
+          # frozen_string_literal: true
+
+          # This file was generated by the release workflow in basetenlabs/baseten-cli. DO NOT EDIT.
+          class $1 < Formula
+            desc "$2"
+            homepage "https://github.com/basetenlabs/baseten-cli"
+            version "$VERSION"
+            license "MIT"
+
+            on_macos do
+              if Hardware::CPU.intel?
+                url "${url}_darwin_amd64.tar.gz"
+                sha256 "$darwin_amd64"
+
+                define_method(:install) do
+                  bin.install "baseten"
+                end
+              end
+              if Hardware::CPU.arm?
+                url "${url}_darwin_arm64.tar.gz"
+                sha256 "$darwin_arm64"
+
+                define_method(:install) do
+                  bin.install "baseten"
+                end
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
+                url "${url}_linux_amd64.tar.gz"
+                sha256 "$linux_amd64"
+                define_method(:install) do
+                  bin.install "baseten"
+                end
+              end
+              if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
+                url "${url}_linux_arm64.tar.gz"
+                sha256 "$linux_arm64"
+                define_method(:install) do
+                  bin.install "baseten"
+                end
+              end
+            end
+
+            conflicts_with "$3"
+
+            test do
+              system "#{bin}/baseten", "--version"
+            end
+          end
+          RUBY
+          }
+          formula BasetenRc "CLI for Baseten, including unstable release candidates" baseten > Formula/baseten-rc.rb
+          if [[ "$KIND" == stable ]]; then
+            formula Baseten "CLI for Baseten" baseten-rc > Formula/baseten.rb
+          fi
+          git add Formula
+          if git diff --cached --quiet; then
+            echo "The tap already has these formulas"
+            exit 0
+          fi
+          bot="${APP_SLUG}[bot]"
+          git config user.name "$bot"
+          git config user.email "$(gh api "/users/$bot" --jq .id)+$bot@users.noreply.github.com"
+          git commit -m "Brew formula update for baseten version $TAG"
+          git push origin HEAD:main
+
+      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+        if: ${{ needs.check.outputs.kind == 'stable' }}
+        with:
+          ref: main
+          path: cli
+      - name: Open a README version-bump pull request
+        if: ${{ needs.check.outputs.kind == 'stable' }}
+        working-directory: cli
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASER: ${{ github.triggering_actor }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --quiet -B "readme-$TAG"
+          sed -i "s|releases/download/v[0-9][0-9.]*/baseten_[0-9][0-9.]*_|releases/download/$TAG/baseten_${VERSION}_|g" README.md
+          if git diff --quiet README.md; then
+            echo "README already references $TAG"
+            exit 0
+          fi
+          git add README.md
+          git commit -m "Point the README install links at $TAG"
+          git push origin "HEAD:readme-$TAG"
+          gh pr create --title "Point the README install links at $TAG" \
+            --body "Automated follow-up to the $TAG release: the release-verification CI check fails on every PR until the README references the newest release." \
+            --reviewer "$RELEASER"

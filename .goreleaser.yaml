@@ -47,8 +47,8 @@ changelog:
   disable: true
 
 # GoReleaser doesn't publish anything: release.yml runs it with
-# --skip=publish, and publish.yml uploads the archives and writes the Homebrew
-# formulas.
+# --skip=publish, and its publish job uploads the archives and writes the
+# Homebrew formulas after approval.
 
 # TODO: Publish a Docker image to the official Baseten Docker Hub namespace.
 # dockers:

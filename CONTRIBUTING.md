@@ -45,14 +45,23 @@ BASETEN_E2E_TEST_REMOTE_URL=... \
 
 ## Releasing
 
-Releases are created and published in GitHub, which creates the tag. Never push a release tag directly. The tag runs the [release workflow](.github/workflows/release.yml), which builds the binaries and signs the Windows ones. The [publish workflow](.github/workflows/publish.yml) then checks that the tag, the pre-release checkbox, and the title agree, adds the binaries to the release, and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten). This takes a few minutes.
+Releases are created and published in GitHub, which creates the tag. Never push a release tag directly. The tag runs the [release workflow](.github/workflows/release.yml), which checks that the tag, the pre-release checkbox, and the title agree, builds the binaries, and signs the Windows ones. After approval, it adds the binaries to the release and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten).
+
+#### Approval
+
+Every release, stable or RC, needs approval from a member of [@basetenlabs/cli-release-approvers](https://github.com/orgs/basetenlabs/teams/cli-release-approvers) other than the person who published it. Nothing is uploaded until then. GitHub's notifications are easy to miss, so when the run is waiting for approval, a few minutes after you publish, send its link to an approver directly.
+
+Approvers may decline a release, for example when something on `main` isn't ready. To approve, open the run, select **Review deployments**, then `release`, and approve. Check the run's commit first. The workflow runs from that commit, and approving lets it use the Homebrew tap's credentials:
+
+- If the commit is on `main`, approve.
+- If it isn't, as with an RC from a branch, compare the branch with `main`. Approve only if it changes nothing under `.github/`.
 
 #### Stable releases
 
-Only repository admins can publish stable releases.
+Only members of @basetenlabs/cli-release-approvers can publish stable releases.
 
 1. Create a GitHub release with a new `vX.Y.Z` tag on `main`, titled `vX.Y.Z`, with release notes in the format below, and publish it.
-1. Ask someone else on the release approvers list to approve the `release` environment in the publish workflow's run. Nothing is uploaded until they do, and you can't approve your own release.
+1. Get it [approved](#approval).
 1. Merge the README PR that the workflow automatically opens. Until the README links the new release, CI fails on every PR.
 
 Both the `baseten` and `baseten-rc` Homebrew formulas move to the new release.
@@ -82,7 +91,8 @@ Highlights describe user-visible changes per command, briefly. Leave out interna
 
 Anyone with write access can publish a release candidate for teams that need a build before the next stable release.
 
-1. Create a GitHub release with a new `vX.Y.Z-rc.N` tag on any branch, marked as a pre-release, titled starting with `[UNSTABLE] vX.Y.Z-rc.N`, and publish it. No approval is needed.
+1. Create a GitHub release with a new `vX.Y.Z-rc.N` tag on any branch, marked as a pre-release, titled starting with `[UNSTABLE] vX.Y.Z-rc.N`, and publish it.
+1. Get it [approved](#approval).
 
 Release candidate notes have no required format, but must state the purpose of the candidate, such as which team needs it and for what.
 
