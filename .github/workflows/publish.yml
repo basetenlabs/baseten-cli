@@ -34,7 +34,7 @@ jobs:
     steps:
       # Only the CI scripts, from the main commit this workflow file came from.
       # Never check out the tag here: anyone with write access can push one.
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
@@ -59,7 +59,7 @@ jobs:
     steps:
       # Only the CI scripts, from the main commit this workflow file came from.
       # Never check out the tag here: anyone with write access can push one.
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
@@ -94,7 +94,7 @@ jobs:
     steps:
       # Only the CI scripts, from the main commit this workflow file came from.
       # Never check out the tag here: anyone with write access can push one.
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
@@ -126,7 +126,7 @@ jobs:
           private-key: ${{ secrets.APP_HOMEBREW_UPDATER_PRIVATE_KEY }}
           owner: basetenlabs
           repositories: homebrew-baseten
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           repository: basetenlabs/homebrew-baseten
           ref: main
@@ -139,7 +139,7 @@ jobs:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: ../.github/scripts/update-homebrew-tap.sh
 
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         if: ${{ needs.check.outputs.kind == 'stable' }}
         with:
           ref: main
