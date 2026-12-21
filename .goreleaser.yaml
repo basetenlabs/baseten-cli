@@ -26,7 +26,7 @@ builds:
     # A no-op for other operating systems and outside the release workflow.
     hooks:
       post:
-        - cmd: bash ./scripts/sign-windows.sh "{{ .Os }}" "{{ .Path }}"
+        - cmd: bash ./.github/scripts/sign-windows.sh "{{ .Os }}" "{{ .Path }}"
           output: true
 
 archives:
