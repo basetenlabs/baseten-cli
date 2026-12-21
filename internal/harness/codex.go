@@ -30,18 +30,65 @@ func (h codexHarness) Detect(ctx context.Context, execer Execer, dir string) (De
 		return Detection{}, err
 	}
 	path := filepath.Join(dir, "config.toml")
-	return detect(ctx, execer, h.Name(), codexCandidates(), path)
+	d, err := detect(ctx, execer, h.Name(), codexCandidates(), path)
+	if err != nil {
+		return d, err
+	}
+	if runtime.GOOS == "windows" {
+		if store, ok := codexStoreInstall(ctx, execer); ok {
+			d.Installs = append(d.Installs, store)
+			d.Installed = true
+		}
+	}
+	return d, nil
+}
+
+const codexWindowsPackage = "OpenAI.Codex"
+
+// codexStoreInstall detects the Microsoft Store / Intune MSIX Codex app, delegates to Get-AppxPackage
+// for permissions.
+func codexStoreInstall(ctx context.Context, execer Execer) (Install, bool) {
+	powershell, err := execer.LookPath("powershell")
+	if err != nil {
+		return Install{}, false
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var out bytes.Buffer
+	command := CommandContext(ctx, powershell, "-NoProfile", "-Command", "Get-AppxPackage -Name "+codexWindowsPackage+" | Select-Object -First 1 Version, InstallLocation | ConvertTo-Json -Compress")
+	command.Stdout = &out
+	if execer.Exec(command) != nil {
+		return Install{}, false
+	}
+	var pkg struct {
+		Version         string
+		InstallLocation string
+	}
+	if json.Unmarshal(bytes.TrimSpace(out.Bytes()), &pkg) != nil || pkg.InstallLocation == "" {
+		return Install{}, false
+	}
+	return Install{
+		Kind:    InstallDesktop,
+		Binary:  filepath.Join(pkg.InstallLocation, "app", "resources", "codex.exe"),
+		Version: pkg.Version,
+	}, true
 }
 
 func codexCandidates() []candidate {
-	return append([]candidate{cliCandidate("codex")}, desktopCandidates(desktopCodexBinaries()...)...)
+	candidates := []candidate{cliCandidate("codex")}
+	if local := windowsLocalAppData(); runtime.GOOS == "windows" && local != "" {
+		candidates = append(candidates, cliCandidate(filepath.Join(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe")))
+	}
+	return append(candidates, desktopCandidates(desktopCodexBinaries()...)...)
 }
 
 // codexBinary is the Codex that codexCommand runs: the CLI, else a desktop app's.
 func codexBinary(execer Execer) string {
-	for _, binary := range append([]string{"codex"}, desktopCodexBinaries()...) {
-		if _, err := execer.LookPath(binary); err == nil {
-			return binary
+	for _, c := range codexCandidates() {
+		if _, err := execer.LookPath(c.binary); err == nil {
+			return c.binary
 		}
 	}
 	return "codex"
@@ -60,7 +107,7 @@ func CodexDesktopLocations() string {
 	case "linux":
 		return filepath.Dir(filepath.Dir(linuxDesktopCodex))
 	case "windows":
-		return `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>`
+		return `%LOCALAPPDATA%\OpenAI\Codex\bin or the Microsoft Store app`
 	}
 	return ""
 }
@@ -86,13 +133,26 @@ func desktopCodexBinaries() []string {
 	case "linux":
 		return []string{linuxDesktopCodex}
 	case "windows":
-		if local := windowsLocalAppData(); local != "" {
-			matches, _ := filepath.Glob(filepath.Join(local, "OpenAI", "Codex", "bin", "*", "codex.exe"))
-			return matches
+		local := windowsLocalAppData()
+		if local == "" {
+			return nil
 		}
-		return nil
+		bin := filepath.Join(local, "OpenAI", "Codex", "bin")
+		binaries, _ := filepath.Glob(filepath.Join(bin, "*", "codex.exe"))
+		binaries = append(binaries, filepath.Join(bin, "codex.exe"))
+		slices.SortStableFunc(binaries, func(a, b string) int { return modTime(b).Compare(modTime(a)) })
+		return binaries
 	}
 	return nil
+}
+
+// NB(nikhil): Infer which binary contains the latest version, when semvars are not available.
+func modTime(path string) time.Time {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 func codexCommand(ctx context.Context, execer Execer, dir string, args ...string) (string, error) {
