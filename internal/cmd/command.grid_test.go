@@ -4733,6 +4733,52 @@ func Test_Grid_Sync_ServerDefaults(t *testing.T) {
 	}
 }
 
+func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api, _ := harnessDefaultsAPI(t, map[string]any{"omp": map[string]any{
+		"primary": harnessDefaultsModel("acme/gpt"), "background": harnessDefaultsModel("acme/fast"),
+	}})
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yml")
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "omp", "--config-dir", dir, "--yes"))
+	before, err := os.ReadFile(config)
+	h.Require.NoError(err)
+	h.Require.Contains(string(before), "baseten-harness/acme/gpt")
+	h.Require.Contains(string(before), "baseten-harness/acme/fast")
+
+	// A settings outage should not stop catalog refresh or turn defaults into pins.
+	setHarnessRoutes(api, "acme/primary", "acme/gpt", "acme/fast", "acme/new")
+	api.SetRoute("GET", harnessDefaultsPath, 500, map[string]string{"message": "unavailable"})
+	h.Require.NoError(h.Execute("grid", "sync", "--dry-run"))
+	h.Require.Contains(h.Stdout.String(), "acme/gpt (current setting)")
+	h.Require.Contains(h.Stdout.String(), "acme/fast (current setting)")
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	h.Require.Contains(h.Stderr.String(), "could not read harness defaults")
+	after, err := os.ReadFile(config)
+	h.Require.NoError(err)
+	h.Require.Equal(string(before), string(after))
+	models, err := os.ReadFile(harnessSettingsFile("omp", dir))
+	h.Require.NoError(err)
+	h.Require.Contains(string(models), "acme/new")
+	record := harnessRecordFile(t).Harnesses["omp"]
+	h.Require.Empty(record.Route)
+	h.Require.Empty(record.BackgroundRoute)
+
+	// Routes removed from the catalog must not be kept, even during an outage.
+	setHarnessRoutes(api, "acme/primary", "acme/fast", "acme/new")
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	h.Require.Equal(map[string]any{
+		"default": "baseten-harness/acme/primary", "tiny": "baseten-harness/acme/fast",
+	}, readHarnessSettings(t, "omp", config)["modelRoles"])
+
+	// A successful lookup can change the default and explicitly clear the background route.
+	api.SetRoute("GET", harnessDefaultsPath, 200, harnessDefaultsBody(map[string]any{"omp": map[string]any{
+		"primary": harnessDefaultsModel("acme/new"), "background": nil,
+	}}))
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	h.Require.Equal(map[string]any{"default": "baseten-harness/acme/new"}, readHarnessSettings(t, "omp", config)["modelRoles"])
+}
+
 func Test_Grid_Sync_OMP(t *testing.T) {
 	skipUnlessSupported(t)
 	h, api := fakeGridAPI(t)
