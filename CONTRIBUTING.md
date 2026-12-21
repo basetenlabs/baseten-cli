@@ -45,7 +45,9 @@ BASETEN_E2E_TEST_REMOTE_URL=... \
 
 ## Releasing
 
-Releases are created and published in GitHub, which creates the tag. Never push a release tag directly. The tag runs the [release workflow](.github/workflows/release.yml), which builds the binaries and signs the Windows ones. The [publish workflow](.github/workflows/publish.yml) then checks that the tag, the pre-release checkbox, and the title agree. After approval, it adds the binaries to the release and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten).
+Each release starts as a draft in GitHub, followed by its tag. The tag runs the [release workflow](.github/workflows/release.yml), which builds the binaries and signs the Windows ones. The [publish workflow](.github/workflows/publish.yml) then checks that the tag, the pre-release checkbox, and the title agree. After approval, it attaches the binaries, publishes the release, and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten).
+
+Never publish the draft yourself. Releases are immutable: once published, nothing can be attached, so a release published without its binaries stays that way, and its version can't be reused.
 
 #### Approval
 
@@ -57,7 +59,13 @@ To approve, open the publish workflow's run, select **Review deployments**, then
 
 Only members of @basetenlabs/cli-release-approvers can publish stable releases.
 
-1. Create a GitHub release with a new `vX.Y.Z` tag on `main`, titled `vX.Y.Z`, with release notes in the format below, and publish it.
+1. Save a draft release for a new `vX.Y.Z` tag, titled `vX.Y.Z`, with release notes in the format below, and tag `main`:
+
+   ```sh
+   gh release create vX.Y.Z --draft --title vX.Y.Z --notes-file notes.md
+   git fetch origin && git tag vX.Y.Z origin/main && git push origin vX.Y.Z
+   ```
+
 1. Get it [approved](#approval).
 1. Merge the README PR that the workflow automatically opens. Until the README links the new release, CI fails on every PR.
 
@@ -88,7 +96,13 @@ Highlights describe user-visible changes per command, briefly. Leave out interna
 
 Anyone with write access can publish a release candidate for teams that need a build before the next stable release.
 
-1. Create a GitHub release with a new `vX.Y.Z-rc.N` tag on any branch, marked as a pre-release, titled starting with `[UNSTABLE] vX.Y.Z-rc.N`, and publish it.
+1. Save a draft release for a new `vX.Y.Z-rc.N` tag, marked as a pre-release and titled starting with `[UNSTABLE] vX.Y.Z-rc.N`, then tag the commit to build, on any branch:
+
+   ```sh
+   gh release create vX.Y.Z-rc.N --draft --prerelease --title "[UNSTABLE] vX.Y.Z-rc.N" --notes "For <team>: <purpose>"
+   git tag vX.Y.Z-rc.N <commit> && git push origin vX.Y.Z-rc.N
+   ```
+
 1. Get it [approved](#approval).
 
 Release candidate notes have no required format, but must state the purpose of the candidate, such as which team needs it and for what.

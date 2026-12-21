@@ -1,7 +1,7 @@
 name: publish
 
-# Publishes what release.yml built: uploads the archives to the GitHub release
-# and updates the Homebrew tap. GitHub runs workflow_run workflows from main's
+# Publishes what release.yml built: uploads the archives to the draft GitHub
+# release, publishes it, and updates the Homebrew tap. GitHub runs workflow_run workflows from main's
 # copy of this file, never from the tagged commit, so only reviewed code holds
 # the tap key. Nothing here runs code from the tag.
 #
@@ -24,11 +24,12 @@ jobs:
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write # GitHub lists draft releases only to tokens that can write
     outputs:
       tag: ${{ steps.check.outputs.tag }}
       version: ${{ steps.check.outputs.version }}
       kind: ${{ steps.check.outputs.kind }}
+      release-id: ${{ steps.check.outputs.release-id }}
     steps:
       # Any workflow named "release" can trigger this one, including one pushed
       # to a branch named like a tag, so check every claim the event makes
@@ -63,12 +64,23 @@ jobs:
           fi
           [[ "$sha" == "$HEAD_SHA" ]] || fail "tag $TAG points at $sha, but release.yml built $HEAD_SHA"
 
-          # The tag, the pre-release checkbox and the title must agree, so an RC
-          # never becomes "Latest" or updates the stable formula.
-          release=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,name) ||
-            fail "No GitHub release for $TAG. Create the release in GitHub, which creates the tag, instead of pushing a tag."
-          is_prerelease=$(jq -r .isPrerelease <<<"$release")
+          # The release must still be a draft: this workflow uploads the
+          # archives and then publishes it, and with immutable releases nothing
+          # can be added after that. Its pre-release checkbox and title must
+          # agree with the tag, so an RC never becomes "Latest" or updates the
+          # stable formula.
+          # shellcheck disable=SC2016 # $ENV.TAG is jq, not shell
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == $ENV.TAG) | {id, draft, prerelease, name}' | jq -s .)
+          count=$(jq length <<<"$releases")
+          [[ "$count" == 1 ]] ||
+            fail "Found $count releases for $TAG instead of one. Create one draft release for the tag, then push the tag (see CONTRIBUTING.md)."
+          release=$(jq '.[0]' <<<"$releases")
+          [[ "$(jq -r .draft <<<"$release")" == true ]] ||
+            fail "The release for $TAG is already published. Save it as a draft before pushing the tag, and let this workflow publish it (see CONTRIBUTING.md)."
+          is_prerelease=$(jq -r .prerelease <<<"$release")
           name=$(jq -r .name <<<"$release")
+          [[ "$name" != *[[:cntrl:]]* ]] || fail "The title of the release for $TAG contains control characters"
           if [[ "$kind" == rc ]]; then
             [[ "$is_prerelease" == true && "$name" == "[UNSTABLE] $TAG"* ]] ||
               fail "$TAG is a prerelease tag, so the release must be marked as a pre-release with a title starting with \"[UNSTABLE] $TAG\"."
@@ -83,6 +95,7 @@ jobs:
             echo "tag=$TAG"
             echo "version=${TAG#v}"
             echo "kind=$kind"
+            echo "release-id=$(jq -r .id <<<"$release")"
           } >> "$GITHUB_OUTPUT"
 
   # Checks the Windows binaries before anything is published.
@@ -159,10 +172,75 @@ jobs:
           fi
           sha256sum --check --strict checksums.txt
 
-      - name: Upload the archives to the release
+      # Anyone with write access can edit a draft release, so check it again,
+      # replace whatever is attached to it with the checked archives, and
+      # publish it. Then check the published assets' digests: with immutable
+      # releases on, they can't change after that, and the tap is only updated
+      # if they match.
+      - name: Upload the archives and publish the release
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/checksums.txt --clobber --repo "$GITHUB_REPOSITORY"
+          RELEASE_ID: ${{ needs.check.outputs.release-id }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          api="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          # Work the release type out from the tag again rather than trusting
+          # the check job's outputs alone.
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ && "$KIND" == rc ]]; then
+            prerelease=true
+            latest=false
+            title="[UNSTABLE] $TAG"
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$KIND" == stable ]]; then
+            prerelease=false
+            latest=true
+            title="$TAG"
+          else
+            fail "$TAG and the release type $KIND don't match"
+          fi
+
+          release=$(gh api "$api")
+          name=$(jq -r .name <<<"$release")
+          title_ok=false
+          if [[ "$name" != *[[:cntrl:]]* ]]; then
+            if [[ "$KIND" == rc && "$name" == "$title"* ]] || [[ "$name" == "$title" ]]; then
+              title_ok=true
+            fi
+          fi
+          if [[ "$title_ok" != true ]] || ! jq -e --arg tag "$TAG" --argjson pre "$prerelease" \
+            '.draft == true and .tag_name == $tag and .prerelease == $pre' <<<"$release" >/dev/null; then
+            fail "The draft release for $TAG changed after it was checked"
+          fi
+
+          for id in $(jq -r '.assets[].id' <<<"$release"); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+          done
+          files=(*.tar.gz *.zip checksums.txt)
+          for f in "${files[@]}"; do
+            gh api -X POST "https://uploads.github.com/$api/assets?name=$f" \
+              -H "Content-Type: application/octet-stream" --input "$f" --jq .name
+          done
+
+          expected=$(for f in "${files[@]}"; do echo "$f sha256:$(sha256sum "$f" | cut -d' ' -f1)"; done | sort)
+          check_assets() {
+            [[ "$(gh api "$api" --jq '.assets[] | "\(.name) \(.digest)"' | sort)" == "$expected" ]] ||
+              fail "the assets on the $1 release don't match the checked archives"
+          }
+          check_assets draft
+
+          published=$(gh api -X PATCH "$api" -F draft=false -F prerelease="$prerelease" -f make_latest="$latest")
+          # If anything was swapped between the last check and publishing,
+          # delete the release rather than leave it up: with immutable releases
+          # it can't be fixed in place, and the tap isn't updated.
+          if ! jq -e --arg tag "$TAG" '.draft == false and .tag_name == $tag' <<<"$published" >/dev/null ||
+             ! ( check_assets published ); then
+            gh api -X DELETE "$api" || true
+            fail "$TAG didn't publish as checked, so its release was deleted. Investigate who changed it, then release a new version."
+          fi
+          jq -r .html_url <<<"$published"
+          if [[ "$(gh api "$api" --jq .immutable)" != true ]]; then
+            echo "::warning::$TAG is published but not immutable. Turn on immutable releases for this repository."
+          fi
 
       - name: Generate a token scoped to homebrew-baseten
         id: app-token
