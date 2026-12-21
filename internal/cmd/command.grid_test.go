@@ -5512,6 +5512,7 @@ func gridSettingsFixture() map[string]any {
 			"opencode":    map[string]any{"primary": nil, "background": nil},
 			"codex":       map[string]any{"primary": nil, "background": nil},
 			"pi":          map[string]any{"primary": nil, "background": nil},
+			"omp":         map[string]any{"primary": nil, "background": nil},
 		},
 		"spend_limit": map[string]any{"per_member_monthly_limit_usd": "100", "team_wide_monthly_limit_usd": nil},
 	}
