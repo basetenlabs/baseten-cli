@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# CI only: run by GoReleaser in .github/workflows/release.yml, not by people
+# (see README.md). Unlike the other scripts here, it doesn't refuse to run
+# elsewhere, because GoReleaser calls it on local builds too, where it does
+# nothing.
+#
 # Signs a Windows binary with Azure Artifact Signing. GoReleaser runs this
 # after every build (see builds.hooks.post in .goreleaser.yaml) and it does
 # nothing for other operating systems.
