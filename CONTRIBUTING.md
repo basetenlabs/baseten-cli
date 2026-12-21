@@ -45,16 +45,13 @@ BASETEN_E2E_TEST_REMOTE_URL=... \
 
 ## Releasing
 
-Releases are created and published in GitHub, which creates the tag. Never push a release tag directly. The tag runs the [release workflow](.github/workflows/release.yml), which checks that the tag, the pre-release checkbox, and the title agree, builds the binaries, and signs the Windows ones. After approval, it adds the binaries to the release and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten).
+Releases are created and published in GitHub, which creates the tag. Never push a release tag directly. The tag runs the [release workflow](.github/workflows/release.yml), which builds the binaries and signs the Windows ones. The [publish workflow](.github/workflows/publish.yml) then checks that the tag, the pre-release checkbox, and the title agree. After approval, it adds the binaries to the release and updates the [Homebrew tap](https://github.com/basetenlabs/homebrew-baseten).
 
 #### Approval
 
-Every release, stable or RC, needs approval from a member of [@basetenlabs/cli-release-approvers](https://github.com/orgs/basetenlabs/teams/cli-release-approvers) other than the person who published it. Nothing is uploaded until then. GitHub's notifications are easy to miss, so when the run is waiting for approval, a few minutes after you publish, send its link to an approver directly.
+Every release, stable or RC, needs approval from a member of [@basetenlabs/cli-release-approvers](https://github.com/orgs/basetenlabs/teams/cli-release-approvers) other than the person who published it. Nothing is uploaded until then. GitHub's notifications are easy to miss, so when the publish workflow's run is waiting for approval, a few minutes after you publish, send its link to an approver directly.
 
-Approvers may decline a release, for example when something on `main` isn't ready. To approve, open the run, select **Review deployments**, then `release`, and approve. Check the run's commit first. The workflow runs from that commit, and approving lets it use the Homebrew tap's credentials:
-
-- If the commit is on `main`, approve.
-- If it isn't, as with an RC from a branch, compare the branch with `main`. Approve only if it changes nothing under `.github/`.
+To approve, open the publish workflow's run, select **Review deployments**, then `release`, and approve. Approvers may decline a release, for example when something on `main` isn't ready.
 
 #### Stable releases
 
