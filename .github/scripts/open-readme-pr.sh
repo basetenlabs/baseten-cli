@@ -19,7 +19,12 @@ if git diff --quiet README.md; then
 fi
 git add README.md
 git commit -m "Point the README install links at $TAG"
-git push origin "HEAD:readme-$TAG"
+# Force, so a re-run replaces the branch a failed run left behind.
+git push --force origin "HEAD:readme-$TAG"
+if [[ "$(gh pr list --head "readme-$TAG" --state open --json number --jq length)" != 0 ]]; then
+  echo "The README pull request for $TAG is already open"
+  exit 0
+fi
 gh pr create --title "Point the README install links at $TAG" \
   --body "Automated follow-up to the $TAG release: the release-verification CI check fails on every PR until the README references the newest release." \
   --reviewer "$RELEASER"

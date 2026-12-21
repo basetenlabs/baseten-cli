@@ -10,3 +10,20 @@ fail() {
   echo "::error::$*"
   exit 1
 }
+
+# Prints the commit tag $1 points at, following an annotated tag.
+tag_commit() {
+  local ref sha
+  ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$1") || return 1
+  sha=$(jq -r .object.sha <<<"$ref")
+  if [[ "$(jq -r .object.type <<<"$ref")" == tag ]]; then
+    sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)
+  fi
+  echo "$sha"
+}
+
+# Succeeds if the release JSON on stdin has a title with no control
+# characters. Checked in jq, because $(...) drops trailing newlines.
+title_is_clean() {
+  jq -e '.name | type == "string" and (explode | all(. >= 32 and (. < 127 or . > 159)))' >/dev/null
+}

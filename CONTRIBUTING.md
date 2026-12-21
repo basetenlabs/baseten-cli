@@ -55,7 +55,7 @@ Never publish the draft yourself. Releases are immutable: once published, nothin
 
 Every release, stable or RC, needs approval from a designated release approver other than the person who started it. Nothing is attached or published until then. GitHub's notifications are easy to miss, so when the publish workflow's run is waiting for approval, a few minutes after the tag is pushed, send its link to an approver directly.
 
-To approve, open the publish workflow's run, select **Review deployments**, then `release`, and approve. Approvers may decline a release, for example when something on `main` isn't ready. A declined release stays an unpublished draft.
+To approve, open the publish workflow's run, select **Review deployments**, then `release`, and approve. Approvers may decline a release, for example when something on `main` isn't ready. A declined release stays an unpublished draft. If the publish job fails after the release is published, for example while updating the tap, select **Re-run failed jobs**: it carries on only if the published release still matches what was checked.
 
 #### Stable releases
 

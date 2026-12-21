@@ -115,6 +115,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.check.outputs.release-id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: ../.github/scripts/publish-release.sh
 
       - name: Generate a token scoped to homebrew-baseten

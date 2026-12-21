@@ -23,11 +23,7 @@ else
 fi
 
 # The tag must point at the commit release.yml built.
-ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG") || fail "there is no tag $TAG"
-sha=$(jq -r .object.sha <<<"$ref")
-if [[ "$(jq -r .object.type <<<"$ref")" == tag ]]; then
-  sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)
-fi
+sha=$(tag_commit "$TAG") || fail "there is no tag $TAG"
 [[ "$sha" == "$HEAD_SHA" ]] || fail "tag $TAG points at $sha, but release.yml built $HEAD_SHA"
 
 # The release must still be a draft: this workflow uploads the
@@ -45,8 +41,8 @@ release=$(jq '.[0]' <<<"$releases")
 [[ "$(jq -r .draft <<<"$release")" == true ]] ||
   fail "The release for $TAG is already published. Save it as a draft before pushing the tag, and let this workflow publish it (see CONTRIBUTING.md)."
 is_prerelease=$(jq -r .prerelease <<<"$release")
+title_is_clean <<<"$release" || fail "The title of the release for $TAG contains control characters"
 name=$(jq -r .name <<<"$release")
-[[ "$name" != *[[:cntrl:]]* ]] || fail "The title of the release for $TAG contains control characters"
 if [[ "$kind" == rc ]]; then
   [[ "$is_prerelease" == true && "$name" == "[UNSTABLE] $TAG"* ]] ||
     fail "$TAG is a prerelease tag, so the release must be marked as a pre-release with a title starting with \"[UNSTABLE] $TAG\"."
