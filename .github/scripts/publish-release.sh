@@ -32,7 +32,11 @@ else
   fail "$TAG and the release type $KIND don't match"
 fi
 
-files=(*.tar.gz *.zip checksums.txt)
+# Upload only the archives that checksums.txt lists, which check-archives.sh
+# verified, plus checksums.txt itself. The build artifact comes from code at
+# the tag, so anything else in this directory is ignored.
+mapfile -t files < <(awk '{print $2}' checksums.txt)
+files+=(checksums.txt)
 expected=$(for f in "${files[@]}"; do echo "$f sha256:$(sha256sum "$f" | cut -d' ' -f1)"; done | sort)
 assets_match() {
   [[ "$(gh api "$api" --jq '.assets[] | "\(.name) \(.digest)"' | sort)" == "$expected" ]]
