@@ -6,7 +6,10 @@
 # a branch named like a tag. Writes tag, version, kind and release-id to
 # $GITHUB_OUTPUT.
 #
-# Env: GH_TOKEN, TAG, HEAD_SHA, EVENT, WORKFLOW_PATH, HEAD_REPO
+# Also writes a summary for approvers: what the tag is, which commit it
+# builds, and links to the commit, the build and the draft release.
+#
+# Env: GH_TOKEN, TAG, HEAD_SHA, EVENT, WORKFLOW_PATH, HEAD_REPO, BUILD_URL
 set -euo pipefail
 # shellcheck source=.github/scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -59,3 +62,27 @@ fi
   echo "kind=$kind"
   echo "release-id=$(jq -r .id <<<"$release")"
 } >> "$GITHUB_OUTPUT"
+
+# What the approver is approving. The draft's link works only for people with
+# write access, which every approver has.
+commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA")
+subject=$(jq -r '.commit.message | split("\n")[0]' <<<"$commit")
+server="${GITHUB_SERVER_URL:-https://github.com}"
+draft_url=$(gh api "repos/$GITHUB_REPOSITORY/releases/$(jq -r .id <<<"$release")" --jq .html_url)
+{
+  echo "## Approving $TAG ($kind)"
+  echo
+  echo "| | |"
+  echo "| --- | --- |"
+  echo "| Tag | \`$TAG\` |"
+  echo "| Commit | [\`${HEAD_SHA:0:12}\`]($server/$GITHUB_REPOSITORY/commit/$HEAD_SHA): ${subject//[|<>]/ } |"
+  echo "| Build | [release run]($BUILD_URL) |"
+  echo "| Draft release | [$TAG]($draft_url) |"
+  if [[ "$kind" == stable ]]; then
+    echo
+    echo "A stable release updates both Homebrew formulas and becomes Latest."
+  else
+    echo
+    echo "A release candidate updates only the baseten-rc formula."
+  fi
+} >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -42,7 +42,7 @@ jobs:
       # Signs in as the github-action-signer managed identity, whose only role
       # is Artifact Signing Certificate Profile Signer on baseten-cli/baseten-cli.
       - name: Log in to Azure for code signing
-        uses: chainguard-actions/azure-login@a99caf1f370c0af68e4708f19e05d68e44852e23 # v3.1.0
+        uses: chainguard-actions/azure-login@f6e054b80e07171e0644d0bb0902d33bb660c4c6 # v3.1.1
         with:
           client-id: 66133a8d-2792-44e3-93e6-00017a3616b4
           tenant-id: 68e160f5-4774-42e2-a8e4-aa2f96422477
