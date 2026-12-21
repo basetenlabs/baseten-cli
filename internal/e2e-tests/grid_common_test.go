@@ -2,6 +2,7 @@ package e2etests
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hinshun/vt10x"
 )
@@ -152,8 +154,9 @@ func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 		e.setenv(key, value)
 	}
 	for file, content := range s.seed {
-		e.NoError(os.MkdirAll(h.configDir, 0o700))
-		e.NoError(os.WriteFile(filepath.Join(h.configDir, file), []byte(content), 0o600))
+		path := filepath.Join(h.configDir, file)
+		e.NoError(os.MkdirAll(filepath.Dir(path), 0o700))
+		e.NoError(os.WriteFile(path, []byte(content), 0o600))
 	}
 
 	e.mustCLIStdin(apiKey+"\n", "auth", "login", "--with-api-key", "--insecure-storage", "--profile", gridProfile, "--remote-url", remote)
@@ -285,6 +288,11 @@ func (h *gridHarness) runUntil(dir string, until func() bool, args ...string) (s
 	case stopped:
 		err = nil
 		h.e.T.Logf("%s: stopped after %s", line, elapsed)
+	case errors.Is(err, exec.ErrWaitDelay):
+		// The harness exited cleanly, but a process it started, such as a
+		// Windows shell, still held its output open.
+		err = nil
+		h.e.T.Logf("%s: ok in %s, output held open after exit", line, elapsed)
 	case err != nil:
 		err = fmt.Errorf("%s: %w after %s", line, err, elapsed)
 		h.e.T.Log(err)
@@ -354,8 +362,12 @@ func (e *e2eEnv) gridAssertNoAPIError(output string) {
 type gridScreen struct {
 	mu       sync.Mutex
 	terminal vt10x.Terminal
-	seen     []string
-	known    map[string]bool
+	// partial is the start of a character a read split, held until the next
+	// read completes it. The terminal reports a short write for it, which
+	// would stop the copy feeding the screen.
+	partial []byte
+	seen    []string
+	known   map[string]bool
 }
 
 func newGridScreen(cols, rows int) *gridScreen {
@@ -365,7 +377,22 @@ func newGridScreen(cols, rows int) *gridScreen {
 func (s *gridScreen) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n, err := s.terminal.Write(p)
+	data := append(s.partial, p...)
+	// A character is at most utf8.UTFMax bytes, so only the last few can be
+	// the start of one a read split.
+	complete := len(data)
+	for i := len(data) - 1; i >= 0 && i >= len(data)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				complete = i
+			}
+			break
+		}
+	}
+	s.partial = slices.Clone(data[complete:])
+	if _, err := s.terminal.Write(data[:complete]); err != nil {
+		return 0, err
+	}
 	for line := range strings.Lines(s.terminal.String()) {
 		line = strings.TrimRight(line, " \n")
 		if line != "" && !s.known[line] {
@@ -373,7 +400,7 @@ func (s *gridScreen) Write(p []byte) (int, error) {
 			s.seen = append(s.seen, line)
 		}
 	}
-	return n, err
+	return len(p), nil
 }
 
 // String is the screen as it is now.
@@ -401,12 +428,13 @@ func (e *e2eEnv) gridReadJSON(path string) map[string]any {
 }
 
 // gridReadWorkspaceFile returns a file the harness was asked to write,
-// without trailing newlines.
+// without a leading byte order mark or trailing newlines. On Windows a model
+// may write the file through PowerShell, which can add the mark.
 func (e *e2eEnv) gridReadWorkspaceFile(dir, name string) string {
 	e.T.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, name))
 	e.NoError(err, "reading %s, which the harness was asked to write", name)
-	return strings.TrimRight(string(data), "\r\n")
+	return strings.TrimRight(strings.TrimPrefix(string(data), string(rune(0xFEFF))), "\r\n")
 }
 
 // initGitRepo makes dir a git repository with a commit and an origin whose URL
@@ -494,8 +522,9 @@ func gridLevel(model gridModel) string {
 }
 
 // classify records the models setup configured, classed by what serves each
-// route on the e2e account. Routers are their own class and never picked, since
-// they resolve to a different model per request.
+// route on the e2e account. Only the route to [e2eModelAPI] is a Baseten route.
+// Routers are their own class and never picked, since they resolve to a
+// different model per request.
 func (h *gridHarness) classify(models []gridModel) {
 	h.e.T.Helper()
 	providers := map[string]string{}
@@ -512,7 +541,11 @@ func (h *gridHarness) classify(models []gridModel) {
 		if connection, ok := target["connection_id"].(string); ok {
 			kind = providers[connection]
 		}
-		classes[name] = gridTargetClasses[kind]
+		class := gridTargetClasses[kind]
+		if model, _ := target["model"].(string); class == gridBaseten && model != e2eModelAPI {
+			class = gridOther
+		}
+		classes[name] = class
 	}
 	for _, model := range models {
 		if model.class = classes[model.route]; model.class == "" {

@@ -66,6 +66,11 @@ var (
 	e2eRemoteURL = os.Getenv("BASETEN_E2E_TEST_REMOTE_URL")
 )
 
+// e2eModelAPI is the Model API every test that needs a Baseten-hosted model
+// uses. The e2e account must already have a Grid route targeting it, since the
+// grid tests use that route and never create one.
+const e2eModelAPI = "zai-org/GLM-5.3"
+
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }

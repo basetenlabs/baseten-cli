@@ -65,7 +65,16 @@ func (v openCodeVariant) test(e *e2eEnv) {
 // runs with a server of its own, rather than the user's shared one.
 func (v openCodeVariant) setUp(e *e2eEnv, fake *fakeGrid, args []string) *gridHarness {
 	e.T.Helper()
-	s := gridSetup{seed: map[string]string{"opencode.json": v.seed}, fake: fake, args: args}
+	// Before its first request, OpenCode 1 installs @opencode-ai/plugin into
+	// the config dir with an npm built into it, which takes minutes on CI. It
+	// skips that when node_modules exists and package-lock.json already lists
+	// the package. Setup's plugins don't import it, so an empty node_modules
+	// is enough.
+	s := gridSetup{seed: map[string]string{
+		"opencode.json":      v.seed,
+		"node_modules/.keep": "",
+		"package-lock.json":  `{"lockfileVersion": 3, "packages": {"": {"dependencies": {"@opencode-ai/plugin": "*"}}}}`,
+	}, fake: fake, args: args}
 	if v.opencode2 {
 		s.binary, s.prefix = e.requireOpenCode2Binary(), []string{"--standalone"}
 	} else {
@@ -252,9 +261,13 @@ func openCodeServedModel(e *e2eEnv) {
 		_, err = terminal.WriteString("\r")
 		e.NoError(err)
 	}
-	// tui prompts a TUI of its own until the screen shows until, and returns
-	// every line the screen showed and the routes asked for meanwhile.
-	tui := func(model, until string, env ...string) (string, []string) {
+	toast := []string{"Served model", auto, "→ qwen/Qwen3.6-Coder"}
+	// tui prompts a TUI of its own until it toasts or, once the route has
+	// answered, asks nothing more for 3 seconds. It returns every line the
+	// screen showed and the routes asked for meanwhile. The screen alone
+	// cannot tell, since the TUI may reopen the last session, which already
+	// shows the prompt and its reply.
+	tui := func(model string, env ...string) (string, []string) {
 		e.T.Helper()
 		before := len(f.received())
 		ctx, cancel := e.timeout(gridHarnessTimeout())
@@ -262,7 +275,15 @@ func openCodeServedModel(e *e2eEnv) {
 		terminal, screen, stop := launch(ctx, []string{"--standalone"}, env...)
 		defer stop()
 		submit(terminal, screen, model, "Read notes.txt and reply.")
-		await(screen, until)
+		asked, askedAt := before, time.Now()
+		e.EventuallyWithT(func(c *assert.CollectT) {
+			if n := len(f.received()); n != asked {
+				asked, askedAt = n, time.Now()
+			}
+			toasted := !slices.ContainsFunc(toast, func(part string) bool { return !strings.Contains(screen.Seen(), part) })
+			settled := asked > before && time.Since(askedAt) > 3*time.Second
+			assert.True(c, toasted || settled, "the route never answered\n%s", screen)
+		}, gridHarnessTimeout(), 100*time.Millisecond)
 		stop()
 		var models []string
 		for _, r := range f.received()[before:] {
@@ -271,8 +292,7 @@ func openCodeServedModel(e *e2eEnv) {
 		return screen.Seen(), models
 	}
 
-	toast := []string{"Served model", auto, "→ qwen/Qwen3.6-Coder"}
-	screen, models := tui(auto, toast[2])
+	screen, models := tui(auto)
 	e.NotContains(screen, "zai-org/GLM-5.3-Flash", "the intermediate tool step does not toast")
 	for _, part := range toast {
 		e.Contains(screen, part, "the TUI toasts the intelligent route and the model that served the final response")
@@ -281,7 +301,7 @@ func openCodeServedModel(e *e2eEnv) {
 	// primary route too.
 	e.Equal([]string{"e2e/auto", "e2e/auto", "e2e/auto"}, slices.DeleteFunc(models, func(model string) bool { return model != "e2e/auto" }))
 
-	screen, models = tui(auto, "Served reply.", "BASETEN_OPENCODE_SERVED_MODEL=0")
+	screen, models = tui(auto, "BASETEN_OPENCODE_SERVED_MODEL=0")
 	e.NotContains(screen, "Served model", "BASETEN_OPENCODE_SERVED_MODEL=0 turns the display off")
 	e.NotContains(screen, "qwen/Qwen3.6-Coder", "BASETEN_OPENCODE_SERVED_MODEL=0 turns the display off")
 	e.Contains(models, "e2e/auto")
@@ -322,7 +342,7 @@ func openCodeServedModel(e *e2eEnv) {
 	stop()
 
 	e.mustCLI("grid", "setup", "--harness", "opencode", "--config-dir", h.configDir, "--primary-route-id", "route-primary", "--yes")
-	screen, models = tui(primary, "Served reply.")
+	screen, models = tui(primary)
 	e.NotContains(screen, "Served model", "a route that is not intelligent shows nothing")
 	e.NotContains(screen, "qwen/Qwen3.6-Coder", "a route that is not intelligent shows nothing")
 	e.Contains(models, "e2e/primary")

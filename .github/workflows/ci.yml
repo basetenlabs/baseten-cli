@@ -78,5 +78,11 @@ jobs:
         if: env.BASETEN_E2E_TEST_API_KEY != ''
         # -v so each test and its step logs stream as the run progresses, which
         # shows where a hung run stopped. The tests wait on the network, not
-        # the CPU, so far more run at once than the runner has cores.
-        run: go -C internal/e2e-tests test -v -parallel 32 -timeout 12m ./...
+        # the CPU, so more run at once than the runner has cores. 16 keeps the
+        # run near its longest test.
+        run: go -C internal/e2e-tests test -v -parallel 16 -timeout 12m ./...
+        env:
+          # Windows runners default TEMP to a short 8.3 path (RUNNER~1), which
+          # Claude Code refuses to write in without asking.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}

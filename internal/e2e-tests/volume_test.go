@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -831,7 +832,13 @@ func (v *volumeLifecycle) Entries(e *e2eEnv) {
 		// Names are relative to what was listed, and a directory carries the
 		// trailing slash rather than a size.
 		e.Regexp(`nested/\s+directory\s+rwx`, out)
-		e.Regexp(`weights.bin\s+file\s+rw-r--r--`, out)
+		// Windows has no Unix permissions, so Go reports a writable file as
+		// readable and writable by everyone.
+		mode := "rw-r--r--"
+		if runtime.GOOS == "windows" {
+			mode = "rw-rw-rw-"
+		}
+		e.Regexp(`weights.bin\s+file\s+`+mode, out)
 	})
 
 	e.run("StatOneFile", func(e *e2eEnv) {
@@ -848,7 +855,11 @@ func (v *volumeLifecycle) Entries(e *e2eEnv) {
 		e.Equal("/nested/notes/why.md", resp.Path)
 		e.Equal("file", resp.Kind)
 		e.Equal(int64(len(e2eVolumeFiles["nested/notes/why.md"])), resp.SizeBytes)
-		e.Equal("0644", resp.Mode)
+		mode := "0644"
+		if runtime.GOOS == "windows" {
+			mode = "0666"
+		}
+		e.Equal(mode, resp.Mode)
 	})
 
 	e.run("StatANamespace", func(e *e2eEnv) {

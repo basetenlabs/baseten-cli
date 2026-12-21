@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// e2eModelAPI is a Model API that is always available to the e2e workspace.
-const e2eModelAPI = "labs/standard-testing"
-
 // TestE2EModelAPI exercises the model-api commands against a real backend.
 func TestE2EModelAPI(t *testing.T) {
 	e := newE2E(t)
