@@ -468,13 +468,37 @@ func TestCodexStoreInstall(t *testing.T) {
 		t.Setenv("USERPROFILE", home)
 		t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 		t.Setenv("CODEX_HOME", "")
+		storeBinary := filepath.Join(location, "app", "resources", "codex.exe")
 		detectExecer := &detectionExecer{binaries: map[string]any{"powershell": string(payload)}}
 		d, err := codexHarness{}.Detect(t.Context(), detectExecer, "")
 		require.NoError(t, err)
 		require.True(t, d.Installed)
-		require.Equal(t, []Install{desktop(filepath.Join(location, "app", "resources", "codex.exe"), "26.1215.8310.0")}, d.Installs)
+		require.Equal(t, []Install{desktop(storeBinary, "26.1215.8310.0")}, d.Installs)
 		require.Equal(t, []string{onPATH("powershell")}, detectExecer.executed)
+
+		dedupExecer := &fixedPathExecer{
+			claudeDesktopPackageExecer: claudeDesktopPackageExecer{outputs: map[string]string{
+				psCmd: string(payload) + "\r\n",
+				claudeDesktopPackageCommand(strings.ToUpper(storeBinary), "--version"): "0.1.0\n",
+			}},
+			paths: map[string]string{"codex": strings.ToUpper(storeBinary), "powershell": ps},
+		}
+		d, err = codexHarness{}.Detect(t.Context(), dedupExecer, "")
+		require.NoError(t, err)
+		require.Equal(t, []Install{cli(strings.ToUpper(storeBinary), "0.1.0")}, d.Installs)
 	}
+}
+
+type fixedPathExecer struct {
+	claudeDesktopPackageExecer
+	paths map[string]string
+}
+
+func (e *fixedPathExecer) LookPath(name string) (string, error) {
+	if p, ok := e.paths[name]; ok {
+		return p, nil
+	}
+	return "", exec.ErrNotFound
 }
 
 func TestCodexPrefersNewestDesktopCopy(t *testing.T) {

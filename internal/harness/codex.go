@@ -35,7 +35,7 @@ func (h codexHarness) Detect(ctx context.Context, execer Execer, dir string) (De
 		return d, err
 	}
 	if runtime.GOOS == "windows" {
-		if store, ok := codexStoreInstall(ctx, execer); ok {
+		if store, ok := codexStoreInstall(ctx, execer); ok && !slices.ContainsFunc(d.Installs, func(i Install) bool { return SamePath(i.Binary, store.Binary) }) {
 			d.Installs = append(d.Installs, store)
 			d.Installed = true
 		}
