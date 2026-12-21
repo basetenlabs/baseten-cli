@@ -849,7 +849,7 @@ func Test_Grid_Setup_NotInstalledFailsBeforeAPI(t *testing.T) {
 	case "linux":
 		want = "codex is not installed or not on PATH or in /usr/lib/chatgpt"
 	case "windows":
-		want = `codex is not installed or not on PATH or in %LOCALAPPDATA%\OpenAI\Codex\bin`
+		want = `codex is not installed or not on PATH or in %LOCALAPPDATA%\OpenAI\Codex\bin or the Microsoft Store app`
 	}
 	h.Require.Contains(h.Stderr.String(), want)
 	h.Require.Empty(api.Calls())
@@ -862,7 +862,7 @@ func Test_Grid_Setup_NotInstalledFailsBeforeAPI(t *testing.T) {
 	case "linux":
 		want = "opencode is not installed or not on PATH or in /opt/OpenCode or ~/.opencode/bin"
 	case "windows":
-		want = `opencode is not installed or not on PATH or in %LOCALAPPDATA%\Programs\@opencodedesktop`
+		want = `opencode is not installed or not on PATH or in %LOCALAPPDATA%\Programs\ai.opencode.desktop, %LOCALAPPDATA%\Programs\@opencodedesktop or ~\.opencode\bin`
 	}
 	h.Require.Contains(h.Stderr.String(), want)
 	h.Require.Empty(api.Calls())

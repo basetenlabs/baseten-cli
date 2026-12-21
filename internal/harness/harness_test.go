@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/basetenlabs/baseten-go/client/managementapi"
 	"github.com/stretchr/testify/require"
@@ -348,8 +349,7 @@ type desktopDetectionCase struct {
 	want     []Install
 	// goos lists the platforms where want applies. On other platforms the
 	// desktop installs are not looked for, so only the installs in elsewhere
-	// are found, and on Windows only the one on PATH. Empty means every
-	// platform.
+	// are found. Empty means every platform.
 	goos      []string
 	elsewhere []Install
 }
@@ -362,12 +362,6 @@ func testDesktopDetection(t *testing.T, h Harness, path string, cases []desktopD
 			want := tc.want
 			if len(tc.goos) > 0 && !slices.Contains(tc.goos, runtime.GOOS) {
 				want = tc.elsewhere
-				if runtime.GOOS == "windows" {
-					want = slices.DeleteFunc(slices.Clone(want), func(i Install) bool { return !strings.HasPrefix(i.Binary, onPATH("")) })
-					if len(want) == 0 {
-						want = nil
-					}
-				}
 			}
 			d, err := h.Detect(t.Context(), execer, "")
 			require.NoError(t, err)
@@ -442,6 +436,90 @@ func TestCodexDesktopDetectionWithoutHome(t *testing.T) {
 	d, err := codexHarness{}.Detect(t.Context(), execer, t.TempDir())
 	require.NoError(t, err)
 	require.Equal(t, runtime.GOOS == "darwin", d.Installed)
+}
+
+func TestCodexStoreInstall(t *testing.T) {
+	ps, err := fakeExecer{}.LookPath("powershell")
+	require.NoError(t, err)
+	psCmd := claudeDesktopPackageCommand(ps, "-NoProfile", "-Command", "Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 Version, InstallLocation | ConvertTo-Json -Compress")
+	location := filepath.Join(t.TempDir(), "WindowsApps", "OpenAI.Codex_26.1215.8310.0_x64__2p2nqsd0c76g0")
+	payload, err := json.Marshal(map[string]string{"Version": "26.1215.8310.0", "InstallLocation": location})
+	require.NoError(t, err)
+
+	execer := &claudeDesktopPackageExecer{outputs: map[string]string{psCmd: string(payload) + "\r\n"}}
+	got, ok := codexStoreInstall(t.Context(), execer)
+	require.True(t, ok)
+	require.Equal(t, desktop(filepath.Join(location, "app", "resources", "codex.exe"), "26.1215.8310.0"), got)
+	require.Equal(t, []string{psCmd}, execer.executed)
+
+	for _, output := range []string{"", "1.2.3\n", `{"Version":"26.1215.8310.0","InstallLocation":""}`} {
+		_, ok = codexStoreInstall(t.Context(), &claudeDesktopPackageExecer{outputs: map[string]string{psCmd: output}})
+		require.False(t, ok)
+	}
+
+	missing := &claudeDesktopPackageExecer{fakeExecer: fakeExecer{missing: true}}
+	_, ok = codexStoreInstall(t.Context(), missing)
+	require.False(t, ok)
+	require.Empty(t, missing.executed)
+
+	if runtime.GOOS == "windows" {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+		t.Setenv("CODEX_HOME", "")
+		storeBinary := filepath.Join(location, "app", "resources", "codex.exe")
+		detectExecer := &detectionExecer{binaries: map[string]any{"powershell": string(payload)}}
+		d, err := codexHarness{}.Detect(t.Context(), detectExecer, "")
+		require.NoError(t, err)
+		require.True(t, d.Installed)
+		require.Equal(t, []Install{desktop(storeBinary, "26.1215.8310.0")}, d.Installs)
+		require.Equal(t, []string{onPATH("powershell")}, detectExecer.executed)
+
+		dedupExecer := &fixedPathExecer{
+			claudeDesktopPackageExecer: claudeDesktopPackageExecer{outputs: map[string]string{
+				psCmd: string(payload) + "\r\n",
+				claudeDesktopPackageCommand(strings.ToUpper(storeBinary), "--version"): "0.1.0\n",
+			}},
+			paths: map[string]string{"codex": strings.ToUpper(storeBinary), "powershell": ps},
+		}
+		d, err = codexHarness{}.Detect(t.Context(), dedupExecer, "")
+		require.NoError(t, err)
+		require.Equal(t, []Install{cli(strings.ToUpper(storeBinary), "0.1.0")}, d.Installs)
+	}
+}
+
+type fixedPathExecer struct {
+	claudeDesktopPackageExecer
+	paths map[string]string
+}
+
+func (e *fixedPathExecer) LookPath(name string) (string, error) {
+	if p, ok := e.paths[name]; ok {
+		return p, nil
+	}
+	return "", exec.ErrNotFound
+}
+
+func TestCodexPrefersNewestDesktopCopy(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the desktop app copies its codex into LOCALAPPDATA only on Windows")
+	}
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	bin := filepath.Join(local, "OpenAI", "Codex", "bin")
+	stale := filepath.Join(bin, "0000000000000000", "codex.exe")
+	fresh := filepath.Join(bin, "ffffffffffffffff", "codex.exe")
+	flat := filepath.Join(bin, "codex.exe")
+	for i, binary := range []string{fresh, stale, flat} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o700))
+		require.NoError(t, os.WriteFile(binary, nil, 0o700))
+		at := time.Now().Add(-time.Duration(i) * time.Hour)
+		require.NoError(t, os.Chtimes(binary, at, at))
+	}
+	require.Equal(t, []string{fresh, stale, flat}, desktopCodexBinaries())
+	execer := &detectionExecer{binaries: map[string]any{stale: true, fresh: true, flat: true}}
+	require.Equal(t, fresh, codexBinary(execer))
 }
 
 // lookPathExecer resolves binaries like the real CLI does, and fakes only
@@ -1525,27 +1603,34 @@ func TestOpenCodeDesktopDetection(t *testing.T) {
 		return filepath.Join(root, app, "Contents", "Resources", "opencode-cli")
 	}
 	installed := filepath.Join(home, ".opencode", "bin", "opencode")
+	if runtime.GOOS == "windows" {
+		installed += ".exe"
+	}
 	desktopApp := bundled("/Applications", "OpenCode.app")
 	winOpenCode := filepath.Join(home, "AppData", "Local", "Programs", "@opencodedesktop", "resources", "opencode-cli.exe")
+	winRune := filepath.Join(home, "AppData", "Local", "Programs", "ai.opencode.desktop", "opencode-cli.exe")
+	winElectron := filepath.Join(home, "AppData", "Local", "Programs", "ai.opencode.desktop", "resources", "opencode-cli.exe")
 	one := func(binary string, goos string) desktopDetectionCase {
 		return desktopDetectionCase{name: binary, binaries: map[string]any{binary: true}, want: []Install{desktop(binary, "1.2.3")}, goos: []string{goos}}
 	}
 	darwin := map[string]any{"opencode": "1.0.0", desktopApp: "2.0.0", installed: "2.0.1"}
 	linux := map[string]any{"opencode": "1.0.0", linuxDesktopOpenCode: "2.0.0", installed: "2.0.1"}
-	windows := map[string]any{"opencode": "1.0.0", winOpenCode: "2.0.0"}
+	windows := map[string]any{"opencode": "1.0.0", winOpenCode: "2.0.0", installed: "2.0.1"}
 	testDesktopDetection(t, openCodeHarness{}, path, []desktopDetectionCase{
 		one(desktopApp, "darwin"),
 		one(bundled("/Applications", "OpenCode Beta.app"), "darwin"),
 		one(bundled(filepath.Join(home, "Applications"), "OpenCode.app"), "darwin"),
 		one(linuxDesktopOpenCode, "linux"),
 		one(winOpenCode, "windows"),
-		{name: "installed by desktop", binaries: map[string]any{installed: true}, want: []Install{cli(installed, "1.2.3")}, goos: []string{"darwin", "linux"}},
+		one(winRune, "windows"),
+		one(winElectron, "windows"),
+		{name: "installed by desktop", binaries: map[string]any{installed: true}, want: []Install{cli(installed, "1.2.3")}},
 		{name: "everything on darwin", binaries: darwin, want: []Install{cli(onPATH("opencode"), "1.0.0"), desktop(desktopApp, "2.0.0"), cli(installed, "2.0.1")}, goos: []string{"darwin"},
 			elsewhere: []Install{cli(onPATH("opencode"), "1.0.0"), cli(installed, "2.0.1")}},
 		{name: "everything on linux", binaries: linux, want: []Install{cli(onPATH("opencode"), "1.0.0"), desktop(linuxDesktopOpenCode, "2.0.0"), cli(installed, "2.0.1")}, goos: []string{"linux"},
 			elsewhere: []Install{cli(onPATH("opencode"), "1.0.0"), cli(installed, "2.0.1")}},
-		{name: "everything on windows", binaries: windows, want: []Install{cli(onPATH("opencode"), "1.0.0"), desktop(winOpenCode, "2.0.0")}, goos: []string{"windows"},
-			elsewhere: []Install{cli(onPATH("opencode"), "1.0.0")}},
+		{name: "everything on windows", binaries: windows, want: []Install{cli(onPATH("opencode"), "1.0.0"), desktop(winOpenCode, "2.0.0"), cli(installed, "2.0.1")}, goos: []string{"windows"},
+			elsewhere: []Install{cli(onPATH("opencode"), "1.0.0"), cli(installed, "2.0.1")}},
 		{name: "config alone is not an installation"},
 	})
 }

@@ -164,8 +164,12 @@ func (h openCodeHarness) Detect(ctx context.Context, execer Execer, dir string) 
 // is a CLI whether or not it is on PATH.
 func openCodeCandidates() []candidate {
 	candidates := append([]candidate{cliCandidate("opencode")}, desktopCandidates(desktopOpenCodeBinaries()...)...)
-	if home, err := os.UserHomeDir(); err == nil && runtime.GOOS != "windows" {
-		candidates = append(candidates, cliCandidate(filepath.Join(home, ".opencode", "bin", "opencode")))
+	if home, err := os.UserHomeDir(); err == nil {
+		binary := "opencode"
+		if runtime.GOOS == "windows" {
+			binary = "opencode.exe"
+		}
+		candidates = append(candidates, cliCandidate(filepath.Join(home, ".opencode", "bin", binary)))
 	}
 	return candidates
 }
@@ -183,7 +187,7 @@ func OpenCodeDesktopLocations() string {
 	case "linux":
 		return filepath.Dir(filepath.Dir(linuxDesktopOpenCode)) + " or ~/.opencode/bin"
 	case "windows":
-		return `%LOCALAPPDATA%\Programs\@opencodedesktop`
+		return `%LOCALAPPDATA%\Programs\ai.opencode.desktop, %LOCALAPPDATA%\Programs\@opencodedesktop or ~\.opencode\bin`
 	}
 	return ""
 }
@@ -207,6 +211,8 @@ func desktopOpenCodeBinaries() []string {
 	case "windows":
 		if local := windowsLocalAppData(); local != "" {
 			return []string{
+				filepath.Join(local, "Programs", "ai.opencode.desktop", "opencode-cli.exe"),
+				filepath.Join(local, "Programs", "ai.opencode.desktop", "resources", "opencode-cli.exe"),
 				filepath.Join(local, "Programs", "@opencodedesktop", "resources", "opencode-cli.exe"),
 				filepath.Join(local, "Programs", "OpenCode", "resources", "opencode-cli.exe"),
 			}
