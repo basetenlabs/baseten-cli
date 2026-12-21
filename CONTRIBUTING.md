@@ -51,13 +51,13 @@ Never publish the draft yourself. Releases are immutable: once published, nothin
 
 #### Approval
 
-Every release, stable or RC, needs approval from a member of [@basetenlabs/cli-release-approvers](https://github.com/orgs/basetenlabs/teams/cli-release-approvers) other than the person who published it. Nothing is uploaded until then. GitHub's notifications are easy to miss, so when the publish workflow's run is waiting for approval, a few minutes after you publish, send its link to an approver directly.
+Every release, stable or RC, needs approval from a member of [@basetenlabs/cli-release-approvers](https://github.com/orgs/basetenlabs/teams/cli-release-approvers) other than the person who pushed its tag. Nothing is attached or published until then. GitHub's notifications are easy to miss, so when the publish workflow's run is waiting for approval, a few minutes after you push the tag, send its link to an approver directly.
 
-To approve, open the publish workflow's run, select **Review deployments**, then `release`, and approve. Approvers may decline a release, for example when something on `main` isn't ready.
+To approve, open the publish workflow's run, select **Review deployments**, then `release`, and approve. Approvers may decline a release, for example when something on `main` isn't ready. A declined release stays an unpublished draft.
 
 #### Stable releases
 
-Only members of @basetenlabs/cli-release-approvers can publish stable releases.
+Only members of @basetenlabs/cli-release-approvers can push stable release tags.
 
 1. Save a draft release for a new `vX.Y.Z` tag, titled `vX.Y.Z`, with release notes in the format below, and tag `main`:
 
@@ -94,7 +94,7 @@ Highlights describe user-visible changes per command, briefly. Leave out interna
 
 #### Release candidates
 
-Anyone with write access can publish a release candidate for teams that need a build before the next stable release.
+Anyone with write access can cut a release candidate for teams that need a build before the next stable release.
 
 1. Save a draft release for a new `vX.Y.Z-rc.N` tag, marked as a pre-release and titled starting with `[UNSTABLE] vX.Y.Z-rc.N`, then tag the commit to build, on any branch:
 
