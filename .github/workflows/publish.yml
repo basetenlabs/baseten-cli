@@ -13,6 +13,10 @@ name: publish
 # - A stable release (vX.Y.Z) must be on main. It updates both formulas and
 #   opens the README pull request.
 
+# Name each run after the tag it publishes: workflow_run runs belong to main,
+# so without this the run, and its approval, show only main's latest commit.
+run-name: Publish ${{ github.event.workflow_run.head_branch }}
+
 on:
   workflow_run:
     workflows: [release]
@@ -34,7 +38,7 @@ jobs:
     steps:
       # Only the CI scripts, from the main commit this workflow file came from.
       # Never check out the tag here: anyone with write access can push one.
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
@@ -48,6 +52,7 @@ jobs:
           EVENT: ${{ github.event.workflow_run.event }}
           WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
           HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          BUILD_URL: ${{ github.event.workflow_run.html_url }}
         run: .github/scripts/check-release.sh
 
   # Checks the Windows binaries before anything is published.
@@ -59,7 +64,7 @@ jobs:
     steps:
       # Only the CI scripts, from the main commit this workflow file came from.
       # Never check out the tag here: anyone with write access can push one.
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
@@ -94,7 +99,7 @@ jobs:
     steps:
       # Only the CI scripts, from the main commit this workflow file came from.
       # Never check out the tag here: anyone with write access can push one.
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
@@ -120,13 +125,13 @@ jobs:
 
       - name: Generate a token scoped to homebrew-baseten
         id: app-token
-        uses: chainguard-actions/actions-create-github-app-token@15b37cc57a685e864ed64f9fd595932cdfc6ed2e # v3.3.0
+        uses: chainguard-actions/actions-create-github-app-token@11c2173ca040a75211c71905a0703f0e1be86385 # v3.5.0
         with:
           client-id: ${{ secrets.APP_HOMEBREW_UPDATER_CLIENT_ID }}
           private-key: ${{ secrets.APP_HOMEBREW_UPDATER_PRIVATE_KEY }}
           owner: basetenlabs
           repositories: homebrew-baseten
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           repository: basetenlabs/homebrew-baseten
           ref: main
@@ -139,7 +144,7 @@ jobs:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: ../.github/scripts/update-homebrew-tap.sh
 
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         if: ${{ needs.check.outputs.kind == 'stable' }}
         with:
           ref: main
