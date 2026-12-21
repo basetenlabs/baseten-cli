@@ -110,6 +110,36 @@ providers:
 	require.Contains(t, string(data), "*local")
 }
 
+func TestOMPPreservesCommentOnlyFiles(t *testing.T) {
+	h := ompHarness{}
+	models := settingsPath(t, h)
+	config := filepath.Join(filepath.Dir(models), "config.yml")
+	comments := map[string]string{
+		models: "# Personal providers\n# providers: {}", // No trailing newline.
+		config: "# My notes\n# theme: dark\n",
+	}
+	for path, text := range comments {
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	}
+	checkComments := func() {
+		t.Helper()
+		for path, text := range comments {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Contains(t, string(data), text, path)
+		}
+	}
+	setup(t, h, models, testRoutes(), Selection{})
+	checkComments()
+	// Refresh both files before removing the managed settings.
+	setup(t, h, models, testRoutes()[:2], Selection{Background: "acme/background"})
+	checkComments()
+	teardown(t, h, models)
+	checkComments()
+	require.Empty(t, load(t, models))
+	require.Empty(t, load(t, config))
+}
+
 func TestOMPPreservesYAMLOnlyValues(t *testing.T) {
 	h := ompHarness{}
 	path := settingsPath(t, h)

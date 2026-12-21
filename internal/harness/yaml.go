@@ -45,6 +45,12 @@ func encodeYAML(original []byte, settings map[string]any, paths [][]string) ([]b
 		output = &doc
 	}
 	var b bytes.Buffer
+	if len(doc.Content) == 0 && len(bytes.TrimSpace(original)) != 0 {
+		// The parser gives comment-only files no nodes. Leave a blank line so
+		// the comments belong to the document, not the first key we later remove.
+		b.Write(bytes.TrimRight(original, "\r\n"))
+		b.WriteString("\n\n")
+	}
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
 	if err := enc.Encode(output); err != nil {
