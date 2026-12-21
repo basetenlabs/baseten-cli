@@ -250,7 +250,7 @@ func commandOrgRoleDelete(ctx *CommandContext, flags *cmd.OrgRoleDeleteFlags) er
 	if err != nil {
 		return err
 	}
-	deleted, err := cl.API().DeleteAccessRoles(ctx, id)
+	deleted, err := cl.API().DeleteAccessRoles(ctx, id, managementapi.DeleteV1AccessRolesRoleIdParams{})
 	if err != nil {
 		return fmt.Errorf("deleting role %s: %w", id, err)
 	}
