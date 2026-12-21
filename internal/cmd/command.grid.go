@@ -772,7 +772,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 			if err != nil {
 				return err
 			}
-			if !harness.SamePath(d.Path, record.Config) {
+			if !harness.SameConfig(h.Name(), d.Path, record.Config) {
 				continue
 			}
 			status, err := h.Inspect(d)
@@ -783,6 +783,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 			if status.State == harness.StateNotConfigured {
 				continue
 			}
+			record.Config = d.Path
 			for _, u := range updates {
 				if ctx.Command.Flags().Changed(u.flag) && (u.harness == "" || u.harness == h.Name()) {
 					u.set(&record)
@@ -1557,7 +1558,7 @@ func gridUnusedHarnessKeys(ctx *CommandContext, selected []gridSelectedHarness) 
 			return nil, err
 		}
 		if slices.ContainsFunc(selected, func(s gridSelectedHarness) bool {
-			return s.Name() == h.Name() && harness.SamePath(s.detection.Path, d.Path)
+			return s.Name() == h.Name() && harness.SameConfig(h.Name(), s.detection.Path, d.Path)
 		}) {
 			continue
 		}
@@ -1588,7 +1589,7 @@ func gridProtectedHarnessCredentials(ctx *CommandContext, selected []gridSelecte
 	kept := false
 	for i, s := range selected {
 		record, ok := file.Harnesses[s.recordKey()]
-		if ok && record.CredentialSource == harness.CredentialSourceSession && harness.SamePath(record.Config, s.detection.Path) {
+		if ok && record.CredentialSource == harness.CredentialSourceSession && harness.SameConfig(s.Name(), record.Config, s.detection.Path) {
 			protected[i] = true
 			kept = true
 		}

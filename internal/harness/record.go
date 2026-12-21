@@ -72,6 +72,15 @@ func RecordKey(name, config string) string {
 	return OMP + ":" + dir
 }
 
+// SameConfig compares files except for omp, where either YAML extension
+// identifies the same profile in a given agent directory.
+func SameConfig(name, a, b string) bool {
+	if name == OMP {
+		return RecordKey(name, a) == RecordKey(name, b)
+	}
+	return SamePath(a, b)
+}
+
 // RecordsFor returns all configured profiles of a harness in a stable order.
 func (f RecordFile) RecordsFor(name string) []Record {
 	var records []Record

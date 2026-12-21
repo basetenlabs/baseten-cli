@@ -4801,6 +4801,40 @@ func Test_Grid_OMPProfileTeams(t *testing.T) {
 	token("team-b")
 }
 
+func Test_Grid_OMPRenamedModelsFile(t *testing.T) {
+	skipUnlessSupported(t)
+	for _, command := range []string{"sync", "teardown"} {
+		t.Run(command, func(t *testing.T) {
+			h, api := fakeGridAPI(t)
+			dir := t.TempDir()
+			// The mock API lists this session credential as a deletable Grid key.
+			store := configDirStore(t)
+			h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "alice", api.URL, "secret-team-a", true, nil))
+			h.Require.NoError(h.Execute("grid", "setup", "--harness", "omp", "--config-dir", dir, "--use-session-credential", "--yes"))
+			original := filepath.Join(dir, "models.yml")
+			renamed := filepath.Join(dir, "models.yaml")
+			h.Require.NoError(os.Rename(original, renamed))
+			if command == "sync" {
+				setHarnessRoutes(api, "acme/primary", "acme/new")
+				h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+				data, err := os.ReadFile(renamed)
+				h.Require.NoError(err)
+				h.Require.Contains(string(data), "acme/new")
+				records := harnessRecordFile(t).RecordsFor(harness.OMP)
+				h.Require.Len(records, 1)
+				h.Require.Equal(renamed, records[0].Config)
+			} else {
+				// The current session key no longer protects the installed key by value.
+				h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "alice", api.URL, "different-key", true, nil))
+				h.Require.NoError(h.Execute("grid", "teardown", "--harness", "omp", "--config-dir", dir, "--yes"))
+				h.Require.Zero(countCalls(api, "DELETE", "/v1/api_keys/secret-team-a"))
+				h.Require.Empty(harnessRecordFile(t).RecordsFor(harness.OMP))
+			}
+			h.Require.NoFileExists(original)
+		})
+	}
+}
+
 func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {
 	skipUnlessSupported(t)
 	h, api, _ := harnessDefaultsAPI(t, map[string]any{"omp": map[string]any{
