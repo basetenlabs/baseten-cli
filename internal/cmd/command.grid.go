@@ -356,7 +356,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 		if len(callable) == 0 {
 			return nil, fmt.Errorf("team %s has no routes that %s can call", team.Name, target.Name())
 		}
-		selection := gridHarnessRouteSelection(ctx, target, defaults[target.Name()], callable)
+		selection := gridHarnessRouteSelection(ctx, target.record, target.gridSelectedHarness, target.current, defaults, callable)
 		resolved, err := selection.Selection.Resolve(callable)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target.Name(), err)
@@ -379,21 +379,8 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 			targetHelper = &harness.Helper{Path: helper, Profile: target.record.Profile}
 		}
 		noOpenCodeServedModel := target.record.NoOpenCodeServedModel || !harness.HasOpenCode2(target.detection)
-		current, err := target.Prepare(target.detection.Path, harness.SortRoutesByProvider(callable), harness.PrepareOptions{
-			Selection:                 selection.Selection,
-			ExplicitPrimary:           !forSync && target.record.Route != "",
-			ExplicitBackground:        !forSync && target.record.BackgroundRoute != "",
-			Endpoint:                  endpoint,
-			Helper:                    targetHelper,
-			CLI:                       helper,
-			Installs:                  target.detection.Installs,
-			NoClaudeServedModel:       target.record.NoClaudeServedModel,
-			NoPiServedModel:           target.record.NoPiServedModel,
-			NoOpenCodeServedModel:     noOpenCodeServedModel,
-			GitContext:                target.record.GitContext,
-			ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache,
-			KeepChatGPTLogin:          target.record.KeepChatGPTLogin,
-		})
+		current, err := target.Prepare(target.detection.Path, harness.SortRoutesByProvider(callable), harness.PrepareOptions{Selection: selection.Selection, ExplicitPrimary: !forSync && target.record.Route != "", ExplicitBackground: !forSync && target.record.BackgroundRoute != "", Endpoint: endpoint, Helper: targetHelper, CLI: helper, Installs: target.detection.Installs, NoClaudeServedModel: target.record.NoClaudeServedModel, NoPiServedModel: target.record.NoPiServedModel, NoOpenCodeServedModel: noOpenCodeServedModel, GitContext: target.record.GitContext, ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache, KeepChatGPTLogin: target.record.KeepChatGPTLogin})
+
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target.Name(), err)
 		}
@@ -1152,7 +1139,7 @@ type gridHarnessSelection struct {
 const gridHarnessDefaultsTimeout = 5 * time.Second
 
 // Defaults are optional; only cancellation of setup is fatal.
-func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID string, targets []gridHarnessTarget) (map[string]*managementapi.GridHarnessModels, error) {
+func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID string, targets []gridHarnessTarget) (*managementapi.GridHarnessDefaults, error) {
 	needed := slices.ContainsFunc(targets, func(target gridHarnessTarget) bool {
 		return target.record.Route == "" || (target.record.BackgroundRoute == "" && target.HasBackgroundRole())
 	})
@@ -1170,19 +1157,39 @@ func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID 
 		ctx.VerboseLogf("No harness defaults: HTTP %d\n", re.StatusCode)
 		return nil, nil
 	case err != nil:
-		ctx.Warnf("could not read harness defaults, using CLI defaults where needed: %v", err)
+		ctx.Warnf("could not read harness defaults, using CLI defaults: %v", err)
 		return nil, nil
 	}
-	return gridModelsByHarness(&settings.HarnessDefaults), nil
+	return &settings.HarnessDefaults, nil
 }
 
-func gridModelsByHarness(defaults *managementapi.GridHarnessDefaults) map[string]*managementapi.GridHarnessModels {
-	return map[string]*managementapi.GridHarnessModels{
-		harness.Claude:   &defaults.ClaudeCode,
-		harness.OpenCode: &defaults.Opencode,
-		harness.Codex:    &defaults.Codex,
-		harness.Pi:       &defaults.Pi,
-		harness.OMP:      &defaults.Omp,
+func gridHarnessDefaultModels(defaults *managementapi.GridHarnessDefaults, harnessName string) map[string]*managementapi.GridHarnessModel {
+	if defaults == nil {
+		return nil
+	}
+	switch harnessName {
+	case harness.Claude:
+		// The API still names the harness claude_code.
+		return map[string]*managementapi.GridHarnessModel{
+			gridHarnessRolePrimary:    defaults.ClaudeCode.Primary,
+			gridHarnessRoleBackground: defaults.ClaudeCode.Background,
+		}
+	case harness.OpenCode:
+		return map[string]*managementapi.GridHarnessModel{
+			gridHarnessRolePrimary:    defaults.Opencode.Primary,
+			gridHarnessRoleBackground: defaults.Opencode.Background,
+		}
+	case harness.Codex:
+		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Codex.Primary}
+	case harness.Pi:
+		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Pi.Primary}
+	case harness.OMP:
+		return map[string]*managementapi.GridHarnessModel{
+			gridHarnessRolePrimary:    defaults.Omp.Primary,
+			gridHarnessRoleBackground: defaults.Omp.Background,
+		}
+	default:
+		panic(fmt.Sprintf("no harness defaults for harness %q", harnessName))
 	}
 }
 
@@ -1191,8 +1198,7 @@ func gridRouteAvailable(callable []harness.Route, name harness.RouteName) bool {
 }
 
 // Explicit flags take precedence over server defaults, then CLI defaults.
-func gridHarnessRouteSelection(ctx *CommandContext, target *gridHarnessTarget, models *managementapi.GridHarnessModels, callable []harness.Route) gridHarnessSelection {
-	record := target.record
+func gridHarnessRouteSelection(ctx *CommandContext, record harness.Record, choice gridSelectedHarness, current harness.Selection, defaults *managementapi.GridHarnessDefaults, callable []harness.Route) gridHarnessSelection {
 	s := gridHarnessSelection{
 		Selection: harness.Selection{
 			Primary:    record.Route,
@@ -1205,33 +1211,32 @@ func gridHarnessRouteSelection(ctx *CommandContext, target *gridHarnessTarget, m
 	}
 	// An unavailable omp configuration is not a request to clear modelRoles.tiny
 	// or replace modelRoles.default. Only keep routes still in the team catalog.
-	if target.Name() == harness.OMP && models == nil {
-		if s.Primary == "" && gridRouteAvailable(callable, target.current.Primary) {
-			s.Primary, s.primarySource = target.current.Primary, gridHarnessRouteFromCurrent
+	if choice.Name() == harness.OMP && defaults == nil {
+		if s.Primary == "" && gridRouteAvailable(callable, current.Primary) {
+			s.Primary, s.primarySource = current.Primary, gridHarnessRouteFromCurrent
 		}
-		if s.Background == "" && gridRouteAvailable(callable, target.current.Background) {
-			s.Background, s.backgroundSource = target.current.Background, gridHarnessRouteFromCurrent
+		if s.Background == "" && gridRouteAvailable(callable, current.Background) {
+			s.Background, s.backgroundSource = current.Background, gridHarnessRouteFromCurrent
 		}
 	}
-	if models == nil {
-		models = &managementapi.GridHarnessModels{}
-	}
+	models := gridHarnessDefaultModels(defaults, choice.Name())
 	if s.Primary == "" {
 		s.Primary, s.primarySource = callable[0].Name, gridHarnessRouteFromCLI
-		if name, source, ok := gridHarnessDefaultRoute(ctx, target.Name(), gridHarnessRolePrimary, models.Primary, callable); ok {
+		if name, source, ok := gridHarnessDefaultRoute(ctx, choice.Name(), gridHarnessRolePrimary, models, callable); ok {
 			s.Primary, s.primarySource = name, source
 		}
 	}
-	if s.Background == "" && target.HasBackgroundRole() {
+	if s.Background == "" && choice.HasBackgroundRole() {
 		s.backgroundSource = gridHarnessRouteFromCLI
-		if name, source, ok := gridHarnessDefaultRoute(ctx, target.Name(), gridHarnessRoleBackground, models.Background, callable); ok {
+		if name, source, ok := gridHarnessDefaultRoute(ctx, choice.Name(), gridHarnessRoleBackground, models, callable); ok {
 			s.Background, s.backgroundSource = name, source
 		}
 	}
 	return s
 }
 
-func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, model *managementapi.GridHarnessModel, callable []harness.Route) (harness.RouteName, string, bool) {
+func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, models map[string]*managementapi.GridHarnessModel, callable []harness.Route) (harness.RouteName, string, bool) {
+	model := models[role]
 	if model == nil {
 		return "", "", false
 	}
@@ -1878,13 +1883,12 @@ func outputGridTeamSettings(ctx *CommandContext, settings *managementapi.GridTea
 	ctx.Outputf("Per-member monthly limit USD:  %s\n", gridSettingText(settings.SpendLimit.PerMemberMonthlyLimitUsd))
 	ctx.Outputf("Team-wide monthly limit USD:   %s\n", gridSettingText(settings.SpendLimit.TeamWideMonthlyLimitUsd))
 	var rows [][]string
-	defaults := gridModelsByHarness(&settings.HarnessDefaults)
 	for _, h := range harness.All() {
-		models := defaults[h.Name()]
+		models := gridHarnessDefaultModels(&settings.HarnessDefaults, h.Name())
 		rows = append(rows, []string{
 			h.Name(),
-			gridTeamSettingsHarnessDefaultLabel(models.Primary, true),
-			gridTeamSettingsHarnessDefaultLabel(models.Background, h.HasBackgroundRole()),
+			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRolePrimary], true),
+			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRoleBackground], h.HasBackgroundRole()),
 		})
 	}
 	ctx.OutputTable(TableOutput{Headers: []string{"HARNESS", "PRIMARY", "BACKGROUND"}, Rows: rows})
