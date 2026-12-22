@@ -236,13 +236,39 @@ func TestOMPDefaultProfileIgnoresInheritedNamedDirectory(t *testing.T) {
 	require.Equal(t, filepath.Join(home, ".omp", "agent", "models.yml"), path)
 }
 
-func TestOMPThinkingSuffix(t *testing.T) {
-	for _, suffix := range []string{"inherit", "in", "off", "min", "lo", "med", "hi", "xhi", "ma", "max", "persistent", "pers", "auto"} {
-		require.True(t, ompThinkingSuffix(suffix), suffix)
+func TestOMPRouteSuffix(t *testing.T) {
+	h := ompHarness{}
+	path := settingsPath(t, h)
+	config := filepath.Join(filepath.Dir(path), "config.yml")
+	routes := []Route{
+		{Name: "acme/gpt", DisplayName: "GPT", TargetAPI: TargetAPIChatCompletions},
+		{Name: "acme/gpt:max", DisplayName: "GPT Max", TargetAPI: TargetAPIChatCompletions},
 	}
-	for _, suffix := range []string{"", "m", "h", "au", "none", "medium2", "other"} {
-		require.False(t, ompThinkingSuffix(suffix), suffix)
+	for _, tc := range []struct {
+		selector string
+		route    RouteName
+	}{
+		{"acme/gpt", "acme/gpt"},
+		{"acme/gpt:med", "acme/gpt"},
+		{"acme/gpt:max", "acme/gpt:max"},
+		{"acme/gpt:max:lo", "acme/gpt:max"},
+	} {
+		t.Run(tc.selector, func(t *testing.T) {
+			selector := "baseten-harness/" + tc.selector
+			save(t, config, map[string]any{"modelRoles": map[string]any{"default": selector, "tiny": selector}})
+			setup(t, h, path, routes, Selection{Primary: tc.route, Background: tc.route})
+			require.Equal(t, map[string]any{"default": selector, "tiny": selector}, load(t, config)["modelRoles"])
+			status, err := h.Inspect(Detection{Path: path, Installed: true})
+			require.NoError(t, err)
+			require.Equal(t, StateConfigured, status.State)
+			require.Equal(t, tc.route, status.DefaultRoute)
+			require.Equal(t, tc.route, status.BackgroundRoute)
+		})
 	}
+
+	// acme/gpt:max is its own route here, not acme/gpt with max thinking.
+	setup(t, h, path, routes, Selection{Primary: "acme/gpt"})
+	require.Equal(t, "baseten-harness/acme/gpt", get(load(t, config), ompDefaultPath).Data)
 }
 
 func TestOMPTinyRefresh(t *testing.T) {

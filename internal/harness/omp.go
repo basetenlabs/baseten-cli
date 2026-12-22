@@ -150,42 +150,31 @@ var (
 	ompTinyPath    = []string{"modelRoles", "tiny"}
 )
 
-// omp accepts unambiguous prefixes of at least two characters for thinking
-// levels. The special auto alias must be spelled out.
-func ompThinkingSuffix(s string) bool {
-	if s == "auto" {
-		return true
-	}
-	if len(s) < 2 {
-		return false
-	}
-	matches := 0
-	for _, level := range []string{"inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"} {
-		if strings.HasPrefix(level, s) {
-			matches++
-		}
-	}
-	return matches == 1
-}
-
 // Only a single Grid selector belongs to setup. A user's fallback list can
-// contain other providers, and a thinking suffix is not part of a route ID.
-func ompRoleRoute(settings map[string]any, path []string) RouteName {
+// contain other providers.
+func ompGridModel(settings map[string]any, path []string) RouteName {
 	selector, _ := get(settings, path).Data.(string)
 	name, ok := strings.CutPrefix(selector, providerID+"/")
 	if !ok || strings.Contains(name, ",") {
 		return ""
 	}
-	if i := strings.LastIndexByte(name, ':'); i > 0 && ompThinkingSuffix(name[i+1:]) {
-		name = name[:i]
-	}
 	return RouteName(name)
+}
+
+// A route name can itself end in something like ":max", so only treat the last
+// segment as omp's thinking suffix when the full name isn't a listed route.
+func ompRoleRoute(settings map[string]any, path []string, listed func(RouteName) bool) RouteName {
+	name := ompGridModel(settings, path)
+	if i := strings.LastIndexByte(string(name), ':'); i > 0 && !listed(name) && listed(name[:i]) {
+		return name[:i]
+	}
+	return name
 }
 
 func ompManagedPaths(settings map[string]any) [][]string {
 	var paths [][]string
 	for _, path := range [][]string{ompDefaultPath, ompTinyPath} {
-		if ompRoleRoute(settings, path) != "" {
+		if ompGridModel(settings, path) != "" {
 			paths = append(paths, path)
 		}
 	}
@@ -199,11 +188,14 @@ func (ompHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*
 	}
 	dir := filepath.Dir(path)
 	var warnings []string
+	listed := func(name RouteName) bool {
+		return slices.ContainsFunc(routes, func(r Route) bool { return r.Name == name })
+	}
 	settings, err := prepareSettings(ompYAMLPath(dir, "config"), nil, func(d map[string]any) ([]setting, error) {
 		var changes []setting
 		background := opts.Selection.Background
 		// Don't introduce Grid background requests into an otherwise non-Grid profile.
-		if !opts.ExplicitPrimary && !opts.ExplicitBackground && get(d, ompDefaultPath).Exists && ompRoleRoute(d, ompDefaultPath) == "" && !get(d, ompTinyPath).Exists {
+		if !opts.ExplicitPrimary && !opts.ExplicitBackground && get(d, ompDefaultPath).Exists && ompGridModel(d, ompDefaultPath) == "" && !get(d, ompTinyPath).Exists {
 			background = ""
 		}
 		for _, role := range []struct {
@@ -215,7 +207,7 @@ func (ompHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*
 			{ompDefaultPath, primary, opts.ExplicitPrimary, "--primary-route-id"},
 			{ompTinyPath, background, opts.ExplicitBackground, "--background-route-id"},
 		} {
-			current := ompRoleRoute(d, role.path)
+			current := ompRoleRoute(d, role.path, listed)
 			value := get(d, role.path)
 			switch {
 			case role.route == "":
@@ -273,24 +265,26 @@ func (ompHarness) Inspect(d Detection) (Status, error) {
 	if err != nil {
 		return r, err
 	}
-	r.DefaultRoute = ompRoleRoute(settings, ompDefaultPath)
-	r.BackgroundRoute = ompRoleRoute(settings, ompTinyPath)
+	labels := piModelLabels(models)
+	listed := func(name RouteName) bool {
+		_, ok := labels[string(name)]
+		return ok
+	}
+	r.DefaultRoute = ompRoleRoute(settings, ompDefaultPath, listed)
+	r.BackgroundRoute = ompRoleRoute(settings, ompTinyPath, listed)
 	r.managed(models, [][]string{piProviderPath})
 	r.managed(settings, ompManagedPaths(settings))
 	if r.State == StateNotConfigured {
 		return r, nil
 	}
-	labels := piModelLabels(models)
 	r.addRoutes(labels)
-	_, listed := labels[string(r.DefaultRoute)]
-	_, backgroundListed := labels[string(r.BackgroundRoute)]
 	key, _ := get(models, piCredentialPath).Data.(string)
 	switch {
 	case key == "" || len(labels) == 0:
 		r.State = StateIncomplete
 	case r.DefaultRoute == "":
 		r.State = StateInactive
-	case !listed || (r.BackgroundRoute != "" && !backgroundListed):
+	case !listed(r.DefaultRoute) || (r.BackgroundRoute != "" && !listed(r.BackgroundRoute)):
 		r.State = StateIncomplete
 	}
 	return r, nil
