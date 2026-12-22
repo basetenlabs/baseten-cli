@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -37,6 +38,13 @@ func OMPConfigPath(dir string) (string, error) {
 	return filepath.Abs(ompYAMLPath(dir, "models"))
 }
 
+var (
+	// Match omp's profile rules on every OS. Never fold an invalid name into another team's profile.
+	ompProfileName       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	ompReservedName      = regexp.MustCompile(`^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+	ErrInvalidOMPProfile = errors.New("invalid omp profile name; use a non-reserved lowercase name of up to 64 characters")
+)
+
 func ompAgentDir() (string, error) {
 	legacy := strings.TrimSpace(os.Getenv("PI_PROFILE"))
 	profile, ok := os.LookupEnv("OMP_PROFILE")
@@ -60,8 +68,8 @@ func ompAgentDir() (string, error) {
 		return configDir("", "PI_CODING_AGENT_DIR", root, "agent")
 	}
 	// Named profiles ignore PI_CODING_AGENT_DIR.
-	if !filepath.IsLocal(profile) || filepath.Base(profile) != profile || profile == "." {
-		return "", errors.New("invalid omp profile name; use --config-dir to select an agent directory")
+	if !ompProfileName.MatchString(profile) || strings.HasSuffix(profile, ".") || ompReservedName.MatchString(profile) {
+		return "", ErrInvalidOMPProfile
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -142,6 +150,24 @@ var (
 	ompTinyPath    = []string{"modelRoles", "tiny"}
 )
 
+// omp accepts unambiguous prefixes of at least two characters for thinking
+// levels. The special auto alias must be spelled out.
+func ompThinkingSuffix(s string) bool {
+	if s == "auto" {
+		return true
+	}
+	if len(s) < 2 {
+		return false
+	}
+	matches := 0
+	for _, level := range []string{"inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"} {
+		if strings.HasPrefix(level, s) {
+			matches++
+		}
+	}
+	return matches == 1
+}
+
 // Only a single Grid selector belongs to setup. A user's fallback list can
 // contain other providers, and a thinking suffix is not part of a route ID.
 func ompRoleRoute(settings map[string]any, path []string) RouteName {
@@ -150,11 +176,8 @@ func ompRoleRoute(settings map[string]any, path []string) RouteName {
 	if !ok || strings.Contains(name, ",") {
 		return ""
 	}
-	if i := strings.LastIndexByte(name, ':'); i >= 0 {
-		effort := name[i+1:]
-		if effort == "off" || effort == "auto" || reasoningRank(effort) >= 0 {
-			name = name[:i]
-		}
+	if i := strings.LastIndexByte(name, ':'); i > 0 && ompThinkingSuffix(name[i+1:]) {
+		name = name[:i]
 	}
 	return RouteName(name)
 }

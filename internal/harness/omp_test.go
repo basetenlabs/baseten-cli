@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -209,10 +210,17 @@ func TestOMPNamedProfile(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 	t.Setenv("PI_CONFIG_DIR", "")
-	t.Setenv("OMP_PROFILE", "work")
-	d, err := (ompHarness{}).Detect(t.Context(), fakeExecer{}, "")
-	require.NoError(t, err)
-	require.Equal(t, filepath.Join(home, ".omp", "profiles", "work", "agent", "models.yml"), d.Path)
+	for _, profile := range []string{"work", "2.dev-test_1", "console", "com10", strings.Repeat("a", 64)} {
+		t.Setenv("OMP_PROFILE", profile)
+		d, err := (ompHarness{}).Detect(t.Context(), fakeExecer{}, "")
+		require.NoError(t, err, profile)
+		require.Equal(t, filepath.Join(home, ".omp", "profiles", profile, "agent", "models.yml"), d.Path)
+	}
+	for _, profile := range []string{"Work", ".work", "-work", "work.", "work/dev", "work dev", "con", "aux.log", "lpt0", "com9.txt", strings.Repeat("a", 65)} {
+		t.Setenv("OMP_PROFILE", profile)
+		_, err := OMPConfigPath("")
+		require.ErrorContains(t, err, "invalid omp profile name", profile)
+	}
 }
 
 func TestOMPDefaultProfileIgnoresInheritedNamedDirectory(t *testing.T) {
@@ -226,6 +234,15 @@ func TestOMPDefaultProfileIgnoresInheritedNamedDirectory(t *testing.T) {
 	path, err := OMPConfigPath("")
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(home, ".omp", "agent", "models.yml"), path)
+}
+
+func TestOMPThinkingSuffix(t *testing.T) {
+	for _, suffix := range []string{"inherit", "in", "off", "min", "lo", "med", "hi", "xhi", "ma", "max", "persistent", "pers", "auto"} {
+		require.True(t, ompThinkingSuffix(suffix), suffix)
+	}
+	for _, suffix := range []string{"", "m", "h", "au", "none", "medium2", "other"} {
+		require.False(t, ompThinkingSuffix(suffix), suffix)
+	}
 }
 
 func TestOMPTinyRefresh(t *testing.T) {

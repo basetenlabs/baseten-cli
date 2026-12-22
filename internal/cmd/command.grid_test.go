@@ -4824,6 +4824,12 @@ func Test_Grid_OMPProfileTeams(t *testing.T) {
 		h.Require.Equal("token-"+team+"\n", h.Stdout.String())
 	}
 	work := setup("work", "team-a")
+	// Work and work would share one directory on a case-insensitive filesystem.
+	t.Setenv("OMP_PROFILE", "Work")
+	h.Require.Error(h.Execute("grid", "setup", "--harness", "omp", "--team", "team-b", "--yes"))
+	h.Require.Contains(h.Stderr.String(), "invalid omp profile name")
+	h.Require.Error(h.Execute("grid", "token", "--harness", "omp"))
+	h.Require.Contains(h.Stderr.String(), "invalid omp profile name")
 	personal := setup("personal", "team-b")
 	t.Setenv("OMP_PROFILE", "work")
 	token("team-a")
@@ -4856,6 +4862,19 @@ func Test_Grid_OMPProfileTeams(t *testing.T) {
 	h.Require.Empty(h.Stdout.String())
 	t.Setenv("OMP_PROFILE", "personal")
 	token("team-b")
+}
+
+func Test_Grid_InvalidOMPProfileDoesNotBlockOtherHarnesses(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api, _ := harnessDefaultsAPI(t, nil)
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "opencode", "--yes"))
+	t.Setenv("OMP_PROFILE", "Work")
+	h.Require.NoError(h.Execute("grid", "status"))
+	h.Require.Contains(h.Stdout.String(), "opencode: configured")
+	h.Require.Contains(h.Stderr.String(), "skipping omp: invalid omp profile name")
+	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "opencode", "--yes"))
+	h.Require.Contains(h.Stderr.String(), "keeping the Grid API key")
+	h.Require.Zero(countCalls(api, "DELETE", "/v1/api_keys/secret-team-a"))
 }
 
 func Test_Grid_OMPRenamedModelsFile(t *testing.T) {
@@ -4926,10 +4945,16 @@ func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "config.yml")
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "omp", "--config-dir", dir, "--yes"))
-	before, err := os.ReadFile(config)
-	h.Require.NoError(err)
-	h.Require.Contains(string(before), "baseten-harness/acme/gpt")
-	h.Require.Contains(string(before), "baseten-harness/acme/fast")
+	h.Require.Equal(map[string]any{
+		"default": "baseten-harness/acme/gpt", "tiny": "baseten-harness/acme/fast",
+	}, readHarnessSettings(t, "omp", config)["modelRoles"])
+
+	// omp also accepts abbreviated thinking levels on the selected routes.
+	before := "modelRoles:\n  default: baseten-harness/acme/gpt:med\n  tiny: baseten-harness/acme/fast:lo\n"
+	h.Require.NoError(os.WriteFile(config, []byte(before), 0o600))
+	h.Require.NoError(h.Execute("grid", "status", "--harness", "omp", "--config-dir", dir))
+	h.Require.Contains(h.Stdout.String(), "omp: configured")
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
 
 	// A settings outage should not stop catalog refresh or turn defaults into pins.
 	setHarnessRoutes(api, "acme/primary", "acme/gpt", "acme/fast", "acme/new")
@@ -4941,7 +4966,7 @@ func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {
 	h.Require.Contains(h.Stderr.String(), "could not read harness defaults")
 	after, err := os.ReadFile(config)
 	h.Require.NoError(err)
-	h.Require.Equal(string(before), string(after))
+	h.Require.Equal(before, string(after))
 	models, err := os.ReadFile(harnessSettingsFile("omp", dir))
 	h.Require.NoError(err)
 	h.Require.Contains(string(models), "acme/new")
@@ -4955,7 +4980,7 @@ func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {
 	setHarnessRoutes(api, "acme/primary", "acme/fast", "acme/new")
 	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
 	h.Require.Equal(map[string]any{
-		"default": "baseten-harness/acme/primary", "tiny": "baseten-harness/acme/fast",
+		"default": "baseten-harness/acme/primary", "tiny": "baseten-harness/acme/fast:lo",
 	}, readHarnessSettings(t, "omp", config)["modelRoles"])
 
 	// A successful lookup can change the default and explicitly clear the background route.

@@ -117,6 +117,10 @@ func gridSelectHarnesses(ctx *CommandContext, flags cmd.GridHarnessFlags, setup 
 			continue
 		}
 		d, err := h.Detect(ctx, ctx.Execer(), flags.ConfigDir)
+		if !explicit && errors.Is(err, harness.ErrInvalidOMPProfile) {
+			ctx.Warnf("skipping omp: %v", err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1562,6 +1566,10 @@ func gridUnusedHarnessKeys(ctx *CommandContext, selected []gridSelectedHarness) 
 			break
 		}
 		d, err := h.Detect(ctx, ctx.Execer(), "")
+		if errors.Is(err, harness.ErrInvalidOMPProfile) {
+			ctx.Warnf("keeping the Grid API key, since omp settings can't be checked: %v", err)
+			return nil, nil
+		}
 		if err != nil {
 			return nil, err
 		}
