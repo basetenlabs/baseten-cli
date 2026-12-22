@@ -22,6 +22,12 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/basetenlabs/baseten-cli/internal/cmd.Version={{.Version}}
+    # Authenticode-signs baseten.exe before it is archived and checksummed.
+    # A no-op for other operating systems and outside the release workflow.
+    hooks:
+      post:
+        - cmd: bash ./.github/scripts/sign-windows.sh "{{ .Os }}" "{{ .Path }}"
+          output: true
 
 archives:
   - id: baseten
@@ -40,52 +46,9 @@ checksum:
 changelog:
   disable: true
 
-release:
-  github:
-    owner: basetenlabs
-    name: baseten-cli
-  draft: false
-  prerelease: auto
-  # Keep the title of the existing release, which the release workflow
-  # validated, instead of overwriting it with the tag.
-  name_template: '{{ envOrDefault "RELEASE_TITLE" .Tag }}'
-
-# Publishes Formula/baseten.rb to the basetenlabs/homebrew-baseten tap on each
-# stable release, and Formula/baseten-rc.rb on every release including RCs.
-# Both install the `baseten` binary, so they conflict. Uses the deprecated
-# `brews` (formula) rather than `homebrew_casks` because the formula installs
-# on both macOS and Linuxbrew.
-brews:
-  - name: baseten
-    repository:
-      owner: basetenlabs
-      name: homebrew-baseten
-      branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    directory: Formula
-    homepage: "https://github.com/basetenlabs/baseten-cli"
-    description: "CLI for Baseten"
-    license: MIT
-    skip_upload: auto
-    conflicts:
-      - baseten-rc
-    test: |
-      system "#{bin}/baseten", "--version"
-  - name: baseten-rc
-    repository:
-      owner: basetenlabs
-      name: homebrew-baseten
-      branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    directory: Formula
-    homepage: "https://github.com/basetenlabs/baseten-cli"
-    description: "CLI for Baseten, including unstable release candidates"
-    license: MIT
-    skip_upload: false
-    conflicts:
-      - baseten
-    test: |
-      system "#{bin}/baseten", "--version"
+# GoReleaser doesn't publish anything: release.yml runs it with
+# --skip=publish, and publish.yml uploads the archives and writes the Homebrew
+# formulas.
 
 # TODO: Publish a Docker image to the official Baseten Docker Hub namespace.
 # dockers:

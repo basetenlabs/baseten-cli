@@ -1,89 +1,88 @@
 name: release
 
+# Builds and signs a release when its tag is pushed, and saves the archives
+# and checksums as an artifact of this run. publish.yml then checks and
+# publishes them, and updates the Homebrew tap (see there).
+#
+# GitHub runs this workflow from the tagged commit. Anyone with write access
+# can create an RC tag on any branch, so this workflow holds no publishing
+# credentials: it can only read the repository and sign Windows binaries.
+
 on:
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  goreleaser:
+  build:
     runs-on: ubuntu-latest
+    # The github-action-signer Azure identity trusts only jobs in this
+    # environment. It has no reviewers, so RCs are signed too.
+    environment: signing
+    permissions:
+      contents: read
+      id-token: write # Azure login through GitHub OIDC
+    env:
+      WINDOWS_SIGNING: required
+      ARTIFACT_SIGNING_ENDPOINT: https://eus.codesigning.azure.net
+      ARTIFACT_SIGNING_ACCOUNT: baseten-cli
+      ARTIFACT_SIGNING_PROFILE: baseten-cli
+      JSIGN_VERSION: "7.6"
+      JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
     steps:
-      # Fail before building anything unless the tag, the prerelease checkbox,
-      # and the title agree, so an RC never becomes "Latest" or updates the
-      # stable formula.
-      - name: Check the release matches the tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          if ! RELEASE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,name); then
-            echo "No GitHub release for $TAG. Create the release in GitHub, which creates the tag, instead of pushing a tag."
-            exit 1
-          fi
-          IS_PRERELEASE=$(jq -r .isPrerelease <<<"$RELEASE")
-          NAME=$(jq -r .name <<<"$RELEASE")
-          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-            if [[ "$IS_PRERELEASE" != true || "$NAME" != "[UNSTABLE] $TAG"* ]]; then
-              echo "$TAG is a prerelease tag, so the release must be marked as a pre-release with a title starting with \"[UNSTABLE] $TAG\"."
-              exit 1
-            fi
-          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            if [[ "$IS_PRERELEASE" == true || "$NAME" != "$TAG" ]]; then
-              echo "$TAG is a stable tag, so the release must not be marked as a pre-release and must be titled \"$TAG\"."
-              exit 1
-            fi
-          else
-            echo "$TAG is not a vX.Y.Z or vX.Y.Z-rc.N tag."
-            exit 1
-          fi
-          # GoReleaser sets the release title from release.name_template,
-          # which keeps this one.
-          echo "RELEASE_TITLE=$NAME" >> "$GITHUB_ENV"
-
-      - uses: chainguard-actions/actions-checkout@31bbccf724702f8a0dc7a3ed7db8fcca2066babc # v4.4.0
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: chainguard-actions/actions-setup-go@320f6f2294d8e82641a27424fb8def0a2a1e80e6 # v5.6.0
+      - uses: chainguard-actions/actions-setup-go@653fb0ad2513758bae09b6d1e1939a17fe9e5e00 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Generate a token scoped to homebrew-baseten
-        id: app-token
-        uses: chainguard-actions/actions-create-github-app-token@15b37cc57a685e864ed64f9fd595932cdfc6ed2e # v3.3.0
+      # Signs in as the github-action-signer managed identity, whose only role
+      # is Artifact Signing Certificate Profile Signer on baseten-cli/baseten-cli.
+      - name: Log in to Azure for code signing
+        uses: chainguard-actions/azure-login@f6e054b80e07171e0644d0bb0902d33bb660c4c6 # v3.1.1
         with:
-          client-id: ${{ secrets.APP_HOMEBREW_UPDATER_CLIENT_ID }}
-          private-key: ${{ secrets.APP_HOMEBREW_UPDATER_PRIVATE_KEY }}
-          owner: basetenlabs
-          repositories: homebrew-baseten
+          client-id: 66133a8d-2792-44e3-93e6-00017a3616b4
+          tenant-id: 68e160f5-4774-42e2-a8e4-aa2f96422477
+          allow-no-subscriptions: true
+      # Get the signing token right after login: az holds GitHub's OIDC token,
+      # which expires five minutes after it is issued, so asking for it later
+      # (after the builds) can fail. Doing it once also avoids two concurrent
+      # build hooks sharing az's token cache. Logging out afterwards leaves no
+      # Azure session for later steps; the token is only passed to GoReleaser.
+      - name: Get an Artifact Signing token
+        id: signing-token
+        run: |
+          token="$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)"
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          az logout
+          az account clear
+      - name: Download jsign
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/jsign.jar" \
+            "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
+          echo "${JSIGN_SHA256}  $RUNNER_TEMP/jsign.jar" | sha256sum --check
+          echo "JSIGN_JAR=$RUNNER_TEMP/jsign.jar" >> "$GITHUB_ENV"
+
+      # Builds, signs, archives and checksums without publishing anything.
       - uses: chainguard-actions/goreleaser-goreleaser-action@0e236da93b36df8d970858ee54627745eb28fa62 # v7.3.0
         with:
-          version: latest
-          args: release --clean
+          # Pinned: this step can sign as Baseten, so it must not pick up a new
+          # GoReleaser release unreviewed.
+          version: v2.20.3
+          args: release --clean --skip=publish
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ steps.app-token.outputs.token }}
+          ARTIFACT_SIGNING_TOKEN: ${{ steps.signing-token.outputs.token }}
 
-      - name: Open a README version-bump pull request
-        if: ${{ !contains(github.ref_name, '-') }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch --quiet origin main
-          git checkout --quiet -B "readme-$TAG" origin/main
-          sed -i "s|releases/download/v[0-9][0-9.]*/baseten_[0-9][0-9.]*_|releases/download/$TAG/baseten_${VERSION}_|g" README.md
-          if git diff --quiet README.md; then
-            echo "README already references $TAG"
-            exit 0
-          fi
-          git add README.md
-          git commit -m "Point the README install links at $TAG"
-          git push origin "HEAD:readme-$TAG"
-          gh pr create --title "Point the README install links at $TAG"             --body "Automated follow-up to the $TAG release: the release-verification CI check fails on every PR until the README references the newest release."             --reviewer "${GITHUB_TRIGGERING_ACTOR}"
+      - uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 1
