@@ -1153,35 +1153,15 @@ const gridHarnessDefaultsTimeout = 5 * time.Second
 
 // Defaults are optional; only cancellation of setup is fatal.
 func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID string, targets []gridHarnessTarget) (map[string]*managementapi.GridHarnessModels, error) {
-	var needed, preserveOMP bool
-	for _, t := range targets {
-		needPrimary := t.record.Route == ""
-		needBackground := t.record.BackgroundRoute == "" && t.HasBackgroundRole()
-		if !needPrimary && !needBackground {
-			continue
-		}
-		needed = true
-		if t.Name() == harness.OMP && ((needPrimary && t.current.Primary != "") || (needBackground && t.current.Background != "")) {
-			preserveOMP = true
-			break
-		}
-	}
+	needed := slices.ContainsFunc(targets, func(target gridHarnessTarget) bool {
+		return target.record.Route == "" || (target.record.BackgroundRoute == "" && target.HasBackgroundRole())
+	})
 	if !needed {
 		return nil, nil
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, gridHarnessDefaultsTimeout)
 	defer cancel()
-	var defaults map[string]*managementapi.GridHarnessModels
-	var err error
-	if preserveOMP {
-		defaults, err = getGridOMPSyncDefaults(requestCtx, api, teamID)
-	} else {
-		var settings *managementapi.GridTeamSettings
-		settings, err = api.GetGridTeamSettings(requestCtx, managementapi.GetV1GridTeamSettingsParams{TeamId: &teamID})
-		if err == nil {
-			defaults = gridModelsByHarness(&settings.HarnessDefaults)
-		}
-	}
+	settings, err := api.GetGridTeamSettings(requestCtx, managementapi.GetV1GridTeamSettingsParams{TeamId: &teamID})
 	var re *managementapi.ResponseError
 	switch {
 	case ctx.Err() != nil:
@@ -1193,7 +1173,7 @@ func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID 
 		ctx.Warnf("could not read harness defaults, using CLI defaults where needed: %v", err)
 		return nil, nil
 	}
-	return defaults, nil
+	return gridModelsByHarness(&settings.HarnessDefaults), nil
 }
 
 func gridModelsByHarness(defaults *managementapi.GridHarnessDefaults) map[string]*managementapi.GridHarnessModels {
@@ -1204,30 +1184,6 @@ func gridModelsByHarness(defaults *managementapi.GridHarnessDefaults) map[string
 		harness.Pi:       &defaults.Pi,
 		harness.OMP:      &defaults.Omp,
 	}
-}
-
-// The SDK decodes both omitted omp defaults and explicitly cleared roles as
-// zero values. Only sync of an existing omp selection needs to tell them apart.
-func getGridOMPSyncDefaults(ctx context.Context, api *managementapi.Client, teamID string) (map[string]*managementapi.GridHarnessModels, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api.BaseURL+"/v1/grid/team_settings", nil)
-	if err != nil {
-		return nil, err
-	}
-	query := req.URL.Query()
-	query.Set("team_id", teamID)
-	req.URL.RawQuery = query.Encode()
-	settings, err := getGridHarnessJSON[struct {
-		HarnessDefaults map[string]*managementapi.GridHarnessModels `json:"harness_defaults"`
-	}](api, req)
-	if err != nil {
-		return nil, err
-	}
-	defaults := settings.HarnessDefaults
-	// Other harnesses can share this sync request. The API still names Claude claude_code.
-	if defaults != nil {
-		defaults[harness.Claude] = defaults["claude_code"]
-	}
-	return defaults, nil
 }
 
 func gridRouteAvailable(callable []harness.Route, name harness.RouteName) bool {

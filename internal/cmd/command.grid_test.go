@@ -4911,7 +4911,7 @@ func Test_Grid_OMPRenamedModelsFile(t *testing.T) {
 	}
 }
 
-func Test_Grid_Sync_OMPOmittedAndClearedDefaults(t *testing.T) {
+func Test_Grid_Sync_OMPClearedDefaults(t *testing.T) {
 	skipUnlessSupported(t)
 	h, api, root := harnessDefaultsAPI(t, map[string]any{"omp": map[string]any{
 		"primary": harnessDefaultsModel("acme/gpt"), "background": harnessDefaultsModel("acme/fast"),
@@ -4920,21 +4920,17 @@ func Test_Grid_Sync_OMPOmittedAndClearedDefaults(t *testing.T) {
 	h.Require.Contains(strings.Join(strings.Fields(h.Stdout.String()), " "), "omp acme/gpt (team) acme/fast (team)")
 	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--harness", "omp", "--yes"))
 
-	// A response with no omp entry still updates other harnesses on the same team.
-	defaults := map[string]any{"claude_code": map[string]any{"primary": harnessDefaultsModel("acme/claude")}}
-	api.SetRoute("GET", harnessDefaultsPath, 200, harnessDefaultsBody(defaults))
+	// Explicitly clearing both roles restores the CLI primary and omp's own tiny fallback.
+	api.SetRoute("GET", harnessDefaultsPath, 200, harnessDefaultsBody(map[string]any{
+		"claude_code": map[string]any{"primary": harnessDefaultsModel("acme/claude")},
+		"omp":         map[string]any{"primary": nil, "background": nil},
+	}))
 	calls := countCalls(api, "GET", harnessDefaultsPath)
 	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
 	h.Require.Equal(calls+1, countCalls(api, "GET", harnessDefaultsPath))
 	routes := harnessSetupRoutes(t, root)
 	h.Require.Equal("acme/claude", routes["claude"][0])
-	h.Require.Equal([2]string{"acme/gpt", "acme/fast"}, routes["omp"])
-
-	// Explicitly clearing both roles restores the CLI primary and omp's own tiny fallback.
-	defaults["omp"] = map[string]any{"primary": nil, "background": nil}
-	api.SetRoute("GET", harnessDefaultsPath, 200, harnessDefaultsBody(defaults))
-	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
-	h.Require.Equal([2]string{"acme/primary", ""}, harnessSetupRoutes(t, root)["omp"])
+	h.Require.Equal([2]string{"acme/primary", ""}, routes["omp"])
 }
 
 func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {

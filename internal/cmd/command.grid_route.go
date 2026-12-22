@@ -344,11 +344,6 @@ func getGridHarnessRoutesPage(ctx context.Context, api *managementapi.Client, te
 		query.Set("cursor", *cursor)
 	}
 	req.URL.RawQuery = query.Encode()
-	return getGridHarnessJSON[gridHarnessRoutesPage](api, req)
-}
-
-// Read route aliases and preserve field presence where the SDK does not.
-func getGridHarnessJSON[T any](api *managementapi.Client, req *http.Request) (*T, error) {
 	for key, values := range api.Headers {
 		for _, value := range values {
 			req.Header.Add(key, value)
@@ -370,11 +365,11 @@ func getGridHarnessJSON[T any](api *managementapi.Client, req *http.Request) (*T
 	if err != nil {
 		return nil, err
 	}
-	var result T
-	if err := json.Unmarshal(body, &result); err != nil {
+	var page gridHarnessRoutesPage
+	if err := json.Unmarshal(body, &page); err != nil {
 		return nil, err
 	}
-	return &result, nil
+	return &page, nil
 }
 
 func listGridHarnessRoutes(ctx context.Context, api *managementapi.Client, teamID *string) ([]gridHarnessRoute, error) {
