@@ -593,7 +593,7 @@ func load(t *testing.T, path string) map[string]any {
 
 func save(t *testing.T, path string, d map[string]any) {
 	t.Helper()
-	b, err := encodeConfig(path, d)
+	b, err := encodeConfig(path, d, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, b, 0o600))
@@ -627,8 +627,8 @@ func TestSetupRefreshAndTeardownKeepUnrelatedSettings(t *testing.T) {
 
 			teardown(t, h, path)
 			want := map[string]any{"theme": "light", "user-added": "keep"}
-			if h.Name() == Pi {
-				// Pi's default model is in settings.json, so setup leaves this file's model alone.
+			if h.Name() == Pi || h.Name() == OMP {
+				// The default model lives in a separate settings file.
 				want["model"] = "original-model"
 			}
 			require.Equal(t, want, load(t, path))
@@ -663,7 +663,7 @@ func TestCredential(t *testing.T) {
 }
 
 func TestHelperCredential(t *testing.T) {
-	for _, h := range []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}} {
+	for _, h := range []Harness{claudeHarness{}, codexHarness{}, openCodeHarness{}, piHarness{}, ompHarness{}} {
 		t.Run(h.Name(), func(t *testing.T) {
 			path := settingsPath(t, h)
 			setup(t, h, path, testRoutes(), Selection{})
@@ -1117,6 +1117,8 @@ func TestUnsupportedSelectionsAreRejected(t *testing.T) {
 		{piHarness{}, Selection{Background: "acme/background"}},
 		{piHarness{}, Selection{Subagent: "acme/subagent"}},
 		{piHarness{}, Selection{Fallback: "acme/fallback"}},
+		{ompHarness{}, Selection{Subagent: "acme/subagent"}},
+		{ompHarness{}, Selection{Fallback: "acme/fallback"}},
 	} {
 		t.Run(fmt.Sprintf("%s/%+v", tc.h.Name(), tc.s), func(t *testing.T) {
 			_, err := tc.h.Prepare(settingsPath(t, tc.h), testRoutes(), PrepareOptions{Selection: tc.s, Endpoint: testEndpoint})
@@ -1763,6 +1765,7 @@ func TestClientHeaderNamesHarness(t *testing.T) {
 		Codex:    {"model_providers", providerID, "http_headers", clientHeader},
 		OpenCode: {"provider", providerID, "options", "headers", clientHeader},
 		Pi:       {"providers", providerID, "headers", clientHeader},
+		OMP:      {"providers", providerID, "headers", clientHeader},
 	}
 	for _, h := range All() {
 		t.Run(h.Name(), func(t *testing.T) {
@@ -1815,7 +1818,7 @@ func TestDetect(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	for _, env := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR"} {
+	for _, env := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_PROFILE"} {
 		t.Setenv(env, "")
 	}
 	custom := t.TempDir()
@@ -1828,11 +1831,12 @@ func TestDetect(t *testing.T) {
 		{codexHarness{}, "CODEX_HOME", filepath.Join(home, ".codex", "config.toml"), filepath.Join(custom, "config.toml")},
 		{openCodeHarness{}, "XDG_CONFIG_HOME", filepath.Join(home, ".config", "opencode", "opencode.json"), filepath.Join(custom, "opencode", "opencode.json")},
 		{piHarness{}, "PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent", "models.json"), filepath.Join(custom, "models.json")},
+		{ompHarness{}, "PI_CODING_AGENT_DIR", filepath.Join(home, ".omp", "agent", "models.yml"), filepath.Join(custom, "models.yml")},
 	} {
 		t.Run(tc.h.Name(), func(t *testing.T) {
 			d, err := tc.h.Detect(t.Context(), fakeExecer{}, "")
 			require.NoError(t, err)
-			binary := map[string]string{Claude: "claude", Codex: "codex", OpenCode: "opencode", Pi: "pi"}[tc.h.Name()]
+			binary := map[string]string{Claude: "claude", Codex: "codex", OpenCode: "opencode", Pi: "pi", OMP: "omp"}[tc.h.Name()]
 			want := Detection{Name: tc.h.Name(), Path: tc.defaultPath, Installed: true,
 				Installs: []Install{cli(filepath.Join(string(filepath.Separator), "fake", binary), "1.2.3")}}
 			require.Equal(t, want, d)

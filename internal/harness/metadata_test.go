@@ -163,7 +163,7 @@ func TestReasoningBoundsSkipNone(t *testing.T) {
 	require.Nil(t, high)
 }
 
-func TestMaxEffortOnlyForClaudeCodeAndPi(t *testing.T) {
+func TestHarnessMaxEffort(t *testing.T) {
 	r := testRoute("acme/primary", "Primary")
 	r.ReasoningLevels = []string{"none", "low", "high", "xhigh", "max"}
 	claude := settingsPath(t, claudeHarness{})
@@ -191,6 +191,12 @@ func TestMaxEffortOnlyForClaudeCodeAndPi(t *testing.T) {
 	require.Equal(t, map[string]any{
 		"off": "none", "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": "xhigh", "max": "max",
 	}, model["thinkingLevelMap"])
+
+	omp := settingsPath(t, ompHarness{})
+	setup(t, ompHarness{}, omp, []Route{r}, Selection{})
+	model = get(load(t, omp), piProviderPath).Data.(map[string]any)["models"].([]any)[0].(map[string]any)
+	require.Equal(t, []any{"low", "high", "xhigh", "max"}, get(model, []string{"thinking", "efforts"}).Data)
+	require.Equal(t, "none-effort", get(model, []string{"compat", "reasoningDisableMode"}).Data)
 }
 
 func TestPiAdaptiveThinking(t *testing.T) {

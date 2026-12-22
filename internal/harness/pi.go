@@ -65,34 +65,40 @@ func (piHarness) SupportsSubagent() bool { return false }
 
 func (piHarness) SupportsHelper(Detection) bool { return true }
 
-func (piHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*Plan, error) {
+// Pi and omp share the provider layout and credential helper convention, but
+// use different model metadata, file formats, and default model settings.
+func preparePiModels(path, client string, routes []Route, opts PrepareOptions) (*Plan, RouteName, error) {
 	s, endpoint, helper := opts.Selection, opts.Endpoint, opts.Helper
 	switch {
-	case s.Background != "":
-		return nil, errors.New("--background-route-id is supported only for Claude Code and OpenCode")
+	case client != OMP && s.Background != "":
+		return nil, "", errors.New("--background-route-id is supported only for Claude Code, OpenCode, and omp")
 	case s.Subagent != "":
-		return nil, errors.New("--subagent-route-id is supported only for Claude Code and OpenCode")
+		return nil, "", errors.New("--subagent-route-id is supported only for Claude Code and OpenCode")
 	case s.Fallback != "":
-		return nil, errors.New("--fallback-route-id is supported only for Claude Code")
+		return nil, "", errors.New("--fallback-route-id is supported only for Claude Code")
 	}
 	s, err := s.Resolve(routes)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	baseURL := strings.TrimRight(endpoint, "/")
-	models := []any{}
+	render := piModel
+	if client == OMP {
+		render = ompModel
+	}
+	models := make([]any, 0, len(routes))
 	for _, r := range routes {
-		models = append(models, piModel(r, baseURL))
+		models = append(models, render(r, baseURL))
 	}
 	apiKey, credentialPath := "", piCredentialPath
 	if helper != nil {
-		command, err := helper.shellCommand(Pi)
+		command, err := helper.shellCommand(client)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		apiKey, credentialPath = "!"+command, nil
 	}
-	provider := desired(piProviderPath, map[string]any{
+	provider := map[string]any{
 		"name":    "Baseten",
 		"baseUrl": baseURL + "/v1",
 		"api":     "openai-completions",
@@ -100,19 +106,28 @@ func (piHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*P
 		// Pi sends apiKey as x-api-key to Anthropic routes, and Baseten
 		// authenticates only Authorization.
 		"authHeader": true,
-		"headers":    map[string]any{clientHeader: Pi},
+		"headers":    map[string]any{clientHeader: client},
 		"models":     models,
-	})
+	}
+	if client == OMP {
+		// Without an explicit auth mode omp shapes Messages requests as OAuth.
+		provider["auth"] = "apiKey"
+	}
 	p, err := prepareSettings(path, credentialPath, func(map[string]any) ([]setting, error) {
-		return []setting{provider}, nil
+		return []setting{desired(piProviderPath, provider)}, nil
 	})
+	return p, s.Primary, err
+}
+
+func (piHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([]*Plan, error) {
+	p, primary, err := preparePiModels(path, Pi, routes, opts)
 	if err != nil {
 		return nil, err
 	}
 	settings, err := prepareSettings(piSettingsPath(path), nil, func(map[string]any) ([]setting, error) {
 		return []setting{
 			desired([]string{"defaultProvider"}, providerID),
-			desired([]string{"defaultModel"}, string(s.Primary)),
+			desired([]string{"defaultModel"}, string(primary)),
 		}, nil
 	})
 	if err != nil {
@@ -170,18 +185,32 @@ func piServedModelSource(intelligentRoutes map[string]string) []byte {
 	return []byte(strings.Replace(piServedModelTemplate, piServedModelIntelligentRoutesSlot, "Object.entries("+string(encoded)+")", 1))
 }
 
-// piModel describes a route to Pi. A model's api overrides the provider's, so
-// a route is called with the API its supported formats advertise.
-func piModel(r Route, baseURL string) map[string]any {
-	levels := piThinkingLevels(r.ReasoningLevels)
+// A model's api overrides the provider's Chat Completions default. Both Pi
+// and omp must use the preferred format, even if the route supports several.
+func piModelBase(r Route, baseURL string) map[string]any {
 	model := map[string]any{
 		"id":            string(r.Name),
 		"name":          r.DisplayName,
 		"contextWindow": r.ContextWindow,
 		"maxTokens":     r.OutputLimit,
 		"input":         r.InputModalities,
-		"reasoning":     levels != nil,
 	}
+	switch r.TargetAPI {
+	case TargetAPIMessages:
+		// The Anthropic client appends /v1/messages itself.
+		model["api"], model["baseUrl"] = "anthropic-messages", baseURL
+	case TargetAPIResponses:
+		model["api"] = "openai-responses"
+	case TargetAPIGemini:
+		model["api"], model["baseUrl"] = "google-generative-ai", baseURL+"/v1beta"
+	}
+	return model
+}
+
+func piModel(r Route, baseURL string) map[string]any {
+	model := piModelBase(r, baseURL)
+	levels := piThinkingLevels(r.ReasoningLevels)
+	model["reasoning"] = levels != nil
 	if levels != nil {
 		model["thinkingLevelMap"] = levels
 	}
@@ -190,8 +219,6 @@ func piModel(r Route, baseURL string) map[string]any {
 	}
 	switch r.TargetAPI {
 	case TargetAPIMessages:
-		// Pi's Anthropic client appends /v1/messages itself.
-		model["api"], model["baseUrl"] = "anthropic-messages", baseURL
 		// Pi's Anthropic client sends the session id only with this set. Its
 		// Responses client always sends it.
 		compat := map[string]any{"sendSessionAffinityHeaders": true}
@@ -199,11 +226,7 @@ func piModel(r Route, baseURL string) map[string]any {
 			compat["forceAdaptiveThinking"] = true
 		}
 		model["compat"] = compat
-	case TargetAPIResponses:
-		model["api"] = "openai-responses"
-	case TargetAPIGemini:
-		model["api"], model["baseUrl"] = "google-generative-ai", baseURL+"/v1beta"
-	default:
+	case TargetAPIChatCompletions:
 		// The provider's compat would apply to every API, so only Chat
 		// Completions models carry it, as Pi's built-in Baseten provider sets it.
 		model["compat"] = map[string]any{
@@ -317,6 +340,11 @@ func (piHarness) Inspect(d Detection) (Status, error) {
 	case settings["defaultProvider"] != providerID:
 		r.State = StateInactive
 	}
+	r.addRoutes(piModelLabels(models))
+	return r, nil
+}
+
+func piModelLabels(models map[string]any) map[string]string {
 	labels := map[string]string{}
 	entries, _ := get(models, []string{"providers", providerID, "models"}).Data.([]any)
 	for _, entry := range entries {
@@ -325,6 +353,5 @@ func (piHarness) Inspect(d Detection) (Status, error) {
 			labels[name], _ = row["name"].(string)
 		}
 	}
-	r.addRoutes(labels)
-	return r, nil
+	return labels
 }

@@ -336,7 +336,7 @@ func (codexHarness) Prepare(path string, routes []Route, opts PrepareOptions) ([
 	s, endpoint, helper := opts.Selection, opts.Endpoint, opts.Helper
 	switch {
 	case s.Background != "":
-		return nil, errors.New("--background-route-id is supported only for Claude Code and OpenCode")
+		return nil, errors.New("--background-route-id is supported only for Claude Code, OpenCode, and omp")
 	case s.Subagent != "":
 		return nil, errors.New("--subagent-route-id is supported only for Claude Code and OpenCode")
 	case s.Fallback != "":
