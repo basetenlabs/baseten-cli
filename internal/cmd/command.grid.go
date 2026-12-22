@@ -85,6 +85,10 @@ type gridSelectedHarness struct {
 	selection gridHarnessSelection
 }
 
+func (h gridSelectedHarness) recordKey() string {
+	return harness.RecordKey(h.Name(), h.detection.Path)
+}
+
 type gridSyncRun struct {
 	team    *managementapi.Team
 	targets []gridHarnessTarget
@@ -113,6 +117,10 @@ func gridSelectHarnesses(ctx *CommandContext, flags cmd.GridHarnessFlags, setup 
 			continue
 		}
 		d, err := h.Detect(ctx, ctx.Execer(), flags.ConfigDir)
+		if !explicit && errors.Is(err, harness.ErrInvalidOMPProfile) {
+			ctx.Warnf("skipping omp: %v", err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -199,7 +207,8 @@ func gridSelectHarnesses(ctx *CommandContext, flags cmd.GridHarnessFlags, setup 
 // record and may blank stored routes that no longer exist.
 type gridHarnessTarget struct {
 	gridSelectedHarness
-	record harness.Record
+	record  harness.Record
+	current harness.Selection // Installed routes during sync, never saved as explicit selections.
 }
 
 func gridLoadHarnessSetupRoutes(ctx *CommandContext, api *managementapi.Client, selectedTeam string) (*managementapi.Team, []gridHarnessRoute, error) {
@@ -315,7 +324,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 				{"subagent route", &target.record.SubagentRoute},
 				{"fallback route", &target.record.FallbackRoute},
 			} {
-				if *option.stored != "" && !slices.ContainsFunc(callable, func(r harness.Route) bool { return r.Name == *option.stored }) {
+				if *option.stored != "" && !gridRouteAvailable(callable, *option.stored) {
 					dropped[i] = append(dropped[i], [2]string{option.label, string(*option.stored)})
 					*option.stored = ""
 				}
@@ -347,7 +356,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 		if len(callable) == 0 {
 			return nil, fmt.Errorf("team %s has no routes that %s can call", team.Name, target.Name())
 		}
-		selection := gridHarnessRouteSelection(ctx, target.record, target.gridSelectedHarness, defaults, callable)
+		selection := gridHarnessRouteSelection(ctx, target.record, target.gridSelectedHarness, target.current, defaults, callable)
 		resolved, err := selection.Selection.Resolve(callable)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target.Name(), err)
@@ -356,7 +365,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 			using := resolved.Primary
 			switch d[0] {
 			case "background route":
-				using = target.BackgroundRoute(resolved)
+				using = cmp.Or(target.BackgroundRoute(resolved), "harness default")
 			case "subagent route":
 				using = resolved.Subagent
 			case "fallback route":
@@ -370,7 +379,8 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 			targetHelper = &harness.Helper{Path: helper, Profile: target.record.Profile}
 		}
 		noOpenCodeServedModel := target.record.NoOpenCodeServedModel || !harness.HasOpenCode2(target.detection)
-		current, err := target.Prepare(target.detection.Path, harness.SortRoutesByProvider(callable), harness.PrepareOptions{Selection: selection.Selection, Endpoint: endpoint, Helper: targetHelper, CLI: helper, Installs: target.detection.Installs, NoClaudeServedModel: target.record.NoClaudeServedModel, NoPiServedModel: target.record.NoPiServedModel, NoOpenCodeServedModel: noOpenCodeServedModel, GitContext: target.record.GitContext, ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache, KeepChatGPTLogin: target.record.KeepChatGPTLogin})
+		current, err := target.Prepare(target.detection.Path, harness.SortRoutesByProvider(callable), harness.PrepareOptions{Selection: selection.Selection, ExplicitPrimary: !forSync && target.record.Route != "", ExplicitBackground: !forSync && target.record.BackgroundRoute != "", Endpoint: endpoint, Helper: targetHelper, CLI: helper, Installs: target.detection.Installs, NoClaudeServedModel: target.record.NoClaudeServedModel, NoPiServedModel: target.record.NoPiServedModel, NoOpenCodeServedModel: noOpenCodeServedModel, GitContext: target.record.GitContext, ClaudeExtendedPromptCache: target.record.ClaudeExtendedPromptCache, KeepChatGPTLogin: target.record.KeepChatGPTLogin})
+
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target.Name(), err)
 		}
@@ -631,7 +641,9 @@ func gridHarnessRestartNotice(ctx *CommandContext, summary string, harnesses []g
 	}
 	var apps []string
 	for _, h := range harnesses {
-		apps = append(apps, gridHarnessLabel(h.Name()))
+		if !slices.Contains(apps, gridHarnessLabel(h.Name())) {
+			apps = append(apps, gridHarnessLabel(h.Name()))
+		}
 		if h.Name() == harness.Claude && harness.HasClaudeDesktop(h.detection.Installs) {
 			apps = append(apps, "Claude Desktop")
 		}
@@ -650,6 +662,8 @@ func gridHarnessLabel(name string) string {
 		return "OpenCode"
 	case harness.Pi:
 		return "Pi"
+	case harness.OMP:
+		return "omp"
 	default:
 		panic("unknown harness " + name)
 	}
@@ -742,31 +756,37 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 	// the targets of this current `sync`.
 	var targets []gridHarnessTarget
 	for _, h := range harness.All() {
-		record, ok := file.Harnesses[h.Name()]
-		if !ok || record.Profile != profile || record.ManagementURL != managementURL {
-			continue
-		}
-		d, err := h.Detect(ctx, ctx.Execer(), filepath.Dir(record.Config))
-		if err != nil {
-			return err
-		}
-		if !harness.SamePath(d.Path, record.Config) {
-			continue
-		}
-		status, err := h.Inspect(d)
-		if err != nil {
-			ctx.Warnf("skipping %s: settings at %s are misconfigured: %v", h.Name(), gridHarnessDisplayPath(d.Path), err)
-			continue
-		}
-		if status.State == harness.StateNotConfigured {
-			continue
-		}
-		for _, u := range updates {
-			if ctx.Command.Flags().Changed(u.flag) && (u.harness == "" || u.harness == h.Name()) {
-				u.set(&record)
+		for _, record := range file.RecordsFor(h.Name()) {
+			if record.Profile != profile || record.ManagementURL != managementURL {
+				continue
 			}
+			d, err := h.Detect(ctx, ctx.Execer(), filepath.Dir(record.Config))
+			if err != nil {
+				return err
+			}
+			if !harness.SameConfig(h.Name(), d.Path, record.Config) {
+				continue
+			}
+			status, err := h.Inspect(d)
+			if err != nil {
+				ctx.Warnf("skipping %s: settings at %s are misconfigured: %v", h.Name(), gridHarnessDisplayPath(d.Path), err)
+				continue
+			}
+			if status.State == harness.StateNotConfigured {
+				continue
+			}
+			record.Config = d.Path
+			for _, u := range updates {
+				if ctx.Command.Flags().Changed(u.flag) && (u.harness == "" || u.harness == h.Name()) {
+					u.set(&record)
+				}
+			}
+			targets = append(targets, gridHarnessTarget{
+				gridSelectedHarness: gridSelectedHarness{Harness: h, detection: d},
+				record:              record,
+				current:             harness.Selection{Primary: status.DefaultRoute, Background: status.BackgroundRoute},
+			})
 		}
-		targets = append(targets, gridHarnessTarget{gridSelectedHarness: gridSelectedHarness{Harness: h, detection: d}, record: record})
 	}
 	if len(targets) == 0 {
 		if ctx.JSON {
@@ -886,7 +906,7 @@ func commandGridSync(ctx *CommandContext, f *cmd.GridSyncFlags) error {
 	}
 	var updated []gridSelectedHarness
 	for _, t := range targets {
-		if slices.ContainsFunc(plans, func(p *harness.Plan) bool { return p.Harness == t.Name() && p.Changed }) {
+		if slices.ContainsFunc(plans, func(p *harness.Plan) bool { return p.Changed && harness.RecordKey(p.Harness, p.Path) == t.recordKey() }) {
 			updated = append(updated, t.gridSelectedHarness)
 		}
 	}
@@ -959,7 +979,7 @@ func gridRecordHarnessSetup(ctx *CommandContext, team *managementapi.Team, targe
 		t.record.Profile = profile
 		t.record.ManagementURL = managementURL
 		t.record.TeamID = team.Id
-		file.Harnesses[t.Name()] = t.record
+		file.Harnesses[t.recordKey()] = t.record
 	}
 	return harness.SaveRecords(dir, file)
 }
@@ -968,14 +988,13 @@ func gridRecordHarnessSetup(ctx *CommandContext, team *managementapi.Team, targe
 // fell back to defaults and deferred codex restarts.
 func gridSaveHarnessRecords(dir string, file harness.RecordFile, targets []gridHarnessTarget) error {
 	for i := range targets {
-		file.Harnesses[targets[i].Name()] = targets[i].record
+		file.Harnesses[targets[i].recordKey()] = targets[i].record
 	}
 	return harness.SaveRecords(dir, file)
 }
 
-// gridForgetHarnessRecords removes the setup records of the named harnesses, so
-// sync no longer refreshes them.
-func gridForgetHarnessRecords(names []string) error {
+// gridForgetHarnessRecords removes only the selected configurations from sync.
+func gridForgetHarnessRecords(selected []gridSelectedHarness) error {
 	dir, err := auth.DefaultConfigDir()
 	if err != nil {
 		return err
@@ -984,8 +1003,8 @@ func gridForgetHarnessRecords(names []string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		delete(file.Harnesses, name)
+	for _, choice := range selected {
+		delete(file.Harnesses, choice.recordKey())
 	}
 	return harness.SaveRecords(dir, file)
 }
@@ -1102,6 +1121,7 @@ func gridHarnessRestartCodexDaemon(ctx *CommandContext, dir string, yes bool) bo
 const (
 	gridHarnessRouteFromFlag    = "flag"
 	gridHarnessRouteFromCLI     = "CLI default"
+	gridHarnessRouteFromCurrent = "current setting"
 	gridHarnessRouteFromTeam    = "team default"
 	gridHarnessRouteFromDefault = "default"
 )
@@ -1164,13 +1184,22 @@ func gridHarnessDefaultModels(defaults *managementapi.GridHarnessDefaults, harne
 		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Codex.Primary}
 	case harness.Pi:
 		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Pi.Primary}
+	case harness.OMP:
+		return map[string]*managementapi.GridHarnessModel{
+			gridHarnessRolePrimary:    defaults.Omp.Primary,
+			gridHarnessRoleBackground: defaults.Omp.Background,
+		}
 	default:
 		panic(fmt.Sprintf("no harness defaults for harness %q", harnessName))
 	}
 }
 
+func gridRouteAvailable(callable []harness.Route, name harness.RouteName) bool {
+	return name != "" && slices.ContainsFunc(callable, func(r harness.Route) bool { return r.Name == name })
+}
+
 // Explicit flags take precedence over server defaults, then CLI defaults.
-func gridHarnessRouteSelection(ctx *CommandContext, record harness.Record, choice gridSelectedHarness, defaults *managementapi.GridHarnessDefaults, callable []harness.Route) gridHarnessSelection {
+func gridHarnessRouteSelection(ctx *CommandContext, record harness.Record, choice gridSelectedHarness, current harness.Selection, defaults *managementapi.GridHarnessDefaults, callable []harness.Route) gridHarnessSelection {
 	s := gridHarnessSelection{
 		Selection: harness.Selection{
 			Primary:    record.Route,
@@ -1180,6 +1209,16 @@ func gridHarnessRouteSelection(ctx *CommandContext, record harness.Record, choic
 		},
 		primarySource:    gridHarnessRouteFromFlag,
 		backgroundSource: gridHarnessRouteFromFlag,
+	}
+	// An unavailable omp configuration is not a request to clear modelRoles.tiny
+	// or replace modelRoles.default. Only keep routes still in the team catalog.
+	if choice.Name() == harness.OMP && defaults == nil {
+		if s.Primary == "" && gridRouteAvailable(callable, current.Primary) {
+			s.Primary, s.primarySource = current.Primary, gridHarnessRouteFromCurrent
+		}
+		if s.Background == "" && gridRouteAvailable(callable, current.Background) {
+			s.Background, s.backgroundSource = current.Background, gridHarnessRouteFromCurrent
+		}
 	}
 	models := gridHarnessDefaultModels(defaults, choice.Name())
 	if s.Primary == "" {
@@ -1208,7 +1247,7 @@ func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, mode
 		source = gridHarnessRouteFromDefault
 	}
 	name := harness.RouteName(model.Route.Name)
-	if slices.ContainsFunc(callable, func(r harness.Route) bool { return r.Name == name }) {
+	if gridRouteAvailable(callable, name) {
 		return name, source, true
 	}
 	// The API also labels auto-selected defaults as "team", without checking
@@ -1306,11 +1345,7 @@ func commandGridTeardown(ctx *CommandContext, f *cmd.GridTeardownFlags) error {
 		// A hand-reverted harness still has a record; forget it so a restored
 		// settings file doesn't bring it back under sync.
 		if !f.DryRun {
-			var all []string
-			for _, choice := range selected {
-				all = append(all, choice.Name())
-			}
-			if err := gridForgetHarnessRecords(all); err != nil {
+			if err := gridForgetHarnessRecords(selected); err != nil {
 				return err
 			}
 		}
@@ -1361,12 +1396,13 @@ func commandGridTeardown(ctx *CommandContext, f *cmd.GridTeardownFlags) error {
 		return err
 	}
 	// Teardown forgets the recorded setup so sync no longer refreshes these.
-	if err := gridForgetHarnessRecords(names); err != nil {
+	removed := slices.DeleteFunc(slices.Clone(selected), func(h gridSelectedHarness) bool {
+		return !slices.Contains(names, h.Name())
+	})
+	if err := gridForgetHarnessRecords(removed); err != nil {
 		return err
 	}
-	gridHarnessRestartNotice(ctx, "Grid is removed.", slices.DeleteFunc(slices.Clone(selected), func(h gridSelectedHarness) bool {
-		return !slices.Contains(names, h.Name())
-	}))
+	gridHarnessRestartNotice(ctx, "Grid is removed.", removed)
 	for _, choice := range selected {
 		if choice.Name() == harness.Codex && slices.Contains(names, harness.Codex) {
 			gridHarnessRestartCodexDaemon(ctx, filepath.Dir(choice.detection.Path), f.Yes)
@@ -1436,8 +1472,8 @@ func gridHarnessVerboseSetupSummary(ctx *CommandContext, team *managementapi.Tea
 		ctx.Outputf("\n%s\n", heading.Render(choice.Name()))
 		ctx.Outputf("  Config            %s\n", gridHarnessDisplayPath(choice.detection.Path))
 		ctx.Outputf("  Primary route     %s (%s)\n", accent.Render(string(s.Primary)), s.primarySource)
-		if choice.HasBackgroundRole() {
-			ctx.Outputf("  Background route  %s (%s)\n", accent.Render(string(choice.BackgroundRoute(s.Selection))), s.backgroundSource)
+		if bg := choice.BackgroundRoute(s.Selection); bg != "" {
+			ctx.Outputf("  Background route  %s (%s)\n", accent.Render(string(bg)), s.backgroundSource)
 		}
 		if s.Subagent != "" {
 			ctx.Outputf("  Subagent route    %s\n", accent.Render(string(s.Subagent)))
@@ -1447,7 +1483,7 @@ func gridHarnessVerboseSetupSummary(ctx *CommandContext, team *managementapi.Tea
 		}
 		result := "Already configured"
 		for _, p := range plans {
-			if p.Harness != choice.Name() || !p.Changed {
+			if !p.Changed || harness.RecordKey(p.Harness, p.Path) != choice.recordKey() {
 				continue
 			}
 			result = "Changes ready to apply"
@@ -1492,11 +1528,15 @@ func gridUnusedHarnessKeys(ctx *CommandContext, selected []gridSelectedHarness) 
 			break
 		}
 		d, err := h.Detect(ctx, ctx.Execer(), "")
+		if errors.Is(err, harness.ErrInvalidOMPProfile) {
+			ctx.Warnf("keeping the Grid API key, since omp settings can't be checked: %v", err)
+			return nil, nil
+		}
 		if err != nil {
 			return nil, err
 		}
 		if slices.ContainsFunc(selected, func(s gridSelectedHarness) bool {
-			return s.Name() == h.Name() && harness.SamePath(s.detection.Path, d.Path)
+			return s.Name() == h.Name() && harness.SameConfig(h.Name(), s.detection.Path, d.Path)
 		}) {
 			continue
 		}
@@ -1526,8 +1566,8 @@ func gridProtectedHarnessCredentials(ctx *CommandContext, selected []gridSelecte
 	protected = make([]bool, len(selected))
 	kept := false
 	for i, s := range selected {
-		record, ok := file.Harnesses[s.Name()]
-		if ok && record.CredentialSource == harness.CredentialSourceSession && harness.SamePath(record.Config, s.detection.Path) {
+		record, ok := file.Harnesses[s.recordKey()]
+		if ok && record.CredentialSource == harness.CredentialSourceSession && harness.SameConfig(s.Name(), record.Config, s.detection.Path) {
 			protected[i] = true
 			kept = true
 		}
@@ -1998,7 +2038,15 @@ func commandGridToken(ctx *CommandContext, flags *cmd.GridTokenFlags) error {
 		return err
 	}
 	name := harness.Normalize(flags.Harness)
-	record, ok := file.Harnesses[name]
+	var config string
+	if name == harness.OMP {
+		// omp exports its active profile to the helper, including when launched with --profile.
+		config, err = harness.OMPConfigPath("")
+		if err != nil {
+			return err
+		}
+	}
+	record, ok := file.Harnesses[harness.RecordKey(name, config)]
 	if !ok {
 		return fmt.Errorf("%s is not set up; run `baseten grid setup`", name)
 	}
