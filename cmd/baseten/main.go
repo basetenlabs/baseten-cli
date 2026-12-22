@@ -9,6 +9,7 @@ import (
 
 func main() {
 	cmd.VerifyRunners()
+	cmd.InstallConnectRetry()
 	if err := cmd.Execute(context.Background(), cmd.ExecuteOptions{}); err != nil {
 		os.Exit(1)
 	}

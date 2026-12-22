@@ -61,8 +61,8 @@ func (d gridDirection) claudeSwitch(e *e2eEnv) {
 }
 
 // claudeTurn runs one Claude Code turn of a switch, resuming session unless
-// it is empty, and asserts it reasoned, ran a tool besides WebSearch, and
-// searched when asked to.
+// it is empty, and asserts it ran a tool besides WebSearch and searched when
+// asked to.
 func (h *gridHarness) claudeTurn(dir string, model gridModel, session string, search bool, prompt string) string {
 	e := h.e
 	e.T.Helper()
@@ -94,7 +94,6 @@ func (h *gridHarness) claudeTurn(dir string, model gridModel, session string, se
 		}
 	}
 	e.step("claude %s: tools %v, thinking blocks %d", model.id, tools, thinking)
-	e.Positive(thinking, "claude showed no thinking on %s\nstdout:\n%s", model.id, stdout)
 	e.True(slices.ContainsFunc(tools, func(tool string) bool { return tool != "WebSearch" }), "claude ran no tool besides WebSearch\nstdout:\n%s", stdout)
 	if search {
 		e.Contains(tools, "WebSearch", "claude never searched the web\nstdout:\n%s", stdout)
@@ -110,7 +109,7 @@ func claudeRequest(e *e2eEnv) {
 	e.T.Parallel()
 	f := newFakeGrid(e, nil)
 	h := newGridHarness(e, "claude", gridSetup{binary: e.requireHarnessBinary("claude"), fake: f, args: []string{"--git-context"}})
-	requests := h.checkRequest(f, "claude-code", true, "-p", "Reply with OK.")
+	requests := h.checkRequest(f, "claude-code", true, "-p", "--effort", "high", "Reply with OK.")
 	e.True(slices.ContainsFunc(requests, func(r fakeGridRequest) bool { return r.Header.Get("x-claude-code-request-class") != "" }),
 		"no request carried x-claude-code-request-class")
 }

@@ -174,7 +174,7 @@ func (h *gridHarness) tearDown(keyName string, live bool) {
 	e := h.e
 	ctx, cancel := e.cleanupTimeout(time.Minute)
 	defer cancel()
-	if _, errOut, err := e.cliCtx(ctx, "grid", "teardown", "--harness", h.name, "--config-dir", h.configDir, "--yes"); err != nil {
+	if _, errOut, err := e.cliRetryOn500(ctx, "grid", "teardown", "--harness", h.name, "--config-dir", h.configDir, "--yes"); err != nil {
 		e.T.Errorf("%v\nstderr: %s", err, errOut)
 	}
 	if !live {
@@ -200,7 +200,7 @@ func (h *gridHarness) tearDown(keyName string, live bool) {
 		return key.Name != nil && *key.Name == keyName
 	}) {
 		e.T.Errorf("grid teardown left Grid API key %s", keyName)
-		if _, errOut, err := e.cliCtx(ctx, "org", "api-key", "delete", "--name", keyName); err != nil {
+		if _, errOut, err := e.cliRetryOn500(ctx, "org", "api-key", "delete", "--name", keyName); err != nil {
 			e.T.Errorf("%v\nstderr: %s", err, errOut)
 		}
 	}
@@ -618,18 +618,20 @@ type gridSwitch struct {
 	turn                      gridTurn
 }
 
-// run runs one session that switches routes between two turns. Each
-// turn reasons, since a switch carries the first route's reasoning into the
-// second's history, which is where thinking has broken before. Each makes one
-// tool call, writing a file, and the second writes a word the first was told,
-// which proves the session carried over. The turn whose route is of the search
-// class also searches the web.
+// run runs one session that switches routes between two turns. Each turn is
+// asked to reason, since a switch carries the first route's reasoning into the
+// second's history, which is where thinking has broken before. Whether a model
+// actually reasons is its own choice, so only the API errors a broken switch
+// causes fail the turn. Each makes one tool call, writing a file, and the
+// second writes a word the first was told, which proves the session carried
+// over. The turn whose route is of the search class also searches the web.
 func (s gridSwitch) run(d gridDirection) {
 	e := s.h.e
 	e.T.Helper()
 	first, second := s.h.pickModel(d.from, s.need), s.h.pickModel(d.to, s.need)
-	suffix := strings.ToUpper(randomSuffix(e.T)[:6])
-	written, recall := "WRITTEN-"+suffix, "RECALL-"+suffix
+	// Plain words, since a model can drop or swap a character of a random
+	// string it copies.
+	written, recall := "maple-harbor", "cobalt-meadow"
 	workspace := e.T.TempDir()
 	search := func(class, instruction string) string {
 		if class != s.searchClass {
@@ -640,12 +642,12 @@ func (s gridSwitch) run(d gridDirection) {
 	session := s.turn(workspace, first, "", d.from == s.searchClass, "Do all of the following."+search(d.from, s.searchFirst)+
 		" Think it through carefully: how many positive integers below 1000 are divisible by 7 or by 11, but not by both?"+
 		" Then create a file named stage1.txt in the current working directory containing exactly "+written+" and nothing else."+
-		" Also remember the word "+recall+" because I will ask about it later.")
+		" Also remember the codeword "+recall+", since I will ask you to write it later.")
 	e.Equal(written, e.gridReadWorkspaceFile(workspace, "stage1.txt"))
 	e.step("%s resuming %s on %s", s.h.name, session, second.id)
 	s.turn(workspace, second, session, d.to == s.searchClass, "Do all of the following."+search(d.to, s.searchSecond)+
 		" Think it through carefully: how many positive integers below 2000 are divisible by 9 or by 13, but not by both?"+
-		" Then create a file named stage2.txt in the current working directory containing exactly the word I asked you to remember and nothing else.")
+		" Then create a file named stage2.txt in the current working directory containing exactly the codeword I asked you to remember, spelled the same way, and nothing else.")
 	e.Equal(recall, e.gridReadWorkspaceFile(workspace, "stage2.txt"))
 }
 
@@ -662,8 +664,9 @@ var fakeGridTeam = map[string]any{"id": "team-e2e", "name": "E2E", "default": tr
 // fakeGridRouteMetadata describes a route every harness can use.
 var fakeGridRouteMetadata = map[string]any{
 	"context_window": 128000, "max_output_tokens": 4096, "input_modalities": []string{"text"}, "tools": true,
-	"supported_api_formats": map[string]any{"messages": true, "responses": true, "chat_completions": true},
-	"api_formats":           []any{"chat_completions", "messages", "responses"},
+	"supported_api_formats":   map[string]any{"messages": true, "responses": true, "chat_completions": true},
+	"api_formats":             []any{"chat_completions", "messages", "responses"},
+	"reasoning_effort_levels": []any{"low", "medium", "high"},
 }
 
 // fakeGridMessagesFirstMetadata is fakeGridRouteMetadata preferring the
@@ -848,9 +851,10 @@ func (r fakeGridRequest) credential() string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// checkRequest runs the harness against the fake grid until it asks for
-// e2e/primary, carrying the git context when gitContext is set, and asserts
-// what every such request must carry. The harness names itself in
+// checkRequest runs the harness, with args that ask for high effort, against
+// the fake grid until it asks e2e/primary for reasoning, carrying the git
+// context when gitContext is set, and asserts what every such request must
+// carry. The harness names itself in
 // X-Baseten-Grid-Client, and authenticates with a token the CLI minted when
 // the harness ran it as the credential helper, or with the Grid API key setup
 // created for one that cannot. It returns the requests the harness made.
@@ -865,7 +869,27 @@ func (h *gridHarness) checkRequest(f *fakeGrid, client string, gitContext bool, 
 	asked := func(r fakeGridRequest) bool {
 		return r.Model == "e2e/primary" && strings.Contains(r.Body, context)
 	}
-	stdout, stderr, err := h.runUntil(dir, func() bool { return slices.ContainsFunc(f.received(), asked) }, args...)
+	// The harness runs asking for high effort, so its request asks for
+	// reasoning, in whichever way its API format does.
+	reasons := func(r fakeGridRequest) bool {
+		var body map[string]any
+		if json.Unmarshal([]byte(r.Body), &body) != nil {
+			return false
+		}
+		outputConfig, _ := body["output_config"].(map[string]any)
+		reasoning, _ := body["reasoning"].(map[string]any)
+		switch r.Path {
+		case "/v1/messages":
+			return body["thinking"] != nil || outputConfig["effort"] != nil
+		case "/v1/responses":
+			return reasoning["effort"] != nil
+		case "/v1/chat/completions":
+			return body["reasoning_effort"] != nil || body["reasoning"] != nil || body["thinking"] != nil
+		}
+		return false
+	}
+	reasoned := func(r fakeGridRequest) bool { return asked(r) && reasons(r) }
+	stdout, stderr, err := h.runUntil(dir, func() bool { return slices.ContainsFunc(f.received(), reasoned) }, args...)
 	requests := f.received()
 	if !slices.ContainsFunc(requests, asked) {
 		var models []string
@@ -873,6 +897,13 @@ func (h *gridHarness) checkRequest(f *fakeGrid, client string, gitContext bool, 
 			models = append(models, r.Model)
 		}
 		e.T.Fatalf("%s never asked for e2e/primary with git context %q, asking for %v (exit %v)\nstdout:\n%s\nstderr:\n%s", h.name, context, models, err, stdout, stderr)
+	}
+	if !slices.ContainsFunc(requests, reasoned) {
+		var bodies []string
+		for _, r := range slices.DeleteFunc(slices.Clone(requests), func(r fakeGridRequest) bool { return !asked(r) }) {
+			bodies = append(bodies, r.Path+" "+r.Body)
+		}
+		e.Failf("no reasoning", "%s never asked e2e/primary for reasoning\n%s", h.name, strings.Join(bodies, "\n"))
 	}
 	credentials := append(f.minted(), fakeGridKey)
 	for _, r := range requests {

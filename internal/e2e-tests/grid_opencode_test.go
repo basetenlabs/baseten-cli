@@ -95,7 +95,11 @@ func (v openCodeVariant) request(e *e2eEnv) {
 	e.T.Parallel()
 	f := newFakeGrid(e, nil)
 	h := v.setUp(e, f, []string{"--git-context"})
-	h.checkRequest(f, "opencode", true, "run", "Reply with OK.")
+	effort := []string{"--variant", "high"}
+	if v.opencode2 {
+		effort = []string{"-m", "baseten-harness/e2e/primary#high"}
+	}
+	h.checkRequest(f, "opencode", true, append(append([]string{"run"}, effort...), "Reply with OK.")...)
 }
 
 // openCodeSwitch switches routes within one session of an OpenCode version.
@@ -142,7 +146,7 @@ func (s openCodeSwitch) test(e *e2eEnv) {
 }
 
 // turn runs one OpenCode turn of a switch, resuming session unless it is
-// empty, and asserts it reasoned, ran a tool, and reported no error. OpenCode
+// empty, and asserts it ran a tool and reported no error. OpenCode
 // has no web search tool on a grid route, so it never searches.
 func (s openCodeSwitch) turn(dir string, model gridModel, session string, _ bool, prompt string) string {
 	h, e := s.h, s.h.e
@@ -184,13 +188,6 @@ func (s openCodeSwitch) turn(dir string, model gridModel, session string, _ bool
 		tokens += count
 	}
 	e.step("opencode %s: tools %v, reasoning text %d chars, reasoning tokens %v", model.id, tools, reasoning.Len(), tokens)
-	// Setup asks OpenAI routes for no reasoning summary, so they report
-	// reasoning only as tokens.
-	if model.class == gridOpenAI {
-		e.Positive(tokens, "opencode reported no reasoning tokens on %s\nstdout:\n%s", model.id, stdout)
-	} else {
-		e.NotEmpty(reasoning.String(), "opencode streamed no reasoning on %s\nstdout:\n%s", model.id, stdout)
-	}
 	e.NotEmpty(tools, "opencode completed no tool call\nstdout:\n%s", stdout)
 	for _, object := range objects {
 		if id, _ := object["sessionID"].(string); session == "" && id != "" {

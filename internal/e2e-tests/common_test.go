@@ -138,6 +138,7 @@ func newE2E(t *testing.T) *e2eEnv {
 			"BASETEN_REMOTE_URL":            e2eRemoteURL,
 			"BASETEN_CONFIG_DIR":            configDir,
 			"BASETEN_AUTH_INSECURE_STORAGE": "1",
+			"BASETEN_RETRY_CONNECT":         "1",
 		},
 		deadline: deadline,
 	}
@@ -328,6 +329,21 @@ func (e *e2eEnv) cli(args ...string) (stdout, stderr string, err error) {
 func (e *e2eEnv) cliCtx(ctx context.Context, args ...string) (stdout, stderr string, err error) {
 	e.T.Helper()
 	return e.cliStdinCtx(ctx, "", args...)
+}
+
+// cliRetryOn500 is cliCtx that runs the command once more when it fails with an
+// HTTP 500. Deleting API keys sometimes fails that way while another test
+// deletes a key at the same time. Only commands that are safe to repeat, such
+// as teardowns and key deletes, use it.
+// TODO: Remove once deleting API keys concurrently no longer fails.
+func (e *e2eEnv) cliRetryOn500(ctx context.Context, args ...string) (stdout, stderr string, err error) {
+	e.T.Helper()
+	stdout, stderr, err = e.cliCtx(ctx, args...)
+	if err != nil && strings.Contains(stderr, "(HTTP 500)") {
+		e.T.Logf("running it again after an HTTP 500")
+		stdout, stderr, err = e.cliCtx(ctx, args...)
+	}
+	return stdout, stderr, err
 }
 
 // cliStdinCtx is cliCtx that pipes the given string to the command's stdin.

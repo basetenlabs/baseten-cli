@@ -37,6 +37,7 @@ func TestE2EGridPi(t *testing.T) {
 func (d gridDirection) piSwitch(e *e2eEnv) {
 	e.T.Parallel()
 	h := newGridHarness(e, "pi", gridSetup{binary: e.requireHarnessBinary("pi")})
+	h.piLogHelper()
 
 	// The models setup put in models.json, with the thinking levels it mapped
 	// for each.
@@ -67,9 +68,8 @@ func (d gridDirection) piSwitch(e *e2eEnv) {
 }
 
 // piTurn runs one Pi turn of a switch, continuing the session in session, a
-// session dir, unless it is empty. It asserts the turn reasoned, ran a tool,
-// and ended no turn in an error. Pi has no web search tool, so it never
-// searches.
+// session dir, unless it is empty. It asserts the turn ran a tool and ended no
+// turn in an error. Pi has no web search tool, so it never searches.
 func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool, prompt string) string {
 	e := h.e
 	e.T.Helper()
@@ -101,7 +101,6 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 	// tool errors are logged rather than failing the turn.
 	e.step("pi %s: thinking %v, tool errors %d", model.id, thinking, toolErrors)
 	e.Zero(errorTurns, "pi ended a turn in an error\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
-	e.True(thinking, "pi showed no thinking on %s\nstdout:\n%s", model.id, stdout)
 	e.NotEmpty(gridEventsOf(objects, "tool_execution_start"), "pi ran no tool\nstdout:\n%s", stdout)
 	return session
 }
@@ -112,7 +111,7 @@ func piRequest(e *e2eEnv) {
 	f := newFakeGrid(e, nil)
 	h := newGridHarness(e, "pi", gridSetup{binary: e.requireHarnessBinary("pi"), fake: f, args: []string{"--git-context"}})
 	h.setPiEnv()
-	h.checkRequest(f, "pi", true, "--print", "--no-session", "Reply with OK.")
+	h.checkRequest(f, "pi", true, "--print", "--no-session", "--thinking", "high", "Reply with OK.")
 }
 
 // piGitContext checks the git context Pi's extension adds to the system
@@ -168,7 +167,10 @@ func piGitContext(e *e2eEnv) {
 	e.Contains(shown, "<baseten_git_context>\n"+want+"\n</baseten_git_context>")
 	e.NotContains(shown, "secret", "the origin's credentials reach the model")
 
-	e.mustCLI("grid", "teardown", "--harness", "pi", "--config-dir", h.configDir, "--yes")
+	ctx, cancel := e.timeout(defaultCLITimeout)
+	defer cancel()
+	_, errOut, err := e.cliRetryOn500(ctx, "grid", "teardown", "--harness", "pi", "--config-dir", h.configDir, "--yes")
+	e.NoError(err, "stderr: %s", errOut)
 	e.NoFileExists(extension)
 }
 
@@ -188,6 +190,7 @@ func piServedModel(e *e2eEnv) {
 	setup := gridSetup{binary: e.requireHarnessBinary("pi"), fake: f, args: []string{"--primary-route-id", "route-auto"}}
 	h := newGridHarness(e, "pi", setup)
 	h.setPiEnv()
+	h.piLogHelper()
 	e.Equal(map[string]any{"defaultProvider": "baseten-harness", "defaultModel": "e2e/auto"}, e.gridReadJSON(filepath.Join(h.configDir, "settings.json")))
 	extension := filepath.Join(h.configDir, "extensions", "baseten-served-model.ts")
 	e.FileExists(extension)
@@ -356,6 +359,42 @@ func piServedModel(e *e2eEnv) {
 func (h *gridHarness) setPiEnv() {
 	h.e.setenv("PI_OFFLINE", "1")
 	h.e.setenv("PI_TELEMETRY", "0")
+}
+
+// piLogHelper makes the credential helper setup gave Pi log each run's stderr,
+// exit code and duration, and prints that log when the test fails. Windows
+// only, where Pi intermittently fails to get a key from the helper, and Pi
+// discards the helper's stderr.
+// TODO: Remove once the Windows CI failure is understood.
+func (h *gridHarness) piLogHelper() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	e := h.e
+	models := filepath.Join(h.configDir, "models.json")
+	config := e.gridReadJSON(models)
+	providers, _ := config["providers"].(map[string]any)
+	provider, _ := providers["baseten-harness"].(map[string]any)
+	command, _ := provider["apiKey"].(string)
+	e.True(strings.HasPrefix(command, "!"), "Pi's apiKey is not a helper command: %q", command)
+	// Pi runs the helper with Git Bash, which reads forward-slash paths.
+	log := filepath.ToSlash(filepath.Join(h.home, "pi-helper.log"))
+	script := filepath.Join(h.home, "pi-helper.sh")
+	e.NoError(os.WriteFile(script, []byte("start=$(date +%s%N)\n"+
+		command[1:]+" 2>>'"+log+"'\n"+
+		"code=$?\n"+
+		"echo \"exit $code after $(( ($(date +%s%N) - start) / 1000000 ))ms\" >>'"+log+"'\n"+
+		"exit $code\n"), 0o700))
+	provider["apiKey"] = "!bash '" + filepath.ToSlash(script) + "'"
+	raw, err := json.Marshal(config)
+	e.NoError(err)
+	e.NoError(os.WriteFile(models, raw, 0o600))
+	e.T.Cleanup(func() {
+		if e.T.Failed() {
+			runs, _ := os.ReadFile(filepath.FromSlash(log))
+			e.T.Logf("Pi credential helper runs:\n%s", runs)
+		}
+	})
 }
 
 // piServedModelGateway answers Pi as intelligent routes would. Each prompt

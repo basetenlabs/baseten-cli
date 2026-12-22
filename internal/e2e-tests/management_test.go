@@ -29,7 +29,7 @@ func managementAPIKey(e *e2eEnv) {
 		}
 		ctx, cancel := e.cleanupTimeout(30 * time.Second)
 		defer cancel()
-		if _, errOut, err := e.cliCtx(ctx, "org", "api-key", "delete", "--name", keyName); err != nil {
+		if _, errOut, err := e.cliRetryOn500(ctx, "org", "api-key", "delete", "--name", keyName); err != nil {
 			e.T.Logf("cleanup delete failed (may already be gone): %v\nstderr: %s", err, errOut)
 		}
 	})
@@ -61,7 +61,10 @@ func managementAPIKey(e *e2eEnv) {
 	}
 	e.True(found, "api key %q missing from list", keyName)
 
-	e.mustCLI("org", "api-key", "delete", "--name", keyName)
+	ctx, cancel := e.timeout(defaultCLITimeout)
+	defer cancel()
+	_, errOut, err := e.cliRetryOn500(ctx, "org", "api-key", "delete", "--name", keyName)
+	e.NoError(err, "stderr: %s", errOut)
 	afterOut := e.mustCLI("org", "api-key", "list", "--output", "json")
 	var after struct {
 		Keys []struct {

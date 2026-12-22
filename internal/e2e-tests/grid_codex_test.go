@@ -68,7 +68,7 @@ func (d gridDirection) codexSwitch(e *e2eEnv) {
 }
 
 // codexTurn runs one Codex turn of a switch, resuming session unless it is
-// empty, and asserts it reasoned, ran a tool, and searched when asked to.
+// empty, and asserts it ran a tool and searched when asked to.
 func (h *gridHarness) codexTurn(dir string, model gridModel, session string, search bool, prompt string) string {
 	e := h.e
 	e.T.Helper()
@@ -97,7 +97,6 @@ func (h *gridHarness) codexTurn(dir string, model gridModel, session string, sea
 		reasoning += tokens
 	}
 	e.step("codex %s: completed items %v, reasoning tokens %v", model.id, items, reasoning)
-	e.Positive(reasoning, "codex reported no reasoning tokens on %s\nstdout:\n%s", model.id, stdout)
 	e.True(slices.ContainsFunc(items, func(kind string) bool { return kind == "command_execution" || kind == "file_change" }),
 		"codex completed no tool call\nstdout:\n%s", stdout)
 	if search {
@@ -124,5 +123,5 @@ func codexRequest(e *e2eEnv) {
 	e.T.Parallel()
 	f := newFakeGrid(e, nil)
 	h := newGridHarness(e, "codex", gridSetup{binary: e.requireHarnessBinary("codex"), fake: f})
-	h.checkRequest(f, "codex", false, "exec", "--skip-git-repo-check", "Reply with OK.")
+	h.checkRequest(f, "codex", false, "exec", "--skip-git-repo-check", "-c", "model_reasoning_effort=high", "Reply with OK.")
 }

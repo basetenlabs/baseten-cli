@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -170,4 +173,54 @@ func (r *Remote) EnvironmentPredictURL(modelID, environment, regionSlug string) 
 // LogsURL returns the user-facing logs URL printed in push output.
 func (r *Remote) LogsURL(modelID, deploymentID string) string {
 	return r.scheme + "://app." + r.baseHost + "/models/" + modelID + "/logs/" + deploymentID
+}
+
+// connectRetries is how many more times a request is sent when it never reached
+// the server.
+const connectRetries = 2
+
+// InstallConnectRetry makes the default HTTP transport, which every client of
+// the CLI uses, send a request again when connecting or the TLS handshake
+// failed, so the request never reached the server and sending it again is safe
+// whatever it does. It is an undocumented opt-in, BASETEN_RETRY_CONNECT=1, for
+// environments whose connections are sometimes slow to set up.
+//
+// TODO: Remove once the e2e tests, which set it, no longer need it.
+func InstallConnectRetry() {
+	if os.Getenv("BASETEN_RETRY_CONNECT") != "1" {
+		return
+	}
+	http.DefaultTransport = connectRetryTransport{base: http.DefaultTransport}
+}
+
+// connectRetryTransport sends a request again, up to [connectRetries] times,
+// when it failed before reaching the server. A request whose body cannot be
+// rebuilt is sent once.
+type connectRetryTransport struct {
+	base http.RoundTripper
+}
+
+func (t connectRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rebuildable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+	for attempt := 0; ; attempt++ {
+		resp, err := t.base.RoundTrip(req)
+		if err == nil || attempt == connectRetries || !rebuildable || req.Context().Err() != nil {
+			return resp, err
+		}
+		// Dialing failed or the TLS handshake timed out. net/http does not
+		// export the handshake timeout's type.
+		var opErr *net.OpError
+		dialFailed := errors.As(err, &opErr) && opErr.Op == "dial"
+		if !dialFailed && !strings.Contains(err.Error(), "net/http: TLS handshake timeout") {
+			return resp, err
+		}
+		if req.GetBody != nil {
+			body, bodyErr := req.GetBody()
+			if bodyErr != nil {
+				return nil, err
+			}
+			req = req.Clone(req.Context())
+			req.Body = body
+		}
+	}
 }
