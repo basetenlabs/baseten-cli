@@ -117,14 +117,6 @@ func LoadRecords(dir string) (RecordFile, error) {
 		}
 		delete(file.Harnesses, ClaudeCode)
 	}
-	// Earlier omp setups had one entry for the whole machine.
-	if record, ok := file.Harnesses[OMP]; ok {
-		key := RecordKey(OMP, record.Config)
-		if _, exists := file.Harnesses[key]; !exists {
-			file.Harnesses[key] = record
-		}
-		delete(file.Harnesses, OMP)
-	}
 	return file, nil
 }
 

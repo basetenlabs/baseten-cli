@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -2223,6 +2224,16 @@ func Test_Grid_ClaudeServedModel(t *testing.T) {
 	h.Require.Empty(run(`{"transcript_path": 7}`))
 }
 
+func Test_Grid_ClaudeServedModel_HookProcess(t *testing.T) {
+	if os.Getenv("BASETEN_TEST_RUN_CLI") != "1" {
+		t.Skip("runs the CLI as the Claude Code Stop hook of Test_Grid_ClaudeServedModel_RealClaudeCode")
+	}
+	if internalcmd.Execute(context.Background(), internalcmd.ExecuteOptions{Args: flag.Args()}) != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 func Test_Grid_ClaudeServedModel_RealClaudeCode(t *testing.T) {
 	skipUnlessSupported(t)
 	binary, err := exec.LookPath("claude")
@@ -2295,7 +2306,7 @@ func Test_Grid_ClaudeServedModel_RealClaudeCode(t *testing.T) {
 	h.Require.NoError(err)
 	payloadPath, hookOutput, hook := filepath.Join(root, "stop-payloads.jsonl"), filepath.Join(root, "stop-hook.out"), filepath.Join(root, "stop-hook.sh")
 	h.Require.NoError(os.WriteFile(hook, []byte("#!/bin/sh\ntee -a '"+servedModelCLI(payloadPath)+"' | BASETEN_TEST_RUN_CLI=1 '"+servedModelCLI(exe)+
-		"' grid claude-served-model --intelligent-route 'acme/auto=Auto' --hook | tee -a '"+servedModelCLI(hookOutput)+"'\n"), 0o700))
+		"' -test.run='^Test_Grid_ClaudeServedModel_HookProcess$' -- grid claude-served-model --intelligent-route 'acme/auto=Auto' --hook | tee -a '"+servedModelCLI(hookOutput)+"'\n"), 0o700))
 	settingsPath := harnessSettingsFile("claude", configDir)
 	settings := readHarnessSettings(t, "claude", settingsPath)
 	settings["hooks"] = map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": servedModelCLI(hook)}}}}}
@@ -4749,7 +4760,16 @@ func Test_Grid_RealOMPProfileTeams(t *testing.T) {
 	if err != nil {
 		t.Skip("omp is not on PATH")
 	}
+	// Run the token command in its own process with a mock keyring. Build before
+	// gridAPI points HOME at the isolated harness configuration.
+	helper := filepath.Join(t.TempDir(), "baseten")
+	if runtime.GOOS == "windows" {
+		helper += ".exe"
+	}
+	output, err := exec.CommandContext(t.Context(), "go", "build", "-o", helper, "./testdata/omp-helper").CombinedOutput()
+	require.NoError(t, err, string(output))
 	h, api := ompProfileAPI(t)
+	t.Setenv("BASETEN_GRID_CLI_WRAPPER", helper)
 	// The helper is a separate process and cannot read the parent's mock keyring.
 	store := auth.NewStore(auth.StoreOptions{Dir: recordDir(t), InsecureStorage: true})
 	h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "alice", api.URL, "test-key", true, nil))
@@ -4777,7 +4797,7 @@ func Test_Grid_RealOMPProfileTeams(t *testing.T) {
 		run.Dir = t.TempDir()
 		run.Env = appendWindowsProcessEnv([]string{
 			"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "PATH=" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir(),
-			"BASETEN_TEST_RUN_CLI=1", "BASETEN_CONFIG_DIR=" + recordDir(t), "BASETEN_MANAGEMENT_API_URL_OVERRIDE=" + api.URL,
+			"BASETEN_CONFIG_DIR=" + recordDir(t), "BASETEN_MANAGEMENT_API_URL_OVERRIDE=" + api.URL,
 			"OMP_PROFILE=" + tc.inherited,
 		})
 		run.WaitDelay = 5 * time.Second
@@ -4804,11 +4824,6 @@ func Test_Grid_OMPProfileTeams(t *testing.T) {
 		h.Require.Equal("token-"+team+"\n", h.Stdout.String())
 	}
 	work := setup("work", "team-a")
-	// A setup written before profile scoping must survive the second setup.
-	file := harnessRecordFile(t)
-	records := file.RecordsFor(harness.OMP)
-	h.Require.Len(records, 1)
-	saveHarnessRecordFile(t, harness.RecordFile{Harnesses: map[string]harness.Record{"omp": records[0]}})
 	personal := setup("personal", "team-b")
 	t.Setenv("OMP_PROFILE", "work")
 	token("team-a")
@@ -4875,6 +4890,32 @@ func Test_Grid_OMPRenamedModelsFile(t *testing.T) {
 			h.Require.NoFileExists(original)
 		})
 	}
+}
+
+func Test_Grid_Sync_OMPOmittedAndClearedDefaults(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api, root := harnessDefaultsAPI(t, map[string]any{"omp": map[string]any{
+		"primary": harnessDefaultsModel("acme/gpt"), "background": harnessDefaultsModel("acme/fast"),
+	}})
+	h.Require.NoError(h.Execute("grid", "team-settings", "describe"))
+	h.Require.Contains(strings.Join(strings.Fields(h.Stdout.String()), " "), "omp acme/gpt (team) acme/fast (team)")
+	h.Require.NoError(h.Execute("grid", "setup", "--harness", "claude", "--harness", "omp", "--yes"))
+
+	// A response with no omp entry still updates other harnesses on the same team.
+	defaults := map[string]any{"claude_code": map[string]any{"primary": harnessDefaultsModel("acme/claude")}}
+	api.SetRoute("GET", harnessDefaultsPath, 200, harnessDefaultsBody(defaults))
+	calls := countCalls(api, "GET", harnessDefaultsPath)
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	h.Require.Equal(calls+1, countCalls(api, "GET", harnessDefaultsPath))
+	routes := harnessSetupRoutes(t, root)
+	h.Require.Equal("acme/claude", routes["claude"][0])
+	h.Require.Equal([2]string{"acme/gpt", "acme/fast"}, routes["omp"])
+
+	// Explicitly clearing both roles restores the CLI primary and omp's own tiny fallback.
+	defaults["omp"] = map[string]any{"primary": nil, "background": nil}
+	api.SetRoute("GET", harnessDefaultsPath, 200, harnessDefaultsBody(defaults))
+	h.Require.NoError(h.Execute("grid", "sync", "--yes"))
+	h.Require.Equal([2]string{"acme/primary", ""}, harnessSetupRoutes(t, root)["omp"])
 }
 
 func Test_Grid_Sync_OMPDefaultsUnavailable(t *testing.T) {

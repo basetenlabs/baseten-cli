@@ -352,7 +352,7 @@ func gridPlanHarnessSetup(ctx *CommandContext, api *managementapi.Client, team *
 		if len(callable) == 0 {
 			return nil, fmt.Errorf("team %s has no routes that %s can call", team.Name, target.Name())
 		}
-		selection := gridHarnessRouteSelection(ctx, target, defaults, callable)
+		selection := gridHarnessRouteSelection(ctx, target, defaults[target.Name()], callable)
 		resolved, err := selection.Selection.Resolve(callable)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", target.Name(), err)
@@ -1147,31 +1147,37 @@ type gridHarnessSelection struct {
 
 const gridHarnessDefaultsTimeout = 5 * time.Second
 
-type gridSetupDefaults struct {
-	managementapi.GridHarnessDefaults
-	Omp *managementapi.GridHarnessModels `json:"omp,omitempty"`
-}
-
 // Defaults are optional; only cancellation of setup is fatal.
-func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID string, targets []gridHarnessTarget) (*gridSetupDefaults, error) {
-	needed := slices.ContainsFunc(targets, func(target gridHarnessTarget) bool {
-		return target.record.Route == "" || (target.record.BackgroundRoute == "" && target.HasBackgroundRole())
-	})
+func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID string, targets []gridHarnessTarget) (map[string]*managementapi.GridHarnessModels, error) {
+	var needed, preserveOMP bool
+	for _, t := range targets {
+		needPrimary := t.record.Route == ""
+		needBackground := t.record.BackgroundRoute == "" && t.HasBackgroundRole()
+		if !needPrimary && !needBackground {
+			continue
+		}
+		needed = true
+		if t.Name() == harness.OMP && ((needPrimary && t.current.Primary != "") || (needBackground && t.current.Background != "")) {
+			preserveOMP = true
+			break
+		}
+	}
 	if !needed {
 		return nil, nil
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, gridHarnessDefaultsTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, api.BaseURL+"/v1/grid/team_settings", nil)
-	if err != nil {
-		return nil, err
+	var defaults map[string]*managementapi.GridHarnessModels
+	var err error
+	if preserveOMP {
+		defaults, err = getGridOMPSyncDefaults(requestCtx, api, teamID)
+	} else {
+		var settings *managementapi.GridTeamSettings
+		settings, err = api.GetGridTeamSettings(requestCtx, managementapi.GetV1GridTeamSettingsParams{TeamId: &teamID})
+		if err == nil {
+			defaults = gridModelsByHarness(&settings.HarnessDefaults)
+		}
 	}
-	query := req.URL.Query()
-	query.Set("team_id", teamID)
-	req.URL.RawQuery = query.Encode()
-	settings, err := getGridHarnessJSON[struct {
-		HarnessDefaults gridSetupDefaults `json:"harness_defaults"`
-	}](api, req)
 	var re *managementapi.ResponseError
 	switch {
 	case ctx.Err() != nil:
@@ -1183,40 +1189,41 @@ func gridHarnessDefaults(ctx *CommandContext, api *managementapi.Client, teamID 
 		ctx.Warnf("could not read harness defaults, using CLI defaults where needed: %v", err)
 		return nil, nil
 	}
-	return &settings.HarnessDefaults, nil
+	return defaults, nil
 }
 
-func gridHarnessDefaultModels(defaults *gridSetupDefaults, harnessName string) map[string]*managementapi.GridHarnessModel {
-	if defaults == nil {
-		return nil
+func gridModelsByHarness(defaults *managementapi.GridHarnessDefaults) map[string]*managementapi.GridHarnessModels {
+	return map[string]*managementapi.GridHarnessModels{
+		harness.Claude:   &defaults.ClaudeCode,
+		harness.OpenCode: &defaults.Opencode,
+		harness.Codex:    &defaults.Codex,
+		harness.Pi:       &defaults.Pi,
+		harness.OMP:      &defaults.Omp,
 	}
-	switch harnessName {
-	case harness.Claude:
-		// The API still names the harness claude_code.
-		return map[string]*managementapi.GridHarnessModel{
-			gridHarnessRolePrimary:    defaults.ClaudeCode.Primary,
-			gridHarnessRoleBackground: defaults.ClaudeCode.Background,
-		}
-	case harness.OpenCode:
-		return map[string]*managementapi.GridHarnessModel{
-			gridHarnessRolePrimary:    defaults.Opencode.Primary,
-			gridHarnessRoleBackground: defaults.Opencode.Background,
-		}
-	case harness.Codex:
-		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Codex.Primary}
-	case harness.Pi:
-		return map[string]*managementapi.GridHarnessModel{gridHarnessRolePrimary: defaults.Pi.Primary}
-	case harness.OMP:
-		if defaults.Omp == nil {
-			return nil
-		}
-		return map[string]*managementapi.GridHarnessModel{
-			gridHarnessRolePrimary:    defaults.Omp.Primary,
-			gridHarnessRoleBackground: defaults.Omp.Background,
-		}
-	default:
-		panic(fmt.Sprintf("no harness defaults for harness %q", harnessName))
+}
+
+// The SDK decodes both omitted omp defaults and explicitly cleared roles as
+// zero values. Only sync of an existing omp selection needs to tell them apart.
+func getGridOMPSyncDefaults(ctx context.Context, api *managementapi.Client, teamID string) (map[string]*managementapi.GridHarnessModels, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api.BaseURL+"/v1/grid/team_settings", nil)
+	if err != nil {
+		return nil, err
 	}
+	query := req.URL.Query()
+	query.Set("team_id", teamID)
+	req.URL.RawQuery = query.Encode()
+	settings, err := getGridHarnessJSON[struct {
+		HarnessDefaults map[string]*managementapi.GridHarnessModels `json:"harness_defaults"`
+	}](api, req)
+	if err != nil {
+		return nil, err
+	}
+	defaults := settings.HarnessDefaults
+	// Other harnesses can share this sync request. The API still names Claude claude_code.
+	if defaults != nil {
+		defaults[harness.Claude] = defaults["claude_code"]
+	}
+	return defaults, nil
 }
 
 func gridRouteAvailable(callable []harness.Route, name harness.RouteName) bool {
@@ -1224,7 +1231,7 @@ func gridRouteAvailable(callable []harness.Route, name harness.RouteName) bool {
 }
 
 // Explicit flags take precedence over server defaults, then CLI defaults.
-func gridHarnessRouteSelection(ctx *CommandContext, target *gridHarnessTarget, defaults *gridSetupDefaults, callable []harness.Route) gridHarnessSelection {
+func gridHarnessRouteSelection(ctx *CommandContext, target *gridHarnessTarget, models *managementapi.GridHarnessModels, callable []harness.Route) gridHarnessSelection {
 	record := target.record
 	s := gridHarnessSelection{
 		Selection: harness.Selection{
@@ -1236,7 +1243,6 @@ func gridHarnessRouteSelection(ctx *CommandContext, target *gridHarnessTarget, d
 		primarySource:    gridHarnessRouteFromFlag,
 		backgroundSource: gridHarnessRouteFromFlag,
 	}
-	models := gridHarnessDefaultModels(defaults, target.Name())
 	// An unavailable omp configuration is not a request to clear modelRoles.tiny
 	// or replace modelRoles.default. Only keep routes still in the team catalog.
 	if target.Name() == harness.OMP && models == nil {
@@ -1247,23 +1253,25 @@ func gridHarnessRouteSelection(ctx *CommandContext, target *gridHarnessTarget, d
 			s.Background, s.backgroundSource = target.current.Background, gridHarnessRouteFromCurrent
 		}
 	}
+	if models == nil {
+		models = &managementapi.GridHarnessModels{}
+	}
 	if s.Primary == "" {
 		s.Primary, s.primarySource = callable[0].Name, gridHarnessRouteFromCLI
-		if name, source, ok := gridHarnessDefaultRoute(ctx, target.Name(), gridHarnessRolePrimary, models, callable); ok {
+		if name, source, ok := gridHarnessDefaultRoute(ctx, target.Name(), gridHarnessRolePrimary, models.Primary, callable); ok {
 			s.Primary, s.primarySource = name, source
 		}
 	}
 	if s.Background == "" && target.HasBackgroundRole() {
 		s.backgroundSource = gridHarnessRouteFromCLI
-		if name, source, ok := gridHarnessDefaultRoute(ctx, target.Name(), gridHarnessRoleBackground, models, callable); ok {
+		if name, source, ok := gridHarnessDefaultRoute(ctx, target.Name(), gridHarnessRoleBackground, models.Background, callable); ok {
 			s.Background, s.backgroundSource = name, source
 		}
 	}
 	return s
 }
 
-func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, models map[string]*managementapi.GridHarnessModel, callable []harness.Route) (harness.RouteName, string, bool) {
-	model := models[role]
+func gridHarnessDefaultRoute(ctx *CommandContext, harnessName, role string, model *managementapi.GridHarnessModel, callable []harness.Route) (harness.RouteName, string, bool) {
 	if model == nil {
 		return "", "", false
 	}
@@ -1906,15 +1914,13 @@ func outputGridTeamSettings(ctx *CommandContext, settings *managementapi.GridTea
 	ctx.Outputf("Per-member monthly limit USD:  %s\n", gridSettingText(settings.SpendLimit.PerMemberMonthlyLimitUsd))
 	ctx.Outputf("Team-wide monthly limit USD:   %s\n", gridSettingText(settings.SpendLimit.TeamWideMonthlyLimitUsd))
 	var rows [][]string
+	defaults := gridModelsByHarness(&settings.HarnessDefaults)
 	for _, h := range harness.All() {
-		models := gridHarnessDefaultModels(&gridSetupDefaults{GridHarnessDefaults: settings.HarnessDefaults}, h.Name())
-		if models == nil {
-			continue
-		}
+		models := defaults[h.Name()]
 		rows = append(rows, []string{
 			h.Name(),
-			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRolePrimary], true),
-			gridTeamSettingsHarnessDefaultLabel(models[gridHarnessRoleBackground], h.HasBackgroundRole()),
+			gridTeamSettingsHarnessDefaultLabel(models.Primary, true),
+			gridTeamSettingsHarnessDefaultLabel(models.Background, h.HasBackgroundRole()),
 		})
 	}
 	ctx.OutputTable(TableOutput{Headers: []string{"HARNESS", "PRIMARY", "BACKGROUND"}, Rows: rows})

@@ -63,10 +63,19 @@ func encodeYAML(original []byte, settings map[string]any, paths [][]string) ([]b
 	// settings. Compare the resolved documents as YAML: JSON cannot represent
 	// non-string mapping keys or .nan, even in unrelated settings.
 	actual, err := decodeYAML(b.Bytes())
-	if err != nil || !sameEncoding(yaml.Marshal, settings, actual) {
+	if err != nil || !sameYAML(settings, actual) {
 		return nil, errors.New("cannot update settings YAML without changing other settings; check anchors and aliases")
 	}
 	return b.Bytes(), nil
+}
+
+func sameYAML(a, b map[string]any) bool {
+	aa, err := yaml.Marshal(a)
+	if err != nil {
+		return false
+	}
+	bb, err := yaml.Marshal(b)
+	return err == nil && bytes.Equal(aa, bb)
 }
 
 func setYAML(node *yaml.Node, settings map[string]any, path []string) error {

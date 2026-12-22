@@ -347,7 +347,7 @@ func getGridHarnessRoutesPage(ctx context.Context, api *managementapi.Client, te
 	return getGridHarnessJSON[gridHarnessRoutesPage](api, req)
 }
 
-// Grid setup consumes fields not yet available in the generated SDK.
+// Read route aliases and preserve field presence where the SDK does not.
 func getGridHarnessJSON[T any](api *managementapi.Client, req *http.Request) (*T, error) {
 	for key, values := range api.Headers {
 		for _, value := range values {
