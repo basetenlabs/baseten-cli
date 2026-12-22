@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -2224,16 +2223,6 @@ func Test_Grid_ClaudeServedModel(t *testing.T) {
 	h.Require.Empty(run(`{"transcript_path": 7}`))
 }
 
-func Test_Grid_ClaudeServedModel_HookProcess(t *testing.T) {
-	if os.Getenv("BASETEN_TEST_RUN_CLI") != "1" {
-		t.Skip("runs the CLI as the Claude Code Stop hook of Test_Grid_ClaudeServedModel_RealClaudeCode")
-	}
-	if internalcmd.Execute(context.Background(), internalcmd.ExecuteOptions{Args: flag.Args()}) != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
-
 func Test_Grid_ClaudeServedModel_RealClaudeCode(t *testing.T) {
 	skipUnlessSupported(t)
 	binary, err := exec.LookPath("claude")
@@ -2306,7 +2295,7 @@ func Test_Grid_ClaudeServedModel_RealClaudeCode(t *testing.T) {
 	h.Require.NoError(err)
 	payloadPath, hookOutput, hook := filepath.Join(root, "stop-payloads.jsonl"), filepath.Join(root, "stop-hook.out"), filepath.Join(root, "stop-hook.sh")
 	h.Require.NoError(os.WriteFile(hook, []byte("#!/bin/sh\ntee -a '"+servedModelCLI(payloadPath)+"' | BASETEN_TEST_RUN_CLI=1 '"+servedModelCLI(exe)+
-		"' -test.run='^Test_Grid_ClaudeServedModel_HookProcess$' -- grid claude-served-model --intelligent-route 'acme/auto=Auto' --hook | tee -a '"+servedModelCLI(hookOutput)+"'\n"), 0o700))
+		"' grid claude-served-model --intelligent-route 'acme/auto=Auto' --hook | tee -a '"+servedModelCLI(hookOutput)+"'\n"), 0o700))
 	settingsPath := harnessSettingsFile("claude", configDir)
 	settings := readHarnessSettings(t, "claude", settingsPath)
 	settings["hooks"] = map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": servedModelCLI(hook)}}}}}
@@ -4733,8 +4722,8 @@ func Test_Grid_Sync_ServerDefaults(t *testing.T) {
 	}
 }
 
-func Test_Grid_OMPProfileTeams(t *testing.T) {
-	skipUnlessSupported(t)
+func ompProfileAPI(t *testing.T) (*CommandHarness, *MockManagementAPI) {
+	t.Helper()
 	h, api := fakeGridAPI(t)
 	api.SetRoute("GET", "/v1/teams", 200, gridTwoTeams)
 	setHarnessRoutes(api, "acme/primary")
@@ -4749,6 +4738,60 @@ func Test_Grid_OMPProfileTeams(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"team_id": req.TeamID, "token": "token-" + req.TeamID, "expires_at": time.Now().Add(time.Hour)})
 	})
+	return h, api
+}
+
+// Exercise the generated !command, not --use-session-credential. Both teams
+// offer the same model, so only the token tells the gateway which team was used.
+func Test_Grid_RealOMPProfileTeams(t *testing.T) {
+	skipUnlessSupported(t)
+	binary, err := exec.LookPath("omp")
+	if err != nil {
+		t.Skip("omp is not on PATH")
+	}
+	h, api := ompProfileAPI(t)
+	// The helper is a separate process and cannot read the parent's mock keyring.
+	store := auth.NewStore(auth.StoreOptions{Dir: recordDir(t), InsecureStorage: true})
+	h.Require.NoError(store.SetAPIKeyProfile(t.Context(), "alice", api.URL, "test-key", true, nil))
+	profiles := []struct{ profile, inherited, team string }{
+		{"work", "personal", "team-a"},
+		{"personal", "work", "team-b"},
+	}
+	for _, tc := range profiles {
+		t.Setenv("OMP_PROFILE", tc.profile)
+		h.Require.NoError(h.Execute("grid", "setup", "--harness", "omp", "--team", tc.team, "--yes"))
+	}
+	// Launch each from the other profile's environment. omp must propagate the
+	// --profile selection to the helper, not the inherited value.
+	for _, tc := range profiles {
+		api.SetRouteFunc("POST", "/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer token-"+tc.team {
+				t.Errorf("wrong team token for omp profile %s", tc.profile)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintln(w, `data: {"id":"chatcmpl-grid","object":"chat.completion.chunk","model":"acme/primary","choices":[{"index":0,"delta":{"role":"assistant","content":"GRID_OK"},"finish_reason":"stop"}]}`)
+			fmt.Fprint(w, "\ndata: [DONE]\n\n")
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		run := harness.CommandContext(ctx, binary, "--profile", tc.profile, "--offline", "--no-session", "--no-tools", "--tools", "read", "--print", "Reply with OK.")
+		run.Dir = t.TempDir()
+		run.Env = appendWindowsProcessEnv([]string{
+			"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "PATH=" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir(),
+			"BASETEN_TEST_RUN_CLI=1", "BASETEN_CONFIG_DIR=" + recordDir(t), "BASETEN_MANAGEMENT_API_URL_OVERRIDE=" + api.URL,
+			"OMP_PROFILE=" + tc.inherited,
+		})
+		run.WaitDelay = 5 * time.Second
+		output, err := run.CombinedOutput()
+		cancel()
+		h.Require.NoError(err, string(output))
+		h.Require.Contains(string(output), "GRID_OK")
+	}
+	h.Require.Equal(2, countCalls(api, "POST", "/v1/grid/token"))
+}
+
+func Test_Grid_OMPProfileTeams(t *testing.T) {
+	skipUnlessSupported(t)
+	h, api := ompProfileAPI(t)
 	setup := func(profile, team string) string {
 		t.Helper()
 		t.Setenv("OMP_PROFILE", profile)

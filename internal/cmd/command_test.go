@@ -20,10 +20,18 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-func init() {
-	// Use an in-memory keyring for the entire test package so auth commands
-	// never touch the developer's real system keychain.
+func TestMain(m *testing.M) {
+	// Neither the tests nor the CLI helpers spawned by installed harnesses
+	// should touch the developer's real system keychain.
 	keyring.MockInit()
+	if os.Getenv("BASETEN_TEST_RUN_CLI") == "1" && len(os.Args) > 1 && os.Args[1] == "grid" {
+		cmd.VerifyRunners()
+		if cmd.Execute(context.Background(), cmd.ExecuteOptions{}) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
 }
 
 // CommandHarness runs CLI commands and captures output for testing.
