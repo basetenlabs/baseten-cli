@@ -4752,6 +4752,17 @@ func ompProfileAPI(t *testing.T) (*CommandHarness, *MockManagementAPI) {
 	return h, api
 }
 
+func Test_Grid_OMPTokenProcess(t *testing.T) {
+	if os.Getenv("BASETEN_TEST_RUN_CLI") != "1" {
+		t.Skip("runs the CLI as the omp token helper of Test_Grid_RealOMPProfileTeams")
+	}
+	keyring.MockInit()
+	if internalcmd.Execute(context.Background(), internalcmd.ExecuteOptions{Args: flag.Args()}) != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 // Exercise the generated !command, not --use-session-credential. Both teams
 // offer the same model, so only the token tells the gateway which team was used.
 func Test_Grid_RealOMPProfileTeams(t *testing.T) {
@@ -4760,14 +4771,14 @@ func Test_Grid_RealOMPProfileTeams(t *testing.T) {
 	if err != nil {
 		t.Skip("omp is not on PATH")
 	}
-	// Run the token command in its own process with a mock keyring. Build before
-	// gridAPI points HOME at the isolated harness configuration.
-	helper := filepath.Join(t.TempDir(), "baseten")
 	if runtime.GOOS == "windows" {
-		helper += ".exe"
+		t.Skip("the token helper is a shell script")
 	}
-	output, err := exec.CommandContext(t.Context(), "go", "build", "-o", helper, "./testdata/omp-helper").CombinedOutput()
-	require.NoError(t, err, string(output))
+	// omp runs the token helper as its own process, so re-run this test binary as the CLI.
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	helper := filepath.Join(t.TempDir(), "baseten")
+	require.NoError(t, os.WriteFile(helper, []byte("#!/bin/sh\nBASETEN_TEST_RUN_CLI=1 exec '"+exe+"' -test.run='^Test_Grid_OMPTokenProcess$' -- \"$@\"\n"), 0o700))
 	h, api := ompProfileAPI(t)
 	t.Setenv("BASETEN_GRID_CLI_WRAPPER", helper)
 	// The helper is a separate process and cannot read the parent's mock keyring.
