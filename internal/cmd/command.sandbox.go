@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +23,7 @@ import (
 	"github.com/basetenlabs/baseten-go/client/sandboxapi"
 	"github.com/basetenlabs/baseten-go/sandbox"
 	"golang.org/x/term"
+	"gopkg.in/yaml.v3"
 )
 
 func init() {
@@ -72,6 +75,9 @@ func commandSandboxList(ctx *CommandContext, flags *cmd.SandboxListFlags) error 
 	}
 
 	if ctx.JSON {
+		for i := range items {
+			sandboxRedactNetworkSecrets(&items[i])
+		}
 		ctx.OutputJSON(cmd.SandboxList{Items: normalizeJSONSlice(items)})
 		return nil
 	}
@@ -158,7 +164,12 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 	if err != nil {
 		return err
 	}
+	network, err := sandboxNetwork(ctx, flags.SandboxNetworkFlags)
+	if err != nil {
+		return err
+	}
 	request := managementapi.CreateSandboxRequest{
+		Network:    network,
 		Volumes:    volumes,
 		Name:       sandboxOptionalString(flags.Name),
 		Region:     sandboxOptionalString(flags.Region),
@@ -201,6 +212,13 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 		return client.API().CreateSandbox(ctx, managementapi.CreateSandboxParams{TeamId: teamID}, request)
 	})
 	if err != nil {
+		if network != nil && apiErrorFields(err).APIDetails["error_code"] == "FEATURE_NOT_ENABLED" {
+			// The API error stays in the chain for --output json, but its raw
+			// body stays out of the message.
+			return &cmd.ErrAuth{CommandErrorMeta: cmd.NewCommandErrorMeta(
+				"creating sandbox: sandbox network settings are not enabled for this team; ask Baseten to "+
+					"enable them, or create the sandbox without "+sandboxNetworkFlagList, err)}
+		}
 		return fmt.Errorf("creating sandbox: %w", err)
 	}
 	sandboxOutputRecord(ctx, record)
@@ -264,6 +282,7 @@ func commandSandboxDelete(ctx *CommandContext, flags *cmd.SandboxDeleteFlags) er
 		return fmt.Errorf("deleting sandbox %s: %w", flags.Name, err)
 	}
 	if ctx.JSON {
+		sandboxRedactNetworkSecrets(record)
 		ctx.OutputJSON(record)
 		return nil
 	}
@@ -624,6 +643,7 @@ func sandboxProcessExitError(info sandbox.ProcessInfo) error {
 }
 
 func sandboxOutputRecord(ctx *CommandContext, record *managementapi.Sandbox) {
+	sandboxRedactNetworkSecrets(record)
 	if ctx.JSON {
 		ctx.OutputJSON(record)
 		return
@@ -680,6 +700,7 @@ func sandboxOutputRecord(ctx *CommandContext, record *managementapi.Sandbox) {
 			ctx.Outputf("Volume:       %s at %s%s\n", volume.Name, volume.MountPath, readOnly)
 		}
 	}
+	sandboxOutputNetwork(ctx, record.Network)
 	sandboxOutputField(ctx, "Created:      ", sandboxFormatTime(record.CreatedAt))
 	sandboxOutputField(ctx, "Last used:    ", sandboxFormatTime(record.LastUsedAt))
 	if record.ExpiresIn != nil {
@@ -689,6 +710,59 @@ func sandboxOutputRecord(ctx *CommandContext, record *managementapi.Sandbox) {
 		for _, policy := range *record.Lifecycle.ExpirationPolicies {
 			sandboxOutputExpirationPolicy(ctx, policy)
 		}
+	}
+}
+
+// sandboxOutputNetwork prints a sandbox's network configuration, one line per
+// setting that is set. The server returns a network for every sandbox, empty
+// when it has none, so that prints nothing.
+func sandboxOutputNetwork(ctx *CommandContext, network *managementapi.SandboxNetwork) {
+	if network == nil {
+		return
+	}
+	if network.Firewall != nil && network.Firewall.Rulesets != nil && len(*network.Firewall.Rulesets) > 0 {
+		rulesets := make([]string, 0, len(*network.Firewall.Rulesets))
+		for _, ruleset := range *network.Firewall.Rulesets {
+			rulesets = append(rulesets, string(ruleset))
+		}
+		ctx.Outputf("Firewall:     %s\n", strings.Join(rulesets, ", "))
+	}
+	proxy := network.Proxy
+	if proxy == nil {
+		return
+	}
+	sandboxOutputField(ctx, "Allowed:      ", strings.Join(deref(proxy.AllowedDomains), ", "))
+	sandboxOutputField(ctx, "Forbidden:    ", strings.Join(deref(proxy.ForbiddenDomains), ", "))
+	sandboxOutputField(ctx, "Proxy bypass: ", strings.Join(deref(proxy.Bypass), ", "))
+	for _, rule := range deref(proxy.Routing) {
+		// Values print as the server returns them: it masks literal values and
+		// keeps {{SECRET:name}} references, whose secrets it never returns.
+		var parts []string
+		for _, field := range []struct {
+			kind   string
+			values map[string]string
+		}{{"header", deref(rule.Headers)}, {"body", deref(rule.Body)}} {
+			for _, name := range slices.Sorted(maps.Keys(field.values)) {
+				parts = append(parts, fmt.Sprintf("%s %s=%s", field.kind, name, field.values[name]))
+			}
+		}
+		line := strings.Join(deref(rule.Destinations), ", ")
+		if len(parts) > 0 {
+			line += ": " + strings.Join(parts, ", ")
+		}
+		ctx.Outputf("Proxy route:  %s\n", line)
+	}
+}
+
+// sandboxRedactNetworkSecrets removes proxy routing secrets from a record
+// before it is printed. The server never returns them, so this only guards
+// against one that does.
+func sandboxRedactNetworkSecrets(record *managementapi.Sandbox) {
+	if record == nil || record.Network == nil || record.Network.Proxy == nil || record.Network.Proxy.Routing == nil {
+		return
+	}
+	for i := range *record.Network.Proxy.Routing {
+		(*record.Network.Proxy.Routing)[i].Secrets = nil
 	}
 }
 
@@ -851,6 +925,116 @@ func sandboxLifecycle(flags cmd.SandboxLifecycleFlags) (*managementapi.SandboxLi
 		lifecycle.TerminatedRetention = new(flags.TerminatedRetention.String())
 	}
 	return &lifecycle, nil
+}
+
+// sandboxNetworkFlagList names every network flag, for errors about them.
+const sandboxNetworkFlagList = "--network-file, --firewall-ruleset, --allow-domain, --forbid-domain, or --proxy-bypass"
+
+// sandboxNetwork builds a sandbox's network configuration from --network-file
+// or the other network flags, nil when none is passed.
+func sandboxNetwork(ctx *CommandContext, flags cmd.SandboxNetworkFlags) (*managementapi.SandboxNetwork, error) {
+	fromFlags := len(flags.FirewallRuleset) > 0 || len(flags.AllowDomain) > 0 || len(flags.ForbidDomain) > 0 || len(flags.ProxyBypass) > 0
+	var network *managementapi.SandboxNetwork
+	switch {
+	case flags.NetworkFile != "" && fromFlags:
+		return nil, cmd.NewErrUsagef("--network-file cannot be combined with --firewall-ruleset, --allow-domain, --forbid-domain, or --proxy-bypass")
+	case flags.NetworkFile != "":
+		var err error
+		if network, err = sandboxReadNetworkFile(ctx, flags.NetworkFile); err != nil {
+			return nil, err
+		}
+	case fromFlags:
+		network = &managementapi.SandboxNetwork{}
+		if len(flags.FirewallRuleset) > 0 {
+			rulesets := make([]managementapi.SandboxFirewallConfigRulesets, 0, len(flags.FirewallRuleset))
+			for _, ruleset := range flags.FirewallRuleset {
+				rulesets = append(rulesets, managementapi.SandboxFirewallConfigRulesets(ruleset))
+			}
+			network.Firewall = &managementapi.SandboxFirewallConfig{Rulesets: &rulesets}
+		}
+		if len(flags.AllowDomain) > 0 || len(flags.ForbidDomain) > 0 || len(flags.ProxyBypass) > 0 {
+			network.Proxy = &managementapi.SandboxProxyConfig{
+				AllowedDomains:   sandboxOptionalSlice(flags.AllowDomain),
+				ForbiddenDomains: sandboxOptionalSlice(flags.ForbidDomain),
+				Bypass:           sandboxOptionalSlice(flags.ProxyBypass),
+			}
+		}
+	default:
+		return nil, nil
+	}
+	if err := sandboxValidateNetwork(network); err != nil {
+		return nil, err
+	}
+	return network, nil
+}
+
+// sandboxReadNetworkFile reads --network-file, JSON or YAML in the API's
+// shape, rejecting fields the API does not have rather than dropping them.
+func sandboxReadNetworkFile(ctx *CommandContext, path string) (*managementapi.SandboxNetwork, error) {
+	var raw []byte
+	var err error
+	if path == "-" {
+		raw, err = io.ReadAll(ctx.Stdin)
+	} else {
+		raw, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, cmd.NewErrUsagef("reading --network-file: %v", err)
+	}
+	// YAML is a superset of JSON, so one decoder reads both; the result goes
+	// through JSON to decode strictly into the API's type.
+	var document any
+	if err := yaml.Unmarshal(raw, &document); err != nil {
+		return nil, cmd.NewErrUsagef("--network-file is not valid JSON or YAML: %v", err)
+	}
+	if _, ok := document.(map[string]any); !ok {
+		return nil, cmd.NewErrUsagef("--network-file must hold an object with firewall or proxy settings")
+	}
+	asJSON, err := json.Marshal(document)
+	if err != nil {
+		return nil, cmd.NewErrUsagef("--network-file cannot be read as JSON: %v", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(asJSON))
+	decoder.DisallowUnknownFields()
+	var network managementapi.SandboxNetwork
+	if err := decoder.Decode(&network); err != nil {
+		return nil, cmd.NewErrUsagef("--network-file does not match the sandbox network shape: %v", err)
+	}
+	return &network, nil
+}
+
+// sandboxValidateNetwork rejects a network configuration the API documents as
+// invalid, before anything is sent.
+func sandboxValidateNetwork(network *managementapi.SandboxNetwork) error {
+	var rulesets []managementapi.SandboxFirewallConfigRulesets
+	if network.Firewall != nil {
+		rulesets = deref(network.Firewall.Rulesets)
+	}
+	for _, ruleset := range rulesets {
+		if !ruleset.Valid() {
+			return cmd.NewErrUsagef("unknown firewall ruleset %q: use default or proxy", ruleset)
+		}
+	}
+	var proxy managementapi.SandboxProxyConfig
+	if network.Proxy != nil {
+		proxy = *network.Proxy
+	}
+	if len(deref(proxy.AllowedDomains)) > 0 && len(deref(proxy.ForbiddenDomains)) > 0 {
+		return cmd.NewErrUsagef("allowed and forbidden domains cannot be combined: allowing some domains already forbids all others")
+	}
+	hasProxySettings := len(deref(proxy.AllowedDomains)) > 0 || len(deref(proxy.ForbiddenDomains)) > 0 ||
+		len(deref(proxy.Bypass)) > 0 || len(deref(proxy.Routing)) > 0
+	if slices.Contains(rulesets, managementapi.SandboxFirewallConfigRulesets_proxy) && !hasProxySettings {
+		return cmd.NewErrUsagef("the proxy firewall ruleset needs proxy settings: allowed or forbidden domains, or routing rules")
+	}
+	return nil
+}
+
+func sandboxOptionalSlice(values []string) *[]string {
+	if len(values) == 0 {
+		return nil
+	}
+	return &values
 }
 
 func sandboxOptionalString(value string) *string {

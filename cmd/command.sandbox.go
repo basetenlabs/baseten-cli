@@ -78,7 +78,22 @@ var commandSandbox = Command{
 				"Environment variables from --env are secret, so their values are masked when read " +
 				"back; use --plain-env for values that are not.\n\n" +
 				"--idle-ttl, --max-age, and --expires-at can be combined; whichever is reached first " +
-				"deletes the sandbox.",
+				"deletes the sandbox.\n\n" +
+				"The network flags restrict the sandbox's outbound traffic and route its HTTP traffic " +
+				"through the platform proxy. They cannot be changed after creation, and the team needs " +
+				"the sandbox network feature. --network-file takes the whole network configuration " +
+				"instead, including routing rules that add headers and body fields to requests, with " +
+				"secrets they reference as {{SECRET:name}}. The proxy injects the secrets, so the " +
+				"sandbox never sees them, and they are never returned or printed. The file is JSON or " +
+				"YAML in the API's shape, the network field of 'sandbox describe --output json':\n\n" +
+				"  firewall:\n" +
+				"    rulesets: [proxy]\n" +
+				"  proxy:\n" +
+				"    allowed_domains: [api.openai.com, pypi.org]\n" +
+				"    routing:\n" +
+				"      - destinations: [api.openai.com]\n" +
+				"        headers: {Authorization: \"Bearer {{SECRET:openai-key}}\"}\n" +
+				"        secrets: {openai-key: sk-...}",
 			Flags: SandboxCreateFlags{},
 			Output: &CommandOutput[managementapi.Sandbox]{
 				TextDescription: "One field per line describing the created sandbox. Empty fields are left out.",
@@ -116,6 +131,17 @@ var commandSandbox = Command{
 							"baseten sandbox create --name scratch",
 							"--idle-ttl 1h --max-age 1d",
 						},
+					},
+					{
+						Description: "Create one that can reach only PyPI, enforced by the firewall.",
+						CommandLines: []string{
+							"baseten sandbox create --name worker --firewall-ruleset proxy",
+							"--allow-domain pypi.org --allow-domain files.pythonhosted.org",
+						},
+					},
+					{
+						Description: "Create one with the network configuration in a file, for proxy routing rules and their secrets.",
+						Command:     "baseten sandbox create --name agent --network-file network.yaml",
 					},
 				},
 				JQExample: CommandExample{
@@ -297,12 +323,23 @@ type SandboxLifecycleFlags struct {
 	TerminatedRetention time.Duration `flag:"terminated-retention" desc:"How long to keep the sandbox's record after it terminates, for log access, such as 1h or 7d. The server defaults to 5m."`
 }
 
+// SandboxNetworkFlags set a sandbox's outbound network configuration at
+// creation.
+type SandboxNetworkFlags struct {
+	FirewallRuleset []string `flag:"firewall-ruleset" desc:"Firewall ruleset to apply to outbound traffic. proxy allows traffic only through the platform proxy, so a process that ignores the proxy settings cannot bypass it, and needs a proxy setting such as --allow-domain. default applies no restriction. Repeatable." enum:"default,proxy" group:"network"`
+	AllowDomain     []string `flag:"allow-domain" desc:"Domain the proxy lets the sandbox reach, blocking all others, such as pypi.org or *.example.com. Repeatable. Cannot be combined with --forbid-domain." group:"network"`
+	ForbidDomain    []string `flag:"forbid-domain" desc:"Domain the proxy blocks, allowing all others, such as *.example.com. Repeatable. Cannot be combined with --allow-domain." group:"network"`
+	ProxyBypass     []string `flag:"proxy-bypass" desc:"Domain the sandbox reaches directly instead of through the proxy, through NO_PROXY. Localhost, private addresses, .local, and .internal are always reached directly. Repeatable." group:"network"`
+	NetworkFile     string   `flag:"network-file" desc:"File with the whole network configuration as JSON or YAML, for proxy routing rules and their secrets. Use - for stdin. Cannot be combined with the other network flags." group:"network"`
+}
+
 // SandboxCreateFlags configures 'baseten sandbox create'. Unset flags are left
 // out of the request, so the server applies its defaults.
 type SandboxCreateFlags struct {
 	CommandFlags
 	SandboxEnvFlags
 	SandboxLifecycleFlags
+	SandboxNetworkFlags
 
 	Name                     string   `flag:"name" desc:"Unique name of the sandbox. The server generates one when omitted."`
 	Team                     string   `flag:"team" desc:"Team name or ID to create the sandbox in. Defaults to your only team; required if you belong to more than one. Run 'baseten org team list' to see teams."`

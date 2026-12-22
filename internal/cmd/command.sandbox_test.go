@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/basetenlabs/baseten-cli/cmd"
 	"github.com/basetenlabs/baseten-cli/internal/auth"
+	"github.com/stretchr/testify/require"
 )
 
 // sandboxTestTime is what every fixture record uses, so output assertions
@@ -363,6 +366,176 @@ func Test_Sandbox_Create_RejectsMalformedKeyValues(t *testing.T) {
 	h.Require.ErrorContains(h.Execute("sandbox", "create", "--env", "NOEQUALS"), "KEY=VALUE")
 	h.Require.ErrorContains(h.Execute("sandbox", "create", "--label", "=value"), "KEY=VALUE")
 	h.Require.ErrorContains(h.Execute("sandbox", "create", "--env", "A=1", "--plain-env", "A=2"), "both")
+}
+
+// sandboxTestNetwork is the network a sandbox record carries as the server
+// returns it: literal header and body values masked, secret references kept,
+// and secrets left out.
+func sandboxTestNetwork() map[string]any {
+	return map[string]any{
+		"subnet":   "default",
+		"firewall": map[string]any{"rulesets": []any{"proxy"}},
+		"proxy": map[string]any{
+			"allowed_domains": []any{"api.openai.com", "pypi.org"},
+			"bypass":          []any{"registry.npmjs.org"},
+			"routing": []any{map[string]any{
+				"destinations": []any{"api.openai.com"},
+				"headers":      map[string]any{"Authorization": "Bearer {{SECRET:openai-key}}", "X-Team": "****"},
+				"body":         map[string]any{"user": "****"},
+			}},
+		},
+	}
+}
+
+func Test_Sandbox_Create_NetworkFlags(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("POST", "/v1/sandboxes/instances", 201, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+
+	h.Require.NoError(h.Execute("sandbox", "create", "--firewall-ruleset", "proxy",
+		"--allow-domain", "pypi.org", "--allow-domain", "files.pythonhosted.org", "--proxy-bypass", "registry.npmjs.org"))
+	h.Require.Equal(map[string]any{"network": map[string]any{
+		"firewall": map[string]any{"rulesets": []any{"proxy"}},
+		"proxy": map[string]any{
+			"allowed_domains": []any{"pypi.org", "files.pythonhosted.org"},
+			"bypass":          []any{"registry.npmjs.org"},
+		},
+	}}, sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[0].BodyJSON(t))
+
+	// A proxy setting alone sends no firewall.
+	h.Require.NoError(h.Execute("sandbox", "create", "--forbid-domain", "*.example.com"))
+	h.Require.Equal(map[string]any{"network": map[string]any{
+		"proxy": map[string]any{"forbidden_domains": []any{"*.example.com"}},
+	}}, sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[1].BodyJSON(t))
+}
+
+func Test_Sandbox_Create_NetworkFile(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	record := sandboxTestRecord(m, "sbx-1", "DEPLOYED")
+	record["network"] = sandboxTestNetwork()
+	m.SetRoute("POST", "/v1/sandboxes/instances", 201, record)
+	want := map[string]any{"network": map[string]any{
+		"firewall": map[string]any{"rulesets": []any{"proxy"}},
+		"proxy": map[string]any{
+			"allowed_domains": []any{"api.openai.com"},
+			"routing": []any{map[string]any{
+				"destinations": []any{"api.openai.com"},
+				"headers":      map[string]any{"Authorization": "Bearer {{SECRET:openai-key}}"},
+				"secrets":      map[string]any{"openai-key": "sk-test-not-real"},
+			}},
+		},
+	}}
+
+	path := filepath.Join(t.TempDir(), "network.yaml")
+	h.Require.NoError(os.WriteFile(path, []byte(`firewall:
+  rulesets: [proxy]
+proxy:
+  allowed_domains: [api.openai.com]
+  routing:
+    - destinations: [api.openai.com]
+      headers: {Authorization: "Bearer {{SECRET:openai-key}}"}
+      secrets: {openai-key: sk-test-not-real}
+`), 0o600))
+	h.Require.NoError(h.Execute("sandbox", "create", "--network-file", path))
+	h.Require.Equal(want, sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[0].BodyJSON(t))
+	h.Require.Contains(h.Stdout.String(), "Firewall:     proxy\n")
+
+	// JSON on stdin is read the same way.
+	h.Stdin.WriteString(`{"firewall":{"rulesets":["proxy"]},"proxy":{"allowed_domains":["api.openai.com"],` +
+		`"routing":[{"destinations":["api.openai.com"],"headers":{"Authorization":"Bearer {{SECRET:openai-key}}"},` +
+		`"secrets":{"openai-key":"sk-test-not-real"}}]}}`)
+	h.Require.NoError(h.Execute("sandbox", "create", "--network-file", "-"))
+	h.Require.Equal(want, sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[1].BodyJSON(t))
+}
+
+func Test_Sandbox_Create_RejectsInvalidNetwork(t *testing.T) {
+	dir := t.TempDir()
+	file := func(content string) string {
+		f, err := os.CreateTemp(dir, "network-*.yaml")
+		require.NoError(t, err)
+		_, err = f.WriteString(content)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		return f.Name()
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--network-file", file("proxy: {}"), "--allow-domain", "pypi.org"}, "cannot be combined"},
+		{[]string{"--allow-domain", "pypi.org", "--forbid-domain", "example.com"}, "allowed and forbidden domains cannot be combined"},
+		{[]string{"--network-file", file("proxy: {allowed_domains: [a.com], forbidden_domains: [b.com]}")}, "allowed and forbidden domains cannot be combined"},
+		{[]string{"--firewall-ruleset", "proxy"}, "needs proxy settings"},
+		{[]string{"--firewall-ruleset", "open"}, "default"},
+		{[]string{"--network-file", file("firewall: {rulesets: [open]}")}, `unknown firewall ruleset "open"`},
+		{[]string{"--network-file", file("proxy: {allowed_domain: [a.com]}")}, `unknown field "allowed_domain"`},
+		{[]string{"--network-file", file("[proxy]")}, "must hold an object"},
+		{[]string{"--network-file", file("proxy: [")}, "not valid JSON or YAML"},
+		{[]string{"--network-file", filepath.Join(dir, "missing.yaml")}, "reading --network-file"},
+	} {
+		h := NewCommandHarness(t)
+		m := newSandboxTestAPI(h)
+		err := h.Execute(append([]string{"sandbox", "create"}, tc.args...)...)
+		h.Require.ErrorContains(err, tc.want, tc.args)
+		h.Require.Equal(int(cmd.ExitUsage), h.ExitCode, tc.args)
+		h.Require.Empty(sandboxTestCalls(m, "POST", "/v1/sandboxes/instances"))
+	}
+}
+
+func Test_Sandbox_Create_NetworkFeatureNotEnabled(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	// The body the API sends for a team without the feature.
+	m.SetRoute("POST", "/v1/sandboxes/instances", 403, map[string]any{
+		"code":    "FORBIDDEN",
+		"message": "Sandbox network settings are not enabled for this team. Remove the network field to create the sandbox.",
+		"details": map[string]any{"error_code": "FEATURE_NOT_ENABLED", "feature": "baseten-sandbox-network"},
+	})
+
+	err := h.Execute("sandbox", "create", "--allow-domain", "pypi.org", "--output", "json")
+	h.Require.ErrorContains(err, "sandbox network settings are not enabled for this team")
+	h.Require.Equal(int(cmd.ExitAuth), h.ExitCode)
+	h.Require.Contains(h.Stderr.String(), "create the sandbox without --network-file")
+	// The raw body stays out of the message, but the envelope carries its fields.
+	h.Require.NotContains(err.Error(), "FEATURE_NOT_ENABLED")
+	envelope := decodeJSONErrorEnvelope(h)
+	h.Require.Equal(403, envelope.APIStatusCode)
+	h.Require.Equal("FORBIDDEN", envelope.APIErrorCode)
+	h.Require.Equal("FEATURE_NOT_ENABLED", envelope.APIDetails["error_code"])
+}
+
+func Test_Sandbox_Describe_Network(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	record := sandboxTestRecord(m, "sbx-1", "DEPLOYED")
+	network := sandboxTestNetwork()
+	// A server that returned secrets would still not get them printed.
+	network["proxy"].(map[string]any)["routing"].([]any)[0].(map[string]any)["secrets"] = map[string]any{"openai-key": "sk-leaked"}
+	record["network"] = network
+	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, record)
+
+	h.Require.NoError(h.Execute("sandbox", "describe", "--name", "sbx-1"))
+	h.Require.Contains(h.Stdout.String(), "Firewall:     proxy\n"+
+		"Allowed:      api.openai.com, pypi.org\n"+
+		"Proxy bypass: registry.npmjs.org\n"+
+		"Proxy route:  api.openai.com: header Authorization=Bearer {{SECRET:openai-key}}, header X-Team=****, body user=****\n")
+	h.Require.NotContains(h.Stdout.String(), "Forbidden")
+	h.Require.NotContains(h.Stdout.String(), "sk-leaked")
+
+	h.Require.NoError(h.Execute("sandbox", "describe", "--name", "sbx-1", "--jq", ".network.proxy.routing[0]"))
+	h.Require.Contains(h.Stdout.String(), "{{SECRET:openai-key}}")
+	h.Require.NotContains(h.Stdout.String(), "secrets")
+	h.Require.NotContains(h.Stdout.String(), "sk-leaked")
+
+	// The empty network the server returns for a sandbox without one prints nothing.
+	record["network"] = map[string]any{"subnet": "default", "firewall": map[string]any{"rulesets": []any{}},
+		"proxy": map[string]any{"routing": []any{}}}
+	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, record)
+	h.Require.NoError(h.Execute("sandbox", "describe", "--name", "sbx-1"))
+	for _, label := range []string{"Firewall", "Allowed", "Forbidden", "Proxy"} {
+		h.Require.NotContains(h.Stdout.String(), label)
+	}
 }
 
 func Test_Sandbox_Describe_Text(t *testing.T) {

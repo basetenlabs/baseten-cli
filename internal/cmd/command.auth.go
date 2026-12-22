@@ -699,11 +699,13 @@ func defaultProfileName(email string, remote *Remote) string {
 	return email + ":" + remote.HostLabel()
 }
 
-func deref(s *string) string {
-	if s == nil {
-		return ""
+// deref returns *p, or the zero value when p is nil.
+func deref[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
 	}
-	return *s
+	return *p
 }
 
 func decodeJWTClaims(token string) (string, error) {
