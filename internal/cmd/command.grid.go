@@ -2065,12 +2065,11 @@ func commandGridToken(ctx *CommandContext, flags *cmd.GridTokenFlags) error {
 	name := harness.Normalize(flags.Harness)
 	var config string
 	if name == harness.OMP {
-		config, err = harness.OMPConfigPath(flags.ConfigDir)
+		// omp exports its active profile to the helper, including when launched with --profile.
+		config, err = harness.OMPConfigPath("")
 		if err != nil {
 			return err
 		}
-	} else if flags.ConfigDir != "" {
-		return cmd.NewErrUsagef("--config-dir is only supported for omp tokens")
 	}
 	record, ok := file.Harnesses[harness.RecordKey(name, config)]
 	if !ok {

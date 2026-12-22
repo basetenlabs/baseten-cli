@@ -215,6 +215,19 @@ func TestOMPNamedProfile(t *testing.T) {
 	require.Equal(t, filepath.Join(home, ".omp", "profiles", "work", "agent", "models.yml"), d.Path)
 }
 
+func TestOMPDefaultProfileIgnoresInheritedNamedDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PI_CONFIG_DIR", "")
+	t.Setenv("PI_PROFILE", "work")
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".omp", "profiles", "work", "agent"))
+	t.Setenv("OMP_PROFILE", "default")
+	path, err := OMPConfigPath("")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(home, ".omp", "agent", "models.yml"), path)
+}
+
 func TestOMPTinyRefresh(t *testing.T) {
 	h := ompHarness{}
 	path := settingsPath(t, h)

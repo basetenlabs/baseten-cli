@@ -4769,9 +4769,10 @@ func Test_Grid_OMPProfileTeams(t *testing.T) {
 	personal := setup("personal", "team-b")
 	t.Setenv("OMP_PROFILE", "work")
 	token("team-a")
-	token("team-b", "--config-dir", personal)
 	token("team-b", "--team", "Research")
 	token("team-a")
+	t.Setenv("OMP_PROFILE", "personal")
+	token("team-b")
 
 	// Sync both profiles, regardless of which one is active in the shell.
 	setHarnessRoutes(api, "acme/primary", "acme/new")
@@ -4787,17 +4788,15 @@ func Test_Grid_OMPProfileTeams(t *testing.T) {
 	for _, dir := range []string{work, personal} {
 		provider := readHarnessSettings(t, "omp", harnessSettingsFile("omp", dir))["providers"].(map[string]any)["baseten-harness"].(map[string]any)
 		h.Require.Len(provider["models"], 2)
-		quoted, err := harness.QuoteShellArg("--config-dir", dir)
-		h.Require.NoError(err)
-		h.Require.Contains(provider["apiKey"], "--config-dir "+quoted)
+		h.Require.NotContains(provider["apiKey"], "--config-dir")
 	}
 	// Reassign just work, then remove it. A stale helper must not fall back to personal.
 	setup("work", "Research")
-	token("team-b", "--config-dir", work)
+	token("team-b")
 	h.Require.NoError(h.Execute("grid", "teardown", "--harness", "omp", "--yes"))
-	t.Setenv("OMP_PROFILE", "personal")
-	h.Require.Error(h.Execute("grid", "token", "--harness", "omp", "--config-dir", work))
+	h.Require.Error(h.Execute("grid", "token", "--harness", "omp"))
 	h.Require.Empty(h.Stdout.String())
+	t.Setenv("OMP_PROFILE", "personal")
 	token("team-b")
 }
 
@@ -4899,7 +4898,9 @@ func Test_Grid_Sync_OMP(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.Contains(provider()["apiKey"], "grid token --harness omp --profile "+profile)
 	api.SetRoute("POST", "/v1/grid/token", 200, map[string]any{"token": "test-omp-token", "expires_at": time.Now().Add(time.Hour), "team_id": "team-a"})
-	h.Require.NoError(h.Execute("grid", "token", "--harness", "omp", "--profile", "alice", "--config-dir", dir))
+	// omp passes a custom agent directory to the helper through the environment.
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	h.Require.NoError(h.Execute("grid", "token", "--harness", "omp", "--profile", "alice"))
 	h.Require.Equal("test-omp-token\n", h.Stdout.String())
 
 	// A new route advertises both APIs, but needs Responses for reasoning with tools.

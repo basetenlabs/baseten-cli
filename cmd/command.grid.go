@@ -674,9 +674,8 @@ type GridLoginFlags struct {
 // GridTokenFlags are the flags for `baseten grid token`.
 type GridTokenFlags struct {
 	CommandFlags
-	ConfigDir string `flag:"config-dir" desc:"Agent directory of the omp profile that requested the token."`
-	Harness   string `flag:"harness" desc:"Harness the token is for, as configured by 'grid setup'. claude-code is accepted for settings written before the claude harness covered Claude Desktop." enum:"claude,codex,opencode,pi,omp,claude-code" required:"true"`
-	Team      string `flag:"team" desc:"Team name or ID the token is for. Defaults to the team the harness was set up with."`
+	Harness string `flag:"harness" desc:"Harness the token is for, as configured by 'grid setup'. claude-code is accepted for settings written before the claude harness covered Claude Desktop." enum:"claude,codex,opencode,pi,omp,claude-code" required:"true"`
+	Team    string `flag:"team" desc:"Team name or ID the token is for. Defaults to the team the harness was set up with."`
 }
 
 type GridClaudeServedModelFlags struct {

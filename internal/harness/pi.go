@@ -96,14 +96,6 @@ func preparePiModels(path, client string, routes []Route, opts PrepareOptions) (
 		if err != nil {
 			return nil, "", err
 		}
-		if client == OMP {
-			// A helper can run under a different OMP_PROFILE than the one used at setup.
-			dir, err := QuoteShellArg("--config-dir", filepath.Dir(path))
-			if err != nil {
-				return nil, "", err
-			}
-			command += " --config-dir " + dir
-		}
 		apiKey, credentialPath = "!"+command, nil
 	}
 	provider := map[string]any{

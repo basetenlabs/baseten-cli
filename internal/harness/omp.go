@@ -38,13 +38,25 @@ func OMPConfigPath(dir string) (string, error) {
 }
 
 func ompAgentDir() (string, error) {
+	legacy := strings.TrimSpace(os.Getenv("PI_PROFILE"))
 	profile, ok := os.LookupEnv("OMP_PROFILE")
 	if !ok {
-		profile = os.Getenv("PI_PROFILE")
+		profile = legacy
 	}
 	profile = strings.TrimSpace(profile)
 	root := cmp.Or(os.Getenv("PI_CONFIG_DIR"), ".omp")
 	if profile == "" || profile == "default" {
+		// Selecting default from a named profile must not reuse the agent directory
+		// exported by the parent omp process. Keep genuine custom directories.
+		if ok && legacy != "" && legacy != "default" && os.Getenv("PI_CODING_AGENT_DIR") != "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			if SamePath(os.Getenv("PI_CODING_AGENT_DIR"), filepath.Join(home, root, "profiles", legacy, "agent")) {
+				return filepath.Join(home, root, "agent"), nil
+			}
+		}
 		return configDir("", "PI_CODING_AGENT_DIR", root, "agent")
 	}
 	// Named profiles ignore PI_CODING_AGENT_DIR.
