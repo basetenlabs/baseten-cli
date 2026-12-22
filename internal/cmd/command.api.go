@@ -116,6 +116,7 @@ func buildAPIRequest(ctx *CommandContext, flags *cmd.APIFlags, baseURL string) (
 	}
 
 	var body io.Reader
+	var fileSize int64
 	hasBody := hasFields || flags.Input != ""
 	if hasFields {
 		bodyMap := map[string]any{}
@@ -143,15 +144,21 @@ func buildAPIRequest(ctx *CommandContext, flags *cmd.APIFlags, baseURL string) (
 		}
 		body = bytes.NewReader(bodyBytes)
 	} else if flags.Input != "" {
-		if flags.Input == "-" {
-			body = os.Stdin
-		} else {
+		body = ctx.Stdin
+		if flags.Input != "-" {
 			f, err := os.Open(flags.Input)
 			if err != nil {
 				return nil, cleanup, fmt.Errorf("opening input file: %w", err)
 			}
 			cleanup = func() { f.Close() }
 			body = f
+		}
+		if ctx.Command.Name() == "management" {
+			var err error
+			body, fileSize, err = managementInput(body)
+			if err != nil {
+				return nil, cleanup, err
+			}
 		}
 	}
 
@@ -170,6 +177,9 @@ func buildAPIRequest(ctx *CommandContext, flags *cmd.APIFlags, baseURL string) (
 	if err != nil {
 		return nil, cleanup, fmt.Errorf("creating request: %w", err)
 	}
+	if fileSize > 0 {
+		req.ContentLength = fileSize
+	}
 	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -183,6 +193,37 @@ func buildAPIRequest(ctx *CommandContext, flags *cmd.APIFlags, baseURL string) (
 	}
 
 	return req, cleanup, nil
+}
+
+// Management endpoints can see an empty body without Content-Length. Stream
+// regular files with their remaining size; net/http infers the size of bytes.Reader.
+func managementInput(r io.Reader) (io.Reader, int64, error) {
+	if f, ok := r.(*os.File); ok {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, 0, fmt.Errorf("stat input: %w", err)
+		}
+		if info.Mode().IsRegular() && info.Size() > 0 {
+			offset, err := f.Seek(0, io.SeekCurrent)
+			if err != nil {
+				return nil, 0, fmt.Errorf("reading input offset: %w", err)
+			}
+			if remaining := info.Size() - offset; remaining > 0 {
+				return io.LimitReader(r, remaining), remaining, nil
+			}
+		}
+	}
+
+	// Bound memory for pipes at the management API's JSON body limit.
+	const maxBytes = 20 << 20
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading input: %w", err)
+	}
+	if len(data) > maxBytes {
+		return nil, 0, cmd.NewErrUsagef("input exceeds 20 MiB; use --input with a regular file")
+	}
+	return bytes.NewReader(data), 0, nil
 }
 
 func outputAPIResponse(ctx *CommandContext, resp *http.Response) error {

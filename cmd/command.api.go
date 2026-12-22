@@ -13,7 +13,9 @@ var commandAPI = Command{
 			Name:    "management",
 			Summary: "Make management API requests",
 			Description: "Make raw HTTP requests to the Baseten management API (api.baseten.co).\n\n" +
-				"Paths are relative to /v1/, so 'baseten api management models' requests /v1/models.",
+				"Paths are relative to /v1/, so 'baseten api management models' requests /v1/models.\n\n" +
+				"For --input, regular files stream directly. Pipes are buffered up to 20 MiB " +
+				"to determine the request length.",
 			ArgsUsage: "<api-path>",
 			ExactArgs: 1,
 			Flags:     APIManagementFlags{},
