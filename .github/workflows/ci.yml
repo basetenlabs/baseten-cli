@@ -12,6 +12,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Forks don't get these secrets, so their runs skip the e2e steps.
+      BASETEN_E2E_TEST_API_KEY: ${{ secrets.BASETEN_E2E_TEST_API_KEY }}
+      BASETEN_E2E_TEST_REMOTE_URL: ${{ secrets.BASETEN_E2E_TEST_REMOTE_URL }}
     steps:
       - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
 
@@ -23,18 +27,15 @@ jobs:
         run: |
           go mod tidy
           go fmt ./...
+          go -C internal/e2e-tests mod tidy
+          go -C internal/e2e-tests fmt ./...
           git diff --exit-code
 
+      # The harness unit tests run the git context plugins Grid installs, which
+      # are JavaScript, and the e2e harnesses are Node programs.
       - uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         with:
           node-version: 22
-
-      - name: Install harnesses
-        shell: bash
-        run: |
-          npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai @earendil-works/pi-coding-agent
-          npm install -g --prefix "$RUNNER_TEMP/opencode2" @opencode/cli
-          echo "BASETEN_TEST_OPENCODE2_DIR=$RUNNER_TEMP/opencode2" >> "$GITHUB_ENV"
 
       - name: Test
         run: go test ./...
@@ -50,21 +51,38 @@ jobs:
             exit 1
           fi
 
+      # The grid e2e tests run each harness. OpenCode 1 and 2 both install
+      # `opencode`, so OpenCode 2 goes in its own prefix, named by
+      # BASETEN_TEST_OPENCODE2.
+      - name: Install harnesses for E2E tests
+        if: env.BASETEN_E2E_TEST_API_KEY != ''
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai @earendil-works/pi-coding-agent
+          npm install -g --prefix "$RUNNER_TEMP/opencode2" @opencode/cli
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/opencode.cmd" >> "$GITHUB_ENV"
+          else
+            echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/bin/opencode" >> "$GITHUB_ENV"
+          fi
+
       # The train e2e test pushes through truss, which the CLI runs with
       # `uv tool run`.
-      - name: Install uv
-        if: matrix.os == 'ubuntu-latest'
+      - name: Install uv for E2E tests
+        if: env.BASETEN_E2E_TEST_API_KEY != ''
         uses: chainguard-actions/astral-sh-setup-uv@4e28ba7a3a477aa7013a7a5e97ea5a2d95b75b3a # v10.4.2
         with:
           prune-cache: true
 
       - name: E2E test
-        if: matrix.os == 'ubuntu-latest'
+        if: env.BASETEN_E2E_TEST_API_KEY != ''
+        # -v so each test and its step logs stream as the run progresses, which
+        # shows where a hung run stopped. The tests wait on the network, not
+        # the CPU, so more run at once than the runner has cores. 16 keeps the
+        # run near its longest test.
+        run: go -C internal/e2e-tests test -v -parallel 16 -timeout 12m ./...
         env:
-          # Forks won't have these secrets so e2e tests skip, but pushes
-          # to main will run them.
-          BASETEN_E2E_TEST_API_KEY: ${{ secrets.BASETEN_E2E_TEST_API_KEY }}
-          BASETEN_E2E_TEST_REMOTE_URL: ${{ secrets.BASETEN_E2E_TEST_REMOTE_URL }}
-        # -v so each test and its step logs stream as the run progresses; without
-        # it a hung run shows no output at all and the stuck test is unknowable.
-        run: go test -v -tags=e2e -timeout 30m ./internal/e2e-tests/...
+          # Windows runners default TEMP to a short 8.3 path (RUNNER~1), which
+          # Claude Code refuses to write in without asking.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
