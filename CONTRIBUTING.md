@@ -35,7 +35,7 @@ E2e tests live in `internal/e2e-tests/`, their own Go module, and run against a 
 - Tests must be idempotent and clean up what they create, using unique names so parallel and repeated runs don't clash.
 - Do not assume specific orgs, models, or other state exists. Create or look it up.
 - Mark phase boundaries of a long test with `step`, and run with `-v` (as CI does) so a stuck run is attributable.
-- Grid tests run each harness, so Claude Code, Codex, OpenCode 1, Pi, and Node must be on `PATH`, and `BASETEN_TEST_OPENCODE2` must name an OpenCode 2 executable.
+- Grid tests run each harness, so Claude Code, Codex, OpenCode 1, Pi, Oh My Pi (omp), Node, and Bun 1.4.4 or later must be on `PATH`, and `BASETEN_TEST_OPENCODE2` must name an OpenCode 2 executable.
 
 ```bash
 BASETEN_E2E_TEST_API_KEY=... \

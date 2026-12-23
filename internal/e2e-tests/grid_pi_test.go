@@ -67,9 +67,10 @@ func (d gridDirection) piSwitch(e *e2eEnv) {
 	gridSwitch{h: h, need: gridReasoning, turn: h.piTurn}.run(d)
 }
 
-// piTurn runs one Pi turn of a switch, continuing the session in session, a
+// piTurn runs one turn of a switch in Pi, or in omp, which takes the same
+// arguments and reports the same events. It continues the session in session, a
 // session dir, unless it is empty. It asserts the turn ran a tool and ended no
-// turn in an error. Pi has no web search tool, so it never searches.
+// turn in an error. Neither is asked to search the web.
 func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool, prompt string) string {
 	e := h.e
 	e.T.Helper()
@@ -99,9 +100,9 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 	}
 	// A model's own checks, such as cmp, can fail before it fixes its work, so
 	// tool errors are logged rather than failing the turn.
-	e.step("pi %s: thinking %v, tool errors %d", model.id, thinking, toolErrors)
-	e.Zero(errorTurns, "pi ended a turn in an error\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
-	e.NotEmpty(gridEventsOf(objects, "tool_execution_start"), "pi ran no tool\nstdout:\n%s", stdout)
+	e.step("%s %s: thinking %v, tool errors %d", h.name, model.id, thinking, toolErrors)
+	e.Zero(errorTurns, "%s ended a turn in an error\nstdout:\n%s\nstderr:\n%s", h.name, stdout, stderr)
+	e.NotEmpty(gridEventsOf(objects, "tool_execution_start"), "%s ran no tool\nstdout:\n%s", h.name, stdout)
 	return session
 }
 
