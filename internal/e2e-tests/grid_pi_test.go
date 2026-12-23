@@ -69,8 +69,8 @@ func (d gridDirection) piSwitch(e *e2eEnv) {
 
 // piTurn runs one turn of a switch in Pi, or in omp, which takes the same
 // arguments and reports the same events. It continues the session in session, a
-// session dir, unless it is empty. It asserts the turn ran a tool and ended no
-// turn in an error. Neither is asked to search the web.
+// session dir, unless it is empty. It asserts the turn ran a tool and did not
+// end in an error. Neither is asked to search the web.
 func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool, prompt string) string {
 	e := h.e
 	e.T.Helper()
@@ -84,14 +84,24 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 	stdout, stderr := h.run(dir, args...)
 	e.gridAssertNoAPIError(stdout + stderr)
 	objects := gridJSONObjects(stdout)
-	errorTurns, thinking := 0, false
+	thinking := false
 	gridWalkObjects(objects, func(object map[string]any) {
 		kind, _ := object["type"].(string)
-		if reason, _ := object["stopReason"].(string); object["role"] == "assistant" && reason == "error" {
-			errorTurns++
-		}
 		thinking = thinking || kind == "thinking" || kind == "reasoning"
 	})
+	// Both retry a request that failed, such as on a reset connection, so only
+	// the last response ending in an error fails the turn.
+	retried, last := 0, ""
+	for _, event := range gridEventsOf(objects, "message_end") {
+		message, _ := event["message"].(map[string]any)
+		if message["role"] != "assistant" {
+			continue
+		}
+		if last == "error" {
+			retried++
+		}
+		last, _ = message["stopReason"].(string)
+	}
 	toolErrors := 0
 	for _, event := range gridEventsOf(objects, "tool_execution_end") {
 		if failed, _ := event["isError"].(bool); failed {
@@ -100,8 +110,9 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 	}
 	// A model's own checks, such as cmp, can fail before it fixes its work, so
 	// tool errors are logged rather than failing the turn.
-	e.step("%s %s: thinking %v, tool errors %d", h.name, model.id, thinking, toolErrors)
-	e.Zero(errorTurns, "%s ended a turn in an error\nstdout:\n%s\nstderr:\n%s", h.name, stdout, stderr)
+	e.step("%s %s: thinking %v, tool errors %d, errors retried %d", h.name, model.id, thinking, toolErrors, retried)
+	e.NotEmpty(last, "%s emitted no assistant stop reason\nstdout:\n%s", h.name, stdout)
+	e.NotEqual("error", last, "%s ended the turn in an error\nstdout:\n%s\nstderr:\n%s", h.name, stdout, stderr)
 	e.NotEmpty(gridEventsOf(objects, "tool_execution_start"), "%s ran no tool\nstdout:\n%s", h.name, stdout)
 	return session
 }

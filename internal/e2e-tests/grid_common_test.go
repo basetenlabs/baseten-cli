@@ -687,13 +687,15 @@ func (s gridSwitch) run(d gridDirection) {
 	}
 	session := s.turn(workspace, first, "", d.from == s.searchClass, "Do all of the following."+search(d.from, s.searchFirst)+
 		" Think it through carefully: how many positive integers below 1000 are divisible by 7 or by 11, but not by both?"+
-		" Then create a file named stage1.txt in the current working directory containing exactly "+written+" and nothing else."+
+		" Then use your file writing tool to create a file named stage1.txt in the current working directory containing exactly "+written+" and nothing else."+
+		" Do not just say you created it: the file must exist when you finish."+
 		" Also remember the codeword "+recall+", since I will ask you to write it later.")
 	e.Equal(written, e.gridReadWorkspaceFile(workspace, "stage1.txt"))
 	e.step("%s resuming %s on %s", s.h.name, session, second.id)
 	s.turn(workspace, second, session, d.to == s.searchClass, "Do all of the following."+search(d.to, s.searchSecond)+
 		" Think it through carefully: how many positive integers below 2000 are divisible by 9 or by 13, but not by both?"+
-		" Then create a file named stage2.txt in the current working directory containing exactly the codeword I asked you to remember, spelled the same way, and nothing else.")
+		" Then use your file writing tool to create a file named stage2.txt in the current working directory containing exactly the codeword I asked you to remember, spelled the same way, and nothing else."+
+		" Do not just say you created it: the file must exist when you finish.")
 	e.Equal(recall, e.gridReadWorkspaceFile(workspace, "stage2.txt"))
 }
 
