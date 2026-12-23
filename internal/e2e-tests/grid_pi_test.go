@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -67,9 +68,10 @@ func (d gridDirection) piSwitch(e *e2eEnv) {
 	gridSwitch{h: h, need: gridReasoning, turn: h.piTurn}.run(d)
 }
 
-// piTurn runs one Pi turn of a switch, continuing the session in session, a
+// piTurn runs one turn of a switch in Pi, or in omp, which takes the same
+// arguments and reports the same events. It continues the session in session, a
 // session dir, unless it is empty. It asserts the turn ran a tool and did not
-// end in an error. Pi has no web search tool, so it never searches.
+// end in an error. Neither is asked to search the web.
 func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool, prompt string) string {
 	e := h.e
 	e.T.Helper()
@@ -88,7 +90,7 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 		kind, _ := object["type"].(string)
 		thinking = thinking || kind == "thinking" || kind == "reasoning"
 	})
-	// Pi retries a request that failed, such as on a reset connection, so only
+	// Both retry a request that failed, such as on a reset connection, so only
 	// the last response ending in an error fails the turn.
 	retried, last := 0, ""
 	for _, event := range gridEventsOf(objects, "message_end") {
@@ -101,6 +103,12 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 		}
 		last, _ = message["stopReason"].(string)
 	}
+	// The arguments show where a file went when it isn't in the workspace.
+	var tools []string
+	for _, event := range gridEventsOf(objects, "tool_execution_start") {
+		args, _ := json.Marshal(event["args"])
+		tools = append(tools, fmt.Sprintf("%v %.300s", event["toolName"], args))
+	}
 	toolErrors := 0
 	for _, event := range gridEventsOf(objects, "tool_execution_end") {
 		if failed, _ := event["isError"].(bool); failed {
@@ -109,10 +117,10 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 	}
 	// A model's own checks, such as cmp, can fail before it fixes its work, so
 	// tool errors are logged rather than failing the turn.
-	e.step("pi %s: thinking %v, tool errors %d, errors retried %d", model.id, thinking, toolErrors, retried)
-	e.NotEmpty(last, "pi emitted no assistant stop reason\nstdout:\n%s", stdout)
-	e.NotEqual("error", last, "pi ended the turn in an error\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
-	e.NotEmpty(gridEventsOf(objects, "tool_execution_start"), "pi ran no tool\nstdout:\n%s", stdout)
+	e.step("%s %s: tools %q, thinking %v, tool errors %d, errors retried %d", h.name, model.id, tools, thinking, toolErrors, retried)
+	e.NotEmpty(last, "%s emitted no assistant stop reason\nstdout:\n%s", h.name, stdout)
+	e.NotEqual("error", last, "%s ended the turn in an error\nstdout:\n%s\nstderr:\n%s", h.name, stdout, stderr)
+	e.NotEmpty(tools, "%s ran no tool\nstdout:\n%s", h.name, stdout)
 	return session
 }
 

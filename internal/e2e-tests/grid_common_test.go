@@ -78,6 +78,8 @@ type gridHarness struct {
 	configDir string
 	// models are the routes setup configured, for live tests to pick from.
 	models []gridModel
+	// fake is the fake grid it was set up with, or nil for the e2e account.
+	fake *fakeGrid
 }
 
 // gridSetup configures [newGridHarness].
@@ -106,6 +108,8 @@ func gridConfigDir(name, home string) string {
 		return filepath.Join(home, ".config", "opencode")
 	case "pi":
 		return filepath.Join(home, ".pi", "agent")
+	case "omp":
+		return filepath.Join(home, ".omp", "agent")
 	}
 	panic("unknown harness " + name)
 }
@@ -116,7 +120,17 @@ func gridConfigDir(name, home string) string {
 func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 	e.T.Helper()
 	home := e.T.TempDir()
-	h := &gridHarness{e: e, name: name, binary: s.binary, prefix: s.prefix, home: home, configDir: gridConfigDir(name, home)}
+	h := &gridHarness{e: e, name: name, binary: s.binary, prefix: s.prefix, home: home, configDir: gridConfigDir(name, home), fake: s.fake}
+	if name == "omp" {
+		// omp's shell tool starts a daemon that outlives omp by several seconds.
+		// Windows can't remove the files it has open until it exits.
+		e.T.Cleanup(func() {
+			deadline := time.Now().Add(time.Minute)
+			for os.RemoveAll(filepath.Join(home, ".omp")) != nil && time.Now().Before(deadline) {
+				time.Sleep(200 * time.Millisecond)
+			}
+		})
+	}
 	tmp := filepath.Join(home, "tmp")
 	e.NoError(os.MkdirAll(tmp, 0o700))
 
@@ -130,6 +144,12 @@ func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 		e.setenv("BASETEN_MANAGEMENT_API_URL_OVERRIDE", s.fake.api.URL)
 	}
 	e.setenv("BASETEN_REMOTE_URL", remote)
+	// omp reads Pi's variable too, but only for its default profile. Empty
+	// leaves omp to find its own directory, as it does for a user.
+	piDir := gridConfigDir("pi", home)
+	if name == "omp" {
+		piDir = ""
+	}
 	path := strings.Join([]string{filepath.Dir(e2eBinary), filepath.Dir(s.binary), os.Getenv("PATH")}, string(os.PathListSeparator))
 	for key, value := range map[string]string{
 		"PATH":                path,
@@ -137,7 +157,10 @@ func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 		"USERPROFILE":         home,
 		"CLAUDE_CONFIG_DIR":   gridConfigDir("claude", home),
 		"CODEX_HOME":          gridConfigDir("codex", home),
-		"PI_CODING_AGENT_DIR": gridConfigDir("pi", home),
+		"PI_CODING_AGENT_DIR": piDir,
+		"PI_CONFIG_DIR":       ".omp",
+		"OMP_PROFILE":         "",
+		"PI_PROFILE":          "",
 		"XDG_CONFIG_HOME":     filepath.Join(home, ".config"),
 		"XDG_DATA_HOME":       filepath.Join(home, ".local", "share"),
 		"XDG_STATE_HOME":      filepath.Join(home, ".local", "state"),
@@ -236,7 +259,30 @@ func (h *gridHarness) run(dir string, args ...string) (stdout, stderr string) {
 // runUntil runs the harness in dir until it exits or, when until is set, until
 // it reports true, and then stops the harness. Stopping it that way is not an
 // error.
+//
+// omp gives its credential helper a fixed 10 seconds, which just starting the
+// CLI can outlast on a busy Windows runner, and then exits before calling a
+// model. It runs once more when that happens, and the fake grid forgets the
+// first run's requests, which carry no credential.
 func (h *gridHarness) runUntil(dir string, until func() bool, args ...string) (stdout, stderr string, err error) {
+	h.e.T.Helper()
+	var before int
+	if h.fake != nil {
+		before = len(h.fake.received())
+	}
+	stdout, stderr, err = h.runOnce(dir, until, args...)
+	if err != nil && h.name == "omp" && strings.Contains(stderr, "No API key found for baseten-harness") {
+		h.e.T.Logf("running omp again after its credential helper gave it no token")
+		if h.fake != nil {
+			h.fake.forgetAfter(before)
+		}
+		stdout, stderr, err = h.runOnce(dir, until, args...)
+	}
+	return stdout, stderr, err
+}
+
+// runOnce is runUntil without the second run.
+func (h *gridHarness) runOnce(dir string, until func() bool, args ...string) (stdout, stderr string, err error) {
 	h.e.T.Helper()
 	ctx, cancel := h.e.timeout(gridHarnessTimeout())
 	defer cancel()
@@ -660,7 +706,7 @@ const fakeGridAPIKey = "fake-e2e-api-key"
 // cannot run the credential helper.
 const fakeGridKey = "fake-e2e-grid-key"
 
-// fakeGridTeam is the team a fake grid's routes are in.
+// fakeGridTeam is the team a fake grid's routes are in by default.
 var fakeGridTeam = map[string]any{"id": "team-e2e", "name": "E2E", "default": true}
 
 // fakeGridRouteMetadata describes a route every harness can use.
@@ -698,7 +744,10 @@ type fakeGrid struct {
 	gateway *httptest.Server
 	respond func(w http.ResponseWriter, r *http.Request, body []byte)
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// teams are the teams the API lists, the default first. Every team has the
+	// same routes.
+	teams    []map[string]any
 	routes   []map[string]any
 	tokens   []string
 	requests []fakeGridRequest
@@ -715,7 +764,7 @@ func newFakeGrid(e *e2eEnv, respond func(w http.ResponseWriter, r *http.Request,
 			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"fake grid gateway"}}`))
 		}
 	}
-	f := &fakeGrid{e: e, respond: respond}
+	f := &fakeGrid{e: e, respond: respond, teams: []map[string]any{fakeGridTeam}}
 	f.gateway = httptest.NewServer(http.HandlerFunc(f.serveGateway))
 	e.T.Cleanup(f.gateway.Close)
 	f.api = httptest.NewServer(http.HandlerFunc(f.serveAPI))
@@ -726,8 +775,8 @@ func newFakeGrid(e *e2eEnv, respond func(w http.ResponseWriter, r *http.Request,
 
 // route is a route on the fake grid, invoking its gateway.
 func (f *fakeGrid) route(id, name, display string, metadata, target map[string]any) map[string]any {
-	return map[string]any{"id": id, "name": name, "display_name": display, "team_id": fakeGridTeam["id"], "team_name": fakeGridTeam["name"],
-		"invoke_url": f.gateway.URL, "metadata": metadata, "target": target}
+	return map[string]any{"id": id, "name": name, "display_name": display, "invoke_url": f.gateway.URL,
+		"metadata": metadata, "target": target}
 }
 
 // setRoutes replaces the routes the fake grid lists.
@@ -735,6 +784,28 @@ func (f *fakeGrid) setRoutes(routes ...map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.routes = routes
+}
+
+// addTeam adds a team to the ones the fake grid lists.
+func (f *fakeGrid) addTeam(id, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.teams = append(f.teams, map[string]any{"id": id, "name": name, "default": false})
+}
+
+// team is the team with the given ID, or the default when id is empty. The
+// caller holds mu.
+func (f *fakeGrid) team(id string) map[string]any {
+	if id == "" {
+		return f.teams[0]
+	}
+	for _, team := range f.teams {
+		if team["id"] == id {
+			return team
+		}
+	}
+	f.e.T.Errorf("the CLI asked the fake grid for unknown team %q", id)
+	return f.teams[0]
 }
 
 func (f *fakeGrid) serveAPI(w http.ResponseWriter, r *http.Request) {
@@ -749,16 +820,28 @@ func (f *fakeGrid) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/users/me":
 		reply(map[string]any{"user_id": "user-e2e", "email": "e2e@example.com", "name": "E2E", "workspace_name": "E2E"})
 	case "GET /v1/teams":
-		reply(map[string]any{"teams": []any{fakeGridTeam}})
+		reply(map[string]any{"teams": f.teams})
 	case "GET /v1/grid/routes":
-		reply(map[string]any{"items": f.routes, "pagination": page})
+		team := f.team(r.URL.Query().Get("team_id"))
+		var items []map[string]any
+		for _, route := range f.routes {
+			route = maps.Clone(route)
+			route["team_id"], route["team_name"] = team["id"], team["name"]
+			items = append(items, route)
+		}
+		reply(map[string]any{"items": items, "pagination": page})
 	case "GET /v1/grid/connections":
 		reply(map[string]any{"items": []any{}, "pagination": page})
 	case "POST /v1/grid/token":
-		token := fmt.Sprintf("fake-e2e-grid-token-%d", len(f.tokens)+1)
+		var request struct {
+			TeamID string `json:"team_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		team := f.team(request.TeamID)
+		token := fmt.Sprintf("%s%d", fakeGridTokenPrefix(team["id"].(string)), len(f.tokens)+1)
 		f.tokens = append(f.tokens, token)
 		reply(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-			"team_id": fakeGridTeam["id"], "team_name": fakeGridTeam["name"]})
+			"team_id": team["id"], "team_name": team["name"]})
 	case "POST /v1/teams/" + fakeGridTeam["id"].(string) + "/api_keys":
 		reply(map[string]any{"api_key": fakeGridKey})
 	case "GET /v1/api_keys":
@@ -836,6 +919,19 @@ func (f *fakeGrid) received() []fakeGridRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.requests)
+}
+
+// forgetAfter drops every gateway request after the first n.
+func (f *fakeGrid) forgetAfter(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = f.requests[:n]
+}
+
+// fakeGridTokenPrefix starts every token a fake grid mints for a team, so a
+// request's credential shows which team it was made as.
+func fakeGridTokenPrefix(teamID string) string {
+	return "fake-e2e-grid-token-" + teamID + "-"
 }
 
 // minted returns the Grid tokens the API has handed out.

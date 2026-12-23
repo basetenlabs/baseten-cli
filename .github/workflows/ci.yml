@@ -32,7 +32,7 @@ jobs:
           git diff --exit-code
 
       # The harness unit tests run the git context plugins Grid installs, which
-      # are JavaScript, and the e2e harnesses are Node programs.
+      # are JavaScript, and npm installs the e2e harnesses.
       - uses: chainguard-actions/actions-setup-node@e48c216084bced86b5920cab79ca959830ec540e # v7.2.0
         with:
           node-version: 22
@@ -53,12 +53,12 @@ jobs:
 
       # The grid e2e tests run each harness. OpenCode 1 and 2 both install
       # `opencode`, so OpenCode 2 goes in its own prefix, named by
-      # BASETEN_TEST_OPENCODE2.
+      # BASETEN_TEST_OPENCODE2. omp runs on Bun, not Node.
       - name: Install harnesses for E2E tests
         if: env.BASETEN_E2E_TEST_API_KEY != ''
         shell: bash
         run: |
-          npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai @earendil-works/pi-coding-agent
+          npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai @earendil-works/pi-coding-agent @oh-my-pi/pi-coding-agent bun
           npm install -g --prefix "$RUNNER_TEMP/opencode2" @opencode/cli
           if [ "$RUNNER_OS" = Windows ]; then
             echo "BASETEN_TEST_OPENCODE2=$RUNNER_TEMP/opencode2/opencode.cmd" >> "$GITHUB_ENV"
