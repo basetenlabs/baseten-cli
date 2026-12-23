@@ -81,19 +81,12 @@ var commandSandbox = Command{
 				"deletes the sandbox.\n\n" +
 				"The network flags restrict the sandbox's outbound traffic and route its HTTP traffic " +
 				"through the platform proxy. They cannot be changed after creation, and the team needs " +
-				"the sandbox network feature. --network-file takes the whole network configuration " +
-				"instead, including routing rules that add headers and body fields to requests, with " +
-				"secrets they reference as {{SECRET:name}}. The proxy injects the secrets, so the " +
-				"sandbox never sees them, and they are never returned or printed. The file is JSON or " +
-				"YAML in the API's shape, the network field of 'sandbox describe --output json':\n\n" +
-				"  firewall:\n" +
-				"    rulesets: [proxy]\n" +
-				"  proxy:\n" +
-				"    allowed_domains: [api.openai.com, pypi.org]\n" +
-				"    routing:\n" +
-				"      - destinations: [api.openai.com]\n" +
-				"        headers: {Authorization: \"Bearer {{SECRET:openai-key}}\"}\n" +
-				"        secrets: {openai-key: sk-...}",
+				"the sandbox network feature.\n\n" +
+				"Each --proxy-route-json is a rule that adds headers and body fields to requests to its " +
+				"destinations. A value references a secret as {{SECRET:name}}, and --proxy-secret-env " +
+				"reads that secret from an environment variable, which keeps it out of shell history. " +
+				"The proxy injects the secrets, so the sandbox never sees them, and they are never " +
+				"returned.",
 			Flags: SandboxCreateFlags{},
 			Output: &CommandOutput[managementapi.Sandbox]{
 				TextDescription: "One field per line describing the created sandbox. Empty fields are left out.",
@@ -140,8 +133,12 @@ var commandSandbox = Command{
 						},
 					},
 					{
-						Description: "Create one with the network configuration in a file, for proxy routing rules and their secrets.",
-						Command:     "baseten sandbox create --name agent --network-file network.yaml",
+						Description: "Create one whose requests to an API get a key the sandbox never sees, read from ACME_KEY.",
+						CommandLines: []string{
+							"baseten sandbox create --name agent --proxy-secret-env acme=ACME_KEY",
+							"--proxy-route-json",
+							`'{"destinations":["api.acme.com"],"headers":{"X-Api-Key":"{{SECRET:acme}}"}}'`,
+						},
 					},
 				},
 				JQExample: CommandExample{
@@ -323,23 +320,12 @@ type SandboxLifecycleFlags struct {
 	TerminatedRetention time.Duration `flag:"terminated-retention" desc:"How long to keep the sandbox's record after it terminates, for log access, such as 1h or 7d. The server defaults to 5m."`
 }
 
-// SandboxNetworkFlags set a sandbox's outbound network configuration at
-// creation.
-type SandboxNetworkFlags struct {
-	FirewallRuleset []string `flag:"firewall-ruleset" desc:"Firewall ruleset to apply to outbound traffic. proxy allows traffic only through the platform proxy, so a process that ignores the proxy settings cannot bypass it, and needs a proxy setting such as --allow-domain. default applies no restriction. Repeatable." enum:"default,proxy" group:"network"`
-	AllowDomain     []string `flag:"allow-domain" desc:"Domain the proxy lets the sandbox reach, blocking all others, such as pypi.org or *.example.com. Repeatable. Cannot be combined with --forbid-domain." group:"network"`
-	ForbidDomain    []string `flag:"forbid-domain" desc:"Domain the proxy blocks, allowing all others, such as *.example.com. Repeatable. Cannot be combined with --allow-domain." group:"network"`
-	ProxyBypass     []string `flag:"proxy-bypass" desc:"Domain the sandbox reaches directly instead of through the proxy, through NO_PROXY. Localhost, private addresses, .local, and .internal are always reached directly. Repeatable." group:"network"`
-	NetworkFile     string   `flag:"network-file" desc:"File with the whole network configuration as JSON or YAML, for proxy routing rules and their secrets. Use - for stdin. Cannot be combined with the other network flags." group:"network"`
-}
-
 // SandboxCreateFlags configures 'baseten sandbox create'. Unset flags are left
 // out of the request, so the server applies its defaults.
 type SandboxCreateFlags struct {
 	CommandFlags
 	SandboxEnvFlags
 	SandboxLifecycleFlags
-	SandboxNetworkFlags
 
 	Name                     string   `flag:"name" desc:"Unique name of the sandbox. The server generates one when omitted."`
 	Team                     string   `flag:"team" desc:"Team name or ID to create the sandbox in. Defaults to your only team; required if you belong to more than one. Run 'baseten org team list' to see teams."`
@@ -352,6 +338,12 @@ type SandboxCreateFlags struct {
 	ExternalID               string   `flag:"external-id" desc:"Your own ID for the sandbox, to find it with 'sandbox list --external-id'. Up to 64 letters, digits, and hyphens."`
 	Label                    []string `flag:"label" desc:"Label as KEY=VALUE. Repeatable."`
 	Volume                   []string `flag:"volume" desc:"Sandbox volume to mount, as NAME:MOUNT_PATH, with :ro appended to mount it read-only, such as data:/data or data:/data:ro. It must not be mounted elsewhere, and must be in --region if set. Repeatable, though at most one is currently supported."`
+	FirewallRuleset          []string `flag:"firewall-ruleset" desc:"Firewall ruleset to apply to outbound traffic. proxy allows traffic only through the platform proxy, so a process that ignores the proxy settings cannot bypass it, and needs a proxy setting such as --allow-domain. default applies no restriction. Repeatable." enum:"default,proxy" group:"network"`
+	AllowDomain              []string `flag:"allow-domain" desc:"Domain the proxy lets the sandbox reach, blocking all others, such as pypi.org or *.example.com. Repeatable. Cannot be combined with --forbid-domain." group:"network"`
+	ForbidDomain             []string `flag:"forbid-domain" desc:"Domain the proxy blocks, allowing all others, such as *.example.com. Repeatable. Cannot be combined with --allow-domain." group:"network"`
+	ProxyBypass              []string `flag:"proxy-bypass" desc:"Domain the sandbox reaches directly instead of through the proxy, through NO_PROXY. Localhost, private addresses, .local, and .internal are always reached directly. Repeatable." group:"network"`
+	ProxyRouteJSON           []string `flag:"proxy-route-json" desc:"Proxy routing rule as a JSON object with destinations, headers, and body, in the shape of network.proxy.routing on the sandbox create API. Use * as a destination for every domain. Repeatable." group:"network"`
+	ProxySecretEnv           []string `flag:"proxy-secret-env" desc:"Secret for proxy routing rules as NAME=ENV_VAR, read from that environment variable. Goes to every --proxy-route-json that references {{SECRET:NAME}}. Repeatable." group:"network"`
 }
 
 // SandboxUpdateFlags configures 'baseten sandbox update'. Unset flags leave
