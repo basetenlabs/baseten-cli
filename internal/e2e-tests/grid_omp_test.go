@@ -11,6 +11,10 @@ import (
 )
 
 // TestE2EGridOMP covers Oh My Pi (omp) set up by `grid setup`.
+//
+// It runs alongside the other tests, but its own subtests run one at a time:
+// omp needs far more memory than Pi, and running six at once slows every
+// harness on the smaller CI runners.
 func TestE2EGridOMP(t *testing.T) {
 	e := newE2E(t)
 	e.requireHarnessBinary("omp")
@@ -24,7 +28,6 @@ func TestE2EGridOMP(t *testing.T) {
 
 // ompSwitch switches routes within one omp session.
 func (d gridDirection) ompSwitch(e *e2eEnv) {
-	e.T.Parallel()
 	h := newGridHarness(e, "omp", gridSetup{binary: e.requireHarnessBinary("omp")})
 	// omp gives its credential helper 10 seconds, which creating a token can
 	// outlast on a busy runner. Cache one first.
@@ -56,7 +59,6 @@ func (d gridDirection) ompSwitch(e *e2eEnv) {
 
 // ompRequest checks what omp sends a route.
 func ompRequest(e *e2eEnv) {
-	e.T.Parallel()
 	f := newFakeGrid(e, nil)
 	h := newGridHarness(e, "omp", gridSetup{binary: e.requireHarnessBinary("omp"), fake: f})
 	h.checkRequest(f, "omp", false, "--print", "--offline", "--no-session", "--thinking", "high", "Reply with OK.")
@@ -66,7 +68,6 @@ func ompRequest(e *e2eEnv) {
 // set up with. Both teams have the same routes, so only the token shows which
 // team a request was made as.
 func ompProfileTeams(e *e2eEnv) {
-	e.T.Parallel()
 	f := newFakeGrid(e, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
 		fakeGridChatStream(w, "e2e/primary", map[string]any{"role": "assistant", "content": "OK."}, "stop")
 	})
