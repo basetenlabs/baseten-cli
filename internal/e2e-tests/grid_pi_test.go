@@ -110,6 +110,7 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 	// A model's own checks, such as cmp, can fail before it fixes its work, so
 	// tool errors are logged rather than failing the turn.
 	e.step("pi %s: thinking %v, tool errors %d, errors retried %d", model.id, thinking, toolErrors, retried)
+	e.NotEmpty(last, "pi emitted no assistant stop reason\nstdout:\n%s", stdout)
 	e.NotEqual("error", last, "pi ended the turn in an error\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
 	e.NotEmpty(gridEventsOf(objects, "tool_execution_start"), "pi ran no tool\nstdout:\n%s", stdout)
 	return session
