@@ -365,6 +365,127 @@ func Test_Sandbox_Create_RejectsMalformedKeyValues(t *testing.T) {
 	h.Require.ErrorContains(h.Execute("sandbox", "create", "--env", "A=1", "--plain-env", "A=2"), "both")
 }
 
+// sandboxTestNetwork is the network a sandbox record carries as the server
+// returns it: literal header and body values masked, secret references kept,
+// and secrets left out.
+func sandboxTestNetwork() map[string]any {
+	return map[string]any{
+		"subnet":   "default",
+		"firewall": map[string]any{"rulesets": []any{"proxy"}},
+		"proxy": map[string]any{
+			"allowed_domains": []any{"api.openai.com", "pypi.org"},
+			"bypass":          []any{"registry.npmjs.org"},
+			"routing": []any{map[string]any{
+				"destinations": []any{"api.openai.com"},
+				"headers":      map[string]any{"Authorization": "Bearer {{SECRET:openai-key}}", "X-Team": "****"},
+				"body":         map[string]any{"user": "****"},
+			}},
+		},
+	}
+}
+
+func Test_Sandbox_Create_NetworkFlags(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	m.SetRoute("POST", "/v1/sandboxes/instances", 201, sandboxTestRecord(m, "sbx-1", "DEPLOYED"))
+
+	h.Require.NoError(h.Execute("sandbox", "create", "--firewall-ruleset", "proxy",
+		"--allow-domain", "pypi.org", "--allow-domain", "files.pythonhosted.org", "--proxy-bypass", "registry.npmjs.org"))
+	h.Require.Equal(map[string]any{"network": map[string]any{
+		"firewall": map[string]any{"rulesets": []any{"proxy"}},
+		"proxy": map[string]any{
+			"allowed_domains": []any{"pypi.org", "files.pythonhosted.org"},
+			"bypass":          []any{"registry.npmjs.org"},
+		},
+	}}, sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[0].BodyJSON(t))
+
+	// A proxy setting alone sends no firewall.
+	h.Require.NoError(h.Execute("sandbox", "create", "--forbid-domain", "*.example.com"))
+	h.Require.Equal(map[string]any{"network": map[string]any{
+		"proxy": map[string]any{"forbidden_domains": []any{"*.example.com"}},
+	}}, sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[1].BodyJSON(t))
+}
+
+func Test_Sandbox_Create_ProxyRoutes(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	record := sandboxTestRecord(m, "sbx-1", "DEPLOYED")
+	record["network"] = sandboxTestNetwork()
+	m.SetRoute("POST", "/v1/sandboxes/instances", 201, record)
+	t.Setenv("TEST_OPENAI_KEY", "sk-test-not-real")
+	t.Setenv("TEST_TEAM_TOKEN", "team-test-not-real")
+
+	// Each rule gets only the secrets it references, from headers and body alike.
+	h.Require.NoError(h.Execute("sandbox", "create",
+		"--proxy-route-json", `{"destinations":["api.openai.com"],"headers":{"Authorization":"Bearer {{SECRET:openai}}"}}`,
+		"--proxy-route-json", `{"destinations":["*"],"headers":{"X-Key":"{{SECRET:openai}}"},"body":{"token":"{{SECRET:team}}"}}`,
+		"--proxy-route-json", `{"destinations":["example.com"],"headers":{"X-Plain":"1"}}`,
+		"--proxy-secret-env", "openai=TEST_OPENAI_KEY", "--proxy-secret-env", "team=TEST_TEAM_TOKEN"))
+	h.Require.Equal(map[string]any{"network": map[string]any{"proxy": map[string]any{"routing": []any{
+		map[string]any{
+			"destinations": []any{"api.openai.com"},
+			"headers":      map[string]any{"Authorization": "Bearer {{SECRET:openai}}"},
+			"secrets":      map[string]any{"openai": "sk-test-not-real"},
+		},
+		map[string]any{
+			"destinations": []any{"*"},
+			"headers":      map[string]any{"X-Key": "{{SECRET:openai}}"},
+			"body":         map[string]any{"token": "{{SECRET:team}}"},
+			"secrets":      map[string]any{"openai": "sk-test-not-real", "team": "team-test-not-real"},
+		},
+		map[string]any{"destinations": []any{"example.com"}, "headers": map[string]any{"X-Plain": "1"}},
+	}}}}, sandboxTestCalls(m, "POST", "/v1/sandboxes/instances")[0].BodyJSON(t))
+	h.Require.Contains(h.Stdout.String(), "Firewall:     proxy\n")
+}
+
+func Test_Sandbox_Create_RejectsUnreadableProxyRoutes(t *testing.T) {
+	t.Setenv("TEST_OPENAI_KEY", "sk-test-not-real")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--proxy-route-json", `{"destinations":`}, "invalid JSON"},
+		{[]string{"--proxy-route-json", `{"header":{"A":"b"}}`}, `unknown field "header"`},
+		{[]string{"--proxy-route-json", `{} {}`}, "unexpected data after the JSON object"},
+		{[]string{"--proxy-route-json", `null`}, "must be a JSON object"},
+		{[]string{"--proxy-secret-env", "openai"}, "must be KEY=VALUE"},
+		{[]string{"--proxy-secret-env", "openai=sk-test-not-real"}, "the environment variable is not set"},
+		{[]string{"--proxy-route-json", `{"headers":{"A":"b"}}`, "--proxy-secret-env", "openai=TEST_OPENAI_KEY"}, "no --proxy-route-json references {{SECRET:openai}}"},
+	} {
+		h := NewCommandHarness(t)
+		m := newSandboxTestAPI(h)
+		err := h.Execute(append([]string{"sandbox", "create"}, tc.args...)...)
+		h.Require.ErrorContains(err, tc.want, tc.args)
+		h.Require.NotContains(err.Error(), "sk-test-not-real")
+		h.Require.Equal(int(cmd.ExitUsage), h.ExitCode, tc.args)
+		h.Require.Empty(sandboxTestCalls(m, "POST", "/v1/sandboxes/instances"))
+	}
+}
+
+func Test_Sandbox_Describe_Network(t *testing.T) {
+	h := NewCommandHarness(t)
+	m := newSandboxTestAPI(h)
+	record := sandboxTestRecord(m, "sbx-1", "DEPLOYED")
+	record["network"] = sandboxTestNetwork()
+	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, record)
+
+	h.Require.NoError(h.Execute("sandbox", "describe", "--name", "sbx-1"))
+	h.Require.Contains(h.Stdout.String(), "Firewall:     proxy\n"+
+		"Allowed:      api.openai.com, pypi.org\n"+
+		"Proxy bypass: registry.npmjs.org\n"+
+		"Proxy route:  api.openai.com: header Authorization=Bearer {{SECRET:openai-key}}, header X-Team=****, body user=****\n")
+	h.Require.NotContains(h.Stdout.String(), "Forbidden")
+
+	// The empty network the server returns for a sandbox without one prints nothing.
+	record["network"] = map[string]any{"subnet": "default", "firewall": map[string]any{"rulesets": []any{}},
+		"proxy": map[string]any{"routing": []any{}}}
+	m.SetRoute("GET", "/v1/sandboxes/instances/sbx-1", 200, record)
+	h.Require.NoError(h.Execute("sandbox", "describe", "--name", "sbx-1"))
+	for _, label := range []string{"Firewall", "Allowed", "Forbidden", "Proxy"} {
+		h.Require.NotContains(h.Stdout.String(), label)
+	}
+}
+
 func Test_Sandbox_Describe_Text(t *testing.T) {
 	h := NewCommandHarness(t)
 	m := newSandboxTestAPI(h)

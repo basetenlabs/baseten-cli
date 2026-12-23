@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -158,7 +159,12 @@ func commandSandboxCreate(ctx *CommandContext, flags *cmd.SandboxCreateFlags) er
 	if err != nil {
 		return err
 	}
+	network, err := sandboxNetwork(flags)
+	if err != nil {
+		return err
+	}
 	request := managementapi.CreateSandboxRequest{
+		Network:    network,
 		Volumes:    volumes,
 		Name:       sandboxOptionalString(flags.Name),
 		Region:     sandboxOptionalString(flags.Region),
@@ -680,6 +686,7 @@ func sandboxOutputRecord(ctx *CommandContext, record *managementapi.Sandbox) {
 			ctx.Outputf("Volume:       %s at %s%s\n", volume.Name, volume.MountPath, readOnly)
 		}
 	}
+	sandboxOutputNetwork(ctx, record.Network)
 	sandboxOutputField(ctx, "Created:      ", sandboxFormatTime(record.CreatedAt))
 	sandboxOutputField(ctx, "Last used:    ", sandboxFormatTime(record.LastUsedAt))
 	if record.ExpiresIn != nil {
@@ -689,6 +696,47 @@ func sandboxOutputRecord(ctx *CommandContext, record *managementapi.Sandbox) {
 		for _, policy := range *record.Lifecycle.ExpirationPolicies {
 			sandboxOutputExpirationPolicy(ctx, policy)
 		}
+	}
+}
+
+// sandboxOutputNetwork prints a sandbox's network configuration, one line per
+// setting that is set. The server returns a network for every sandbox, empty
+// when it has none, so that prints nothing.
+func sandboxOutputNetwork(ctx *CommandContext, network *managementapi.SandboxNetwork) {
+	if network == nil {
+		return
+	}
+	if network.Firewall != nil && network.Firewall.Rulesets != nil && len(*network.Firewall.Rulesets) > 0 {
+		rulesets := make([]string, 0, len(*network.Firewall.Rulesets))
+		for _, ruleset := range *network.Firewall.Rulesets {
+			rulesets = append(rulesets, string(ruleset))
+		}
+		ctx.Outputf("Firewall:     %s\n", strings.Join(rulesets, ", "))
+	}
+	proxy := network.Proxy
+	if proxy == nil {
+		return
+	}
+	sandboxOutputField(ctx, "Allowed:      ", strings.Join(deref(proxy.AllowedDomains), ", "))
+	sandboxOutputField(ctx, "Forbidden:    ", strings.Join(deref(proxy.ForbiddenDomains), ", "))
+	sandboxOutputField(ctx, "Proxy bypass: ", strings.Join(deref(proxy.Bypass), ", "))
+	for _, rule := range deref(proxy.Routing) {
+		// Values print as the server returns them: it masks literal values and
+		// keeps {{SECRET:name}} references, whose secrets it never returns.
+		var parts []string
+		for _, field := range []struct {
+			kind   string
+			values map[string]string
+		}{{"header", deref(rule.Headers)}, {"body", deref(rule.Body)}} {
+			for _, name := range slices.Sorted(maps.Keys(field.values)) {
+				parts = append(parts, fmt.Sprintf("%s %s=%s", field.kind, name, field.values[name]))
+			}
+		}
+		line := strings.Join(deref(rule.Destinations), ", ")
+		if len(parts) > 0 {
+			line += ": " + strings.Join(parts, ", ")
+		}
+		ctx.Outputf("Proxy route:  %s\n", line)
 	}
 }
 
@@ -851,6 +899,94 @@ func sandboxLifecycle(flags cmd.SandboxLifecycleFlags) (*managementapi.SandboxLi
 		lifecycle.TerminatedRetention = new(flags.TerminatedRetention.String())
 	}
 	return &lifecycle, nil
+}
+
+// sandboxNetwork builds a sandbox's network configuration from the network
+// flags, nil when none is passed. The server validates the configuration.
+func sandboxNetwork(flags *cmd.SandboxCreateFlags) (*managementapi.SandboxNetwork, error) {
+	routing, err := sandboxProxyRouting(flags)
+	if err != nil {
+		return nil, err
+	}
+	var network managementapi.SandboxNetwork
+	if len(flags.FirewallRuleset) > 0 {
+		rulesets := make([]managementapi.SandboxFirewallConfigRulesets, 0, len(flags.FirewallRuleset))
+		for _, ruleset := range flags.FirewallRuleset {
+			rulesets = append(rulesets, managementapi.SandboxFirewallConfigRulesets(ruleset))
+		}
+		network.Firewall = &managementapi.SandboxFirewallConfig{Rulesets: &rulesets}
+	}
+	proxy := managementapi.SandboxProxyConfig{
+		AllowedDomains:   sandboxOptionalSlice(flags.AllowDomain),
+		ForbiddenDomains: sandboxOptionalSlice(flags.ForbidDomain),
+		Bypass:           sandboxOptionalSlice(flags.ProxyBypass),
+		Routing:          sandboxOptionalSlice(routing),
+	}
+	if proxy != (managementapi.SandboxProxyConfig{}) {
+		network.Proxy = &proxy
+	}
+	if network == (managementapi.SandboxNetwork{}) {
+		return nil, nil
+	}
+	return &network, nil
+}
+
+// sandboxProxyRouting reads --proxy-route-json rules and gives each one the
+// --proxy-secret-env secrets it references.
+func sandboxProxyRouting(flags *cmd.SandboxCreateFlags) ([]managementapi.SandboxProxyTarget, error) {
+	var routing []managementapi.SandboxProxyTarget
+	for _, raw := range flags.ProxyRouteJSON {
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		// Decoding would drop a misspelled field, so the server could not report it.
+		decoder.DisallowUnknownFields()
+		var rule *managementapi.SandboxProxyTarget
+		if err := decoder.Decode(&rule); err != nil {
+			return nil, cmd.NewErrUsagef("--proxy-route-json: invalid JSON: %v", err)
+		}
+		if _, err := decoder.Token(); err != io.EOF {
+			return nil, cmd.NewErrUsagef("--proxy-route-json: unexpected data after the JSON object")
+		}
+		if rule == nil {
+			return nil, cmd.NewErrUsagef("--proxy-route-json: must be a JSON object")
+		}
+		routing = append(routing, *rule)
+	}
+	envVars, err := sandboxParseKeyValues("proxy-secret-env", flags.ProxySecretEnv)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(envVars)) {
+		secret, ok := os.LookupEnv(envVars[name])
+		if !ok {
+			// Leaves the variable's name out, in case the secret itself was passed.
+			return nil, cmd.NewErrUsagef("--proxy-secret-env %s: the environment variable is not set; pass NAME=ENV_VAR, not the secret", name)
+		}
+		reference := "{{SECRET:" + name + "}}"
+		used := false
+		for i := range routing {
+			rule := &routing[i]
+			values := slices.Concat(slices.Collect(maps.Values(deref(rule.Headers))), slices.Collect(maps.Values(deref(rule.Body))))
+			if !slices.ContainsFunc(values, func(value string) bool { return strings.Contains(value, reference) }) {
+				continue
+			}
+			if deref(rule.Secrets) == nil {
+				rule.Secrets = &map[string]string{}
+			}
+			(*rule.Secrets)[name] = secret
+			used = true
+		}
+		if !used {
+			return nil, cmd.NewErrUsagef("--proxy-secret-env %s: no --proxy-route-json references %s", name, reference)
+		}
+	}
+	return routing, nil
+}
+
+func sandboxOptionalSlice[T any](values []T) *[]T {
+	if len(values) == 0 {
+		return nil
+	}
+	return &values
 }
 
 func sandboxOptionalString(value string) *string {
