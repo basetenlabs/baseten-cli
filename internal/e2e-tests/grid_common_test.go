@@ -121,6 +121,16 @@ func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 	e.T.Helper()
 	home := e.T.TempDir()
 	h := &gridHarness{e: e, name: name, binary: s.binary, prefix: s.prefix, home: home, configDir: gridConfigDir(name, home), fake: s.fake}
+	if name == "omp" {
+		// omp's shell tool starts a daemon that outlives omp by several seconds.
+		// Windows can't remove the files it has open until it exits.
+		e.T.Cleanup(func() {
+			deadline := time.Now().Add(time.Minute)
+			for os.RemoveAll(filepath.Join(home, ".omp")) != nil && time.Now().Before(deadline) {
+				time.Sleep(200 * time.Millisecond)
+			}
+		})
+	}
 	tmp := filepath.Join(home, "tmp")
 	e.NoError(os.MkdirAll(tmp, 0o700))
 
@@ -140,10 +150,6 @@ func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 	if name == "omp" {
 		piDir = ""
 	}
-	// On Windows omp loads a native library it copies out of its npm package. It
-	// can stay in use after omp exits, which would fail the removal of home, so
-	// it goes beside the CLI, where a failed removal fails no test.
-	ompNatives := filepath.Join(filepath.Dir(e2eBinary), "omp-natives")
 	path := strings.Join([]string{filepath.Dir(e2eBinary), filepath.Dir(s.binary), os.Getenv("PATH")}, string(os.PathListSeparator))
 	for key, value := range map[string]string{
 		"PATH":                path,
@@ -155,7 +161,6 @@ func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 		"PI_CONFIG_DIR":       ".omp",
 		"OMP_PROFILE":         "",
 		"PI_PROFILE":          "",
-		"PI_NATIVES_DIR":      ompNatives,
 		"XDG_CONFIG_HOME":     filepath.Join(home, ".config"),
 		"XDG_DATA_HOME":       filepath.Join(home, ".local", "share"),
 		"XDG_STATE_HOME":      filepath.Join(home, ".local", "state"),
