@@ -78,6 +78,8 @@ type gridHarness struct {
 	configDir string
 	// models are the routes setup configured, for live tests to pick from.
 	models []gridModel
+	// fake is the fake grid it was set up with, or nil for the e2e account.
+	fake *fakeGrid
 }
 
 // gridSetup configures [newGridHarness].
@@ -118,7 +120,7 @@ func gridConfigDir(name, home string) string {
 func newGridHarness(e *e2eEnv, name string, s gridSetup) *gridHarness {
 	e.T.Helper()
 	home := e.T.TempDir()
-	h := &gridHarness{e: e, name: name, binary: s.binary, prefix: s.prefix, home: home, configDir: gridConfigDir(name, home)}
+	h := &gridHarness{e: e, name: name, binary: s.binary, prefix: s.prefix, home: home, configDir: gridConfigDir(name, home), fake: s.fake}
 	tmp := filepath.Join(home, "tmp")
 	e.NoError(os.MkdirAll(tmp, 0o700))
 
@@ -247,7 +249,30 @@ func (h *gridHarness) run(dir string, args ...string) (stdout, stderr string) {
 // runUntil runs the harness in dir until it exits or, when until is set, until
 // it reports true, and then stops the harness. Stopping it that way is not an
 // error.
+//
+// omp gives its credential helper a fixed 10 seconds, which just starting the
+// CLI can outlast on a busy Windows runner, and then exits before calling a
+// model. It runs once more when that happens, and the fake grid forgets the
+// first run's requests, which carry no credential.
 func (h *gridHarness) runUntil(dir string, until func() bool, args ...string) (stdout, stderr string, err error) {
+	h.e.T.Helper()
+	var before int
+	if h.fake != nil {
+		before = len(h.fake.received())
+	}
+	stdout, stderr, err = h.runOnce(dir, until, args...)
+	if err != nil && h.name == "omp" && strings.Contains(stderr, "No API key found for baseten-harness") {
+		h.e.T.Logf("running omp again after its credential helper gave it no token")
+		if h.fake != nil {
+			h.fake.forgetAfter(before)
+		}
+		stdout, stderr, err = h.runOnce(dir, until, args...)
+	}
+	return stdout, stderr, err
+}
+
+// runOnce is runUntil without the second run.
+func (h *gridHarness) runOnce(dir string, until func() bool, args ...string) (stdout, stderr string, err error) {
 	h.e.T.Helper()
 	ctx, cancel := h.e.timeout(gridHarnessTimeout())
 	defer cancel()
@@ -882,6 +907,13 @@ func (f *fakeGrid) received() []fakeGridRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.requests)
+}
+
+// forgetAfter drops every gateway request after the first n.
+func (f *fakeGrid) forgetAfter(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = f.requests[:n]
 }
 
 // fakeGridTokenPrefix starts every token a fake grid mints for a team, so a
