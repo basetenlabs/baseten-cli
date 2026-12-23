@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -102,6 +103,12 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 		}
 		last, _ = message["stopReason"].(string)
 	}
+	// The arguments show where a file went when it isn't in the workspace.
+	var tools []string
+	for _, event := range gridEventsOf(objects, "tool_execution_start") {
+		args, _ := json.Marshal(event["args"])
+		tools = append(tools, fmt.Sprintf("%v %.300s", event["toolName"], args))
+	}
 	toolErrors := 0
 	for _, event := range gridEventsOf(objects, "tool_execution_end") {
 		if failed, _ := event["isError"].(bool); failed {
@@ -110,10 +117,10 @@ func (h *gridHarness) piTurn(dir string, model gridModel, session string, _ bool
 	}
 	// A model's own checks, such as cmp, can fail before it fixes its work, so
 	// tool errors are logged rather than failing the turn.
-	e.step("%s %s: thinking %v, tool errors %d, errors retried %d", h.name, model.id, thinking, toolErrors, retried)
+	e.step("%s %s: tools %q, thinking %v, tool errors %d, errors retried %d", h.name, model.id, tools, thinking, toolErrors, retried)
 	e.NotEmpty(last, "%s emitted no assistant stop reason\nstdout:\n%s", h.name, stdout)
 	e.NotEqual("error", last, "%s ended the turn in an error\nstdout:\n%s\nstderr:\n%s", h.name, stdout, stderr)
-	e.NotEmpty(gridEventsOf(objects, "tool_execution_start"), "%s ran no tool\nstdout:\n%s", h.name, stdout)
+	e.NotEmpty(tools, "%s ran no tool\nstdout:\n%s", h.name, stdout)
 	return session
 }
 
