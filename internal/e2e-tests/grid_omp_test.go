@@ -26,6 +26,9 @@ func TestE2EGridOMP(t *testing.T) {
 func (d gridDirection) ompSwitch(e *e2eEnv) {
 	e.T.Parallel()
 	h := newGridHarness(e, "omp", gridSetup{binary: e.requireHarnessBinary("omp")})
+	// omp gives its credential helper 10 seconds, which creating a token can
+	// outlast on a busy runner. Cache one first.
+	e.mustCLI("grid", "token", "--harness", "omp")
 
 	// The models setup put in models.yml, with the efforts it offers for each.
 	raw, err := os.ReadFile(filepath.Join(h.configDir, "models.yml"))
