@@ -412,6 +412,22 @@ func Test_Auth_Login_APIKey_Stdin(t *testing.T) {
 	h.Require.Equal("secret-api-key", got)
 }
 
+func Test_Auth_Login_APIKey_EmptyEmail(t *testing.T) {
+	h := newAuthHarness(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"user_id": "team-abc", "email": "", "workspace_name": "Test Workspace",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	pointManagementAt(t, srv.URL)
+
+	h.Stdin.WriteString("test-team-key\n")
+	h.Require.NoError(h.Execute("auth", "login", "--with-api-key", "--profile", "qa"))
+	h.Require.Equal("Logged in to workspace Test Workspace as profile qa\n", h.Stdout.String())
+}
+
 func Test_Auth_Login_APIKey_NoSwitchKeepsCurrent(t *testing.T) {
 	h := newAuthHarness(t)
 	srv := newUserInfoServer(t)
