@@ -6,15 +6,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // apiRequest captures what the server received.
 type apiRequest struct {
-	Method  string
-	Path    string
-	Headers http.Header
-	Body    string
+	Method        string
+	Path          string
+	Headers       http.Header
+	ContentLength int64
+	Body          string
 }
 
 // newAPIHarness wires a CommandHarness to a MockManagementAPI that serves a
@@ -31,6 +34,7 @@ func newAPIHarness(t *testing.T, status int, respBody any) (*CommandHarness, *ap
 		captured.Method = r.Method
 		captured.Path = r.URL.Path
 		captured.Headers = r.Header.Clone()
+		captured.ContentLength = r.ContentLength
 		b, _ := io.ReadAll(r.Body)
 		captured.Body = string(b)
 
@@ -137,6 +141,49 @@ func Test_API_Management_InputFile(t *testing.T) {
 	h.Require.NoError(err)
 	h.Require.Equal("POST", req.Method)
 	h.Require.Equal(`{"from":"file"}`, req.Body)
+	h.Require.Equal(int64(len(req.Body)), req.ContentLength)
+}
+
+func Test_API_Management_InputStdin(t *testing.T) {
+	h, req := newAPIHarness(t, 200, map[string]any{})
+	body := `{"data":"` + strings.Repeat("a", 1<<20) + `","name":"café"}` + "\n"
+	// Like a pipe, this reader doesn't tell net/http how many bytes remain.
+	h.StdinReader = io.LimitReader(strings.NewReader(body), int64(len(body)))
+	h.Require.NoError(h.Execute("api", "management", "--input", "-", "models"))
+	h.Require.Equal("POST", req.Method)
+	h.Require.Equal(int64(len(body)), req.ContentLength)
+	h.Require.Equal(body, req.Body)
+}
+
+func Test_API_Management_StdinReadError(t *testing.T) {
+	h, req := newAPIHarness(t, 200, nil)
+	h.StdinReader = io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	err := h.Execute("api", "management", "--input", "-", "models")
+	h.Require.ErrorContains(err, "unexpected EOF")
+	h.Require.Empty(req.Method)
+}
+
+func Test_API_Management_StdinTooLarge(t *testing.T) {
+	h, req := newAPIHarness(t, 200, nil)
+	h.StdinReader = strings.NewReader(strings.Repeat("a", (20<<20)+1))
+	err := h.Execute("api", "management", "--input", "-", "models")
+	h.Require.ErrorContains(err, "exceeds 20 MiB")
+	h.Require.Empty(req.Method)
+}
+
+func Test_API_Management_RedirectedFileOffset(t *testing.T) {
+	h, req := newAPIHarness(t, 200, nil)
+	f, err := os.CreateTemp(t.TempDir(), "input")
+	h.Require.NoError(err)
+	defer f.Close()
+	_, err = f.WriteString("skip{}")
+	h.Require.NoError(err)
+	_, err = f.Seek(4, io.SeekStart)
+	h.Require.NoError(err)
+	h.StdinReader = f
+	h.Require.NoError(h.Execute("api", "management", "--input", "-", "models"))
+	h.Require.Equal(int64(2), req.ContentLength)
+	h.Require.Equal("{}", req.Body)
 }
 
 func Test_API_Management_InputFieldMutuallyExclusive(t *testing.T) {
@@ -253,6 +300,14 @@ func Test_API_Inference_ModelAndChainMutuallyExclusive(t *testing.T) {
 	h := NewCommandHarness(t)
 	err := h.Execute("api", "inference", "--model-id", "abc", "--chain-id", "xyz", "predict")
 	h.Require.ErrorContains(err, "mutually exclusive")
+}
+
+func Test_API_Inference_StreamsStdin(t *testing.T) {
+	h, req := newAPIHarness(t, 200, nil)
+	h.StdinReader = io.LimitReader(strings.NewReader("{}"), 2)
+	h.Require.NoError(h.Execute("api", "inference", "--model-id", "abc", "--input", "-", "predict"))
+	h.Require.Equal(int64(-1), req.ContentLength)
+	h.Require.Equal("{}", req.Body)
 }
 
 func Test_API_Inference_BaseURLOverride(t *testing.T) {
