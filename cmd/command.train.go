@@ -423,12 +423,9 @@ var commandTrainJob = Command{
 		{
 			Name:    "update",
 			Summary: "Update a queued training job's priority or capacity",
-			Description: "Update a queued training job's queue priority, its availability model, or both. " +
-				"Higher priorities are dequeued first, and the availability model selects the capacity " +
-				"the job is admitted under, so a job waiting on full standard capacity can be moved to " +
-				"spot without resubmitting.\n\n" +
-				"Only jobs in the PENDING state can be updated. Pass at least one of --priority or " +
-				"--availability-model.",
+			Description: "For a training job in the PENDING state, set --priority, --availability-model, or both.\n\n" +
+				"Higher-priority jobs go first. You can switch a queued job to spot capacity without " +
+				"resubmitting it. The job still needs free GPUs on an eligible cluster.",
 			Flags: TrainJobUpdateFlags{},
 			Output: &CommandOutput[managementapi.UpdateTrainingJobResponse]{
 				TextDescription: "On success, prints the job's ID and what changed to stderr; no stdout output.",
@@ -438,7 +435,7 @@ var commandTrainJob = Command{
 						Command:     "baseten train job update --job-id p7qr9qv --priority 10",
 					},
 					{
-						Description: "Move a queued job onto spot capacity so it can dequeue sooner.",
+						Description: "Move a queued job onto spot capacity.",
 						Command:     "baseten train job update --job-id p7qr9qv --availability-model spot",
 					},
 				},
@@ -780,7 +777,7 @@ type TrainJobUpdateFlags struct {
 	TrainJobRefFlags
 
 	Priority          int    `flag:"priority" desc:"New queue priority. Higher values are dequeued first."`
-	AvailabilityModel string `flag:"availability-model" desc:"New capacity guarantee. 'standard' runs on capacity that is not preempted; 'spot' runs on interruptible capacity that may be preempted, and checkpointing your own progress is up to you." enum:"standard,spot"`
+	AvailabilityModel string `flag:"availability-model" desc:"Choose whether Baseten can preempt the job. Use 'standard' to avoid preemption or 'spot' for interruptible capacity. Save checkpoints so you can resume if Baseten reclaims the GPUs." enum:"standard,spot"`
 }
 
 // TrainJobDownloadFlags configures `baseten train job download`.
